@@ -1,4 +1,6 @@
 import React, { useEffect, useState } from "react";
+// xlsx's open CVEs are parse-side only and unreachable here — see the
+// full note in src/utils/reportExports.ts (AUDIT-036).
 import * as XLSX from "xlsx";
 import { IoPrintOutline, IoShieldCheckmarkOutline, IoChevronBack, IoChevronForward, IoDownloadOutline } from "react-icons/io5";
 

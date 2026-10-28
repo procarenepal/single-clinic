@@ -4,6 +4,8 @@ import { useState, useEffect, useCallback } from "react";
 import { Link, useLocation } from "react-router-dom";
 
 import { useUrlState } from "@/hooks/useUrlState";
+// xlsx's open CVEs are parse-side only and unreachable here — see the
+// full note in src/utils/reportExports.ts (AUDIT-036).
 import * as XLSX from "xlsx";
 
 // Auth & context

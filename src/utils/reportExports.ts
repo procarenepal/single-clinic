@@ -1,3 +1,12 @@
+// xlsx (SheetJS) carries two open, unpatched CVEs (prototype pollution,
+// ReDoS) with no npm-published fix — see AUDIT-036. Both require parsing an
+// untrusted/malicious spreadsheet FILE (XLSX.read/readFile/sheet_to_json).
+// This codebase, checked across every xlsx call site app-wide, only ever
+// calls book_new/json_to_sheet/aoa_to_sheet/book_append_sheet/writeFile —
+// generating exports from the app's own already-validated data, never
+// parsing an uploaded or externally-sourced file. There is no reachable
+// exploit path here; investigated and accepted 2026-10-28 rather than
+// migrating away from an unmaintained library for zero real risk reduction.
 import * as XLSX from "xlsx";
 import jsPDF from "jspdf";
 import autoTable from "jspdf-autotable";

@@ -1,4 +1,6 @@
 import React, { useMemo, useState } from "react";
+// xlsx's open CVEs are parse-side only and unreachable here — see the
+// full note in src/utils/reportExports.ts (AUDIT-036).
 import * as XLSX from "xlsx";
 import { Link } from "react-router-dom";
 import {

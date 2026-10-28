@@ -1,4 +1,6 @@
 import React, { useMemo } from "react";
+// xlsx's open CVEs are parse-side only and unreachable here — see the
+// full note in src/utils/reportExports.ts (AUDIT-036).
 import * as XLSX from "xlsx";
 import NepaliDate from "nepali-datetime";
 import { IoDownloadOutline, IoPrintOutline, IoWarningOutline } from "react-icons/io5";

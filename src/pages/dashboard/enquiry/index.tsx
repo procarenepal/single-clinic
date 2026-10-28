@@ -2,6 +2,8 @@ import { useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { createPortal } from "react-dom";
 import { format, startOfToday, addDays, subDays, startOfDay } from "date-fns";
+// xlsx's open CVEs are parse-side only and unreachable here — see the
+// full note in src/utils/reportExports.ts (AUDIT-036).
 import * as XLSX from "xlsx";
 import {
   IoAddOutline,
