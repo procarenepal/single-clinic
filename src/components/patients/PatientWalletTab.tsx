@@ -321,9 +321,8 @@ export default function PatientWalletTab({ patient }: { patient: Patient }) {
       // balance — "wallet" method is a no-op here (nothing to add); any
       // other method needs that matching credit removed, which the
       // service already did server-side (unless walletAdjustmentFailed).
-      if (refundMethod !== "wallet" && !walletAdjustmentFailed) {
-        setCurrentBalance((prev) => prev - amountNum);
-      }
+      // No local balance patch needed here — loadTransactions() below
+      // always re-reads the real stored balance fresh (AUDIT-020).
 
       if (walletAdjustmentFailed) {
         addToast({
@@ -353,12 +352,23 @@ export default function PatientWalletTab({ patient }: { patient: Patient }) {
     if (!clinicId) return;
     try {
       setLoading(true);
-      const data = await walletService.getPatientTransactions(
-        patient.id,
-        clinicId,
-      );
+      const [data, patientSnap] = await Promise.all([
+        walletService.getPatientTransactions(patient.id, clinicId),
+        getDoc(doc(db, "patients", patient.id)),
+      ]);
 
       setTransactions(data);
+      // Always a fresh read of the stored balance, never a locally-mutated
+      // guess — AUDIT-020. The old code seeded currentBalance once from the
+      // patient prop at mount and then hand-patched it in handleAddFunds/
+      // handleRefund only, so any other path that moves this patient's
+      // wallet (another tab, another staff member, a future call site that
+      // forgets to call setCurrentBalance — e.g. handleLogSession already
+      // doesn't) left the number shown here silently wrong, sometimes
+      // contradicting the transaction list rendered right below it.
+      if (patientSnap.exists()) {
+        setCurrentBalance(patientSnap.data()?.walletBalance || 0);
+      }
     } catch (error) {
       console.error("Error loading wallet transactions:", error);
     } finally {
@@ -401,7 +411,8 @@ export default function PatientWalletTab({ patient }: { patient: Patient }) {
       setAmount("");
       setNotes("");
       setShowAddModal(false);
-      setCurrentBalance((prev) => prev + depositAmount);
+      // No local balance patch needed here — loadTransactions() below
+      // always re-reads the real stored balance fresh (AUDIT-020).
       loadTransactions();
     } catch (error) {
       addToast({
