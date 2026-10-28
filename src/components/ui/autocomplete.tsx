@@ -2,7 +2,15 @@
  * Custom Autocomplete — no HeroUI dependency.
  * Renders a text input with a filtered dropdown list.
  */
-import React, { useRef, useState, useEffect, useMemo } from "react";
+import React, {
+  useRef,
+  useState,
+  useEffect,
+  useLayoutEffect,
+  useCallback,
+  useMemo,
+} from "react";
+import { createPortal } from "react-dom";
 
 // ── AutocompleteItem ──────────────────────────────────────────────────────────
 export interface AutocompleteItemProps {
@@ -106,11 +114,51 @@ export function Autocomplete({
   }, [query, rawItems, currentLabel]);
 
   const containerRef = useRef<HTMLDivElement>(null);
+  // The dropdown is portaled to document.body (see render below) so it
+  // can't be clipped by an ancestor's overflow:hidden — e.g. Card, which
+  // clips content to its rounded corners and silently cut off every
+  // dropdown opened from inside one before this fix.
+  const dropdownRef = useRef<HTMLDivElement>(null);
+  const [coords, setCoords] = useState<{
+    top: number;
+    left: number;
+    width: number;
+  } | null>(null);
 
-  // Close on outside click
+  const updatePosition = useCallback(() => {
+    if (!containerRef.current) return;
+    const rect = containerRef.current.getBoundingClientRect();
+
+    setCoords({ top: rect.bottom + 4, left: rect.left, width: rect.width });
+  }, []);
+
+  useLayoutEffect(() => {
+    if (open) updatePosition();
+  }, [open, updatePosition, filtered.length]);
+
+  useEffect(() => {
+    if (!open) return;
+    const reposition = () => updatePosition();
+
+    window.addEventListener("scroll", reposition, true);
+    window.addEventListener("resize", reposition);
+
+    return () => {
+      window.removeEventListener("scroll", reposition, true);
+      window.removeEventListener("resize", reposition);
+    };
+  }, [open, updatePosition]);
+
+  // Close on outside click — must check the portaled dropdown too, since
+  // it is no longer a DOM descendant of containerRef once portaled.
   useEffect(() => {
     const handler = (e: MouseEvent) => {
-      if (!containerRef.current?.contains(e.target as Node)) {
+      const target = e.target as Node;
+
+      if (
+        !containerRef.current?.contains(target) &&
+        !dropdownRef.current?.contains(target)
+      ) {
         setOpen(false);
         // Restore label text if user typed but didn't pick
         setQuery(currentLabel);
@@ -221,34 +269,45 @@ export function Autocomplete({
         )}
       </div>
 
-      {/* Dropdown */}
-      {open && !isDisabled && (
-        <div className="absolute top-full left-0 right-0 z-[1100] mt-1 bg-surface border border-border-base rounded-lg shadow-lg max-h-60 overflow-y-auto">
-          {filtered.length === 0 ? (
-            <div className="px-3 py-2 text-[13px] text-text-muted italic">
-              No results
-            </div>
-          ) : (
-            filtered.map((item) => (
-              <button
-                key={item.key}
-                className={`w-full text-left px-3 py-2 text-[13px] hover:bg-primary/5 hover:text-primary transition-colors ${
-                  String(item.key) === String(currentKey)
-                    ? "bg-primary/10 text-primary font-medium"
-                    : "text-text-main"
-                }`}
-                type="button"
-                onMouseDown={(e) => {
-                  e.preventDefault();
-                  handleSelect(item.key);
-                }}
-              >
-                {item.label}
-              </button>
-            ))
-          )}
-        </div>
-      )}
+      {/* Dropdown — portaled to document.body so an ancestor card's
+          overflow:hidden can't clip it; positioned via coords computed
+          from the trigger's own bounding rect, kept in sync on
+          scroll/resize while open. */}
+      {open &&
+        !isDisabled &&
+        coords &&
+        createPortal(
+          <div
+            ref={dropdownRef}
+            className="fixed z-[1100] bg-surface border border-border-base rounded-lg shadow-lg max-h-60 overflow-y-auto"
+            style={{ top: coords.top, left: coords.left, width: coords.width }}
+          >
+            {filtered.length === 0 ? (
+              <div className="px-3 py-2 text-[13px] text-text-muted italic">
+                No results
+              </div>
+            ) : (
+              filtered.map((item) => (
+                <button
+                  key={item.key}
+                  className={`w-full text-left px-3 py-2 text-[13px] hover:bg-primary/5 hover:text-primary transition-colors ${
+                    String(item.key) === String(currentKey)
+                      ? "bg-primary/10 text-primary font-medium"
+                      : "text-text-main"
+                  }`}
+                  type="button"
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                    handleSelect(item.key);
+                  }}
+                >
+                  {item.label}
+                </button>
+              ))
+            )}
+          </div>,
+          document.body,
+        )}
 
       {!isInvalid && description && (
         <p className="text-xs text-text-muted">{description}</p>
