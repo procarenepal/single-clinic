@@ -43,6 +43,13 @@ export interface UnifiedInvoice {
   subtotal: number;
   discountAmount?: number;
   taxableAmount?: number;
+  /** Net post-discount value of items marked non-taxable/exempt — the
+   * complement of taxableAmount (taxableAmount + exemptAmount + taxAmount
+   * = totalAmount, per taxEngine.ts's calculateTaxBreakdown). Printed
+   * alongside Taxable Amount so a mixed or fully-exempt invoice shows
+   * where the rest of the total actually sits, instead of just a
+   * standalone "Taxable Amount: 0" with no explanation. */
+  exemptAmount?: number;
   taxPercentage?: number;
   taxAmount?: number;
   totalAmount: number;
@@ -493,6 +500,26 @@ export const generateUnifiedInvoiceHTML = (
           <tr><td>Discount % (${invoice.subtotal > 0 ? (((invoice.discountAmount || 0) / invoice.subtotal) * 100).toFixed(1) : "0.0"}%)</td><td class="text-right">- ${formatCurrency(invoice.discountAmount || 0)}</td></tr>
           ${isVatRegistered ? `<tr><td>Taxable Amount</td><td class="text-right">${formatCurrency(getIrdTaxableAmount(invoice.taxAmount, invoice.taxableAmount, invoice.subtotal - (invoice.discountAmount || 0)))}</td></tr>` : ""}
           ${(() => {
+            if (!isVatRegistered) return "";
+            // Same "always show, even 0" treatment as Taxable Amount above —
+            // the two are complements of the same post-discount total, so
+            // showing one without the other leaves half the breakdown
+            // unexplained on a fully taxable or fully exempt invoice alike.
+            const taxableBase = getIrdTaxableAmount(
+              invoice.taxAmount,
+              invoice.taxableAmount,
+              invoice.subtotal - (invoice.discountAmount || 0),
+            );
+            const netPostDiscount =
+              invoice.subtotal - (invoice.discountAmount || 0);
+            const exempt =
+              typeof invoice.exemptAmount === "number"
+                ? invoice.exemptAmount
+                : Math.max(0, netPostDiscount - taxableBase);
+
+            return `<tr><td>Non-Taxable / Exempt Amount</td><td class="text-right">${formatCurrency(exempt)}</td></tr>`;
+          })()}
+          ${(() => {
             if (!isVatRegistered || (invoice.taxAmount || 0) <= 0) return "";
             // Gate on taxAmount (what was actually charged), not
             // taxPercentage — an invoice can have real taxAmount with a
@@ -629,6 +656,7 @@ export const generateInvoiceHTML = (
         : (billing.taxPercentage || 0) > 0
           ? (billing.subtotal || 0) - (billing.discountAmount || 0)
           : undefined,
+    exemptAmount: billing.exemptAmount,
     taxPercentage: billing.taxPercentage || 0,
     taxAmount: billing.taxAmount || 0,
     totalAmount: billing.totalAmount || 0,
@@ -725,6 +753,7 @@ export const generateAppointmentInvoiceHTML = (
         : invoice.taxPercentage > 0
           ? invoice.subtotal - invoice.discountAmount
           : undefined,
+    exemptAmount: invoice.exemptAmount,
     taxPercentage: invoice.taxPercentage || 0,
     taxAmount: invoice.taxAmount || 0,
     totalAmount: invoice.totalAmount || 0,
@@ -740,7 +769,9 @@ export const generateAppointmentInvoiceHTML = (
     cliniciansHtml,
     items: invoice.items.map(i => ({
       name: i.appointmentTypeName,
-      subtext: i.doctorName && i.doctorName !== 'Unknown Doctor' && i.doctorName !== 'Expert Cabin' ? `Assigned: ${i.doctorName}` : undefined,
+      // Which clinician a line is assigned to is internal routing/
+      // commission bookkeeping, not something a patient needs to see on
+      // their printed copy.
       quantity: i.quantity,
       price: i.price,
       amount: i.amount,
@@ -773,6 +804,7 @@ export const generatePharmacyInvoiceHTML = (
     subtotal: saleData.subtotal || 0,
     discountAmount: saleData.discountAmount || 0,
     taxableAmount: saleData.taxableAmount || (saleData.taxPercentage > 0 ? (saleData.subtotal - (saleData.discountAmount || 0)) : 0),
+    exemptAmount: saleData.exemptAmount,
     taxPercentage: saleData.taxPercentage || 0,
     taxAmount: saleData.taxAmount || 0,
     totalAmount: saleData.totalAmount || 0,
