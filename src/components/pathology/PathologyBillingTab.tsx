@@ -1412,6 +1412,30 @@ export default function PathologyBillingTab({
       }),
     );
 
+    // The doctor who ordered these tests earns a 15% commission when the
+    // resulting invoice is billed — pre-filled here as an ordinary
+    // referring-doctor entry (removable/editable by staff like any other)
+    // rather than a separate mechanism, so it rides the existing
+    // calculateTotals() recompute, createBilling/recordPayment commission
+    // creation, and cancel/credit-note reversal paths unchanged. Staff
+    // creating the invoice from scratch (not from a pending order) still
+    // see an empty list, same as before.
+    const orderingDoctor = rx.doctorId
+      ? doctors.find((d) => d.id === rx.doctorId)
+      : undefined;
+    const autoReferringDoctors: ReferringDoctor[] = orderingDoctor
+      ? [
+          {
+            doctorId: orderingDoctor.id,
+            doctorName: orderingDoctor.name,
+            commissionType: "percent",
+            commissionValue: 15,
+            calculatedAmount: 0, // corrected by calculateTotals() below
+            type: "doctor",
+          },
+        ]
+      : [];
+
     setEditingInvoiceId(null);
     setSourcePrescriptionId(rx.id);
     setFormData({
@@ -1427,7 +1451,7 @@ export default function PathologyBillingTab({
       items,
       discountType: billingSettings?.defaultDiscountType || "percent",
       discountValue: billingSettings?.defaultDiscountValue || 0,
-      referringDoctors: [],
+      referringDoctors: autoReferringDoctors,
       notes: "Prescribed via Clinical Consultation",
       labReferenceNo: "",
       sampleCollectionDate: formatLocalDate(),
