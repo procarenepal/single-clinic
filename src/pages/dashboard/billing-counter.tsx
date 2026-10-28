@@ -34,6 +34,7 @@ import { addToast } from "@/components/ui/toast";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Select, SelectItem } from "@/components/ui/select";
+import { Autocomplete, AutocompleteItem } from "@/components/ui/autocomplete";
 import { Card, CardBody, CardHeader } from "@/components/ui/card";
 import { appointmentBillingService } from "@/services/appointmentBillingService";
 import {
@@ -979,20 +980,21 @@ export default function BillingCounterPage() {
           ) : (
             <div className="flex flex-wrap items-end gap-3">
               <div className="min-w-[260px] flex-1">
-                <Select
+                <Autocomplete
                   label={KIND_META[pickKind].label}
-                  placeholder={`Select a ${KIND_META[pickKind].label.toLowerCase()}`}
-                  selectedKeys={pickId ? [pickId] : []}
-                  onSelectionChange={(k) =>
-                    setPickId(String(Array.from(k)[0] ?? ""))
-                  }
+                  placeholder={`Search ${KIND_META[pickKind].label.toLowerCase()}...`}
+                  selectedKey={pickId || null}
+                  onSelectionChange={(k) => setPickId(k ? String(k) : "")}
                 >
                   {catalogue.map((c) => (
-                    <SelectItem key={c.id}>
+                    <AutocompleteItem
+                      key={c.id}
+                      textValue={`${c.name} — NPR ${money(c.price)}`}
+                    >
                       {`${c.name} — NPR ${money(c.price)}`}
-                    </SelectItem>
+                    </AutocompleteItem>
                   ))}
-                </Select>
+                </Autocomplete>
               </div>
               <Button color="primary" isDisabled={!pickId} onClick={addLine}>
                 <span className="flex items-center gap-1.5">
