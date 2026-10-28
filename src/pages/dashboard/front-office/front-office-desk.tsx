@@ -3349,6 +3349,43 @@ export default function FrontOfficeDesk() {
           }
         }
 
+        // This button is reused for two different situations behind the
+        // same target="doctor" handler: an EXPERT sending a patient to a
+        // doctor for the first time (no doctor assigned yet for this leg —
+        // the RoutingModal below is how staff pick which one), versus a
+        // DOCTOR just logging a procedure on a patient already sitting in
+        // their own cabin. The RoutingModal branch used to fire
+        // unconditionally for both, so every plain "Save Procedure" click
+        // from Doctor Cabin forced staff to re-route a patient who was
+        // already correctly routed — closing the modal they just used.
+        const alreadyWithDoctor =
+          getPatientStage(currentAppt) === "doctor" || !!currentDoctorId;
+
+        if (alreadyWithDoctor) {
+          addToast({
+            title: "Procedure Log Saved",
+            description: "Procedure logged successfully.",
+            color: "success",
+          });
+
+          setIsProcedureModalOpen(false);
+          setSelectedAppointment(null);
+          setHistoricalProcedures([]);
+          setModalActivePackages([]);
+          setProcedure({
+            procedureType: "CO2 Laser Resurfacing",
+            energy: "",
+            spotSize: "",
+            pulseWidth: "",
+            passes: "",
+            area: "Full Face",
+            fee: "",
+            notes: "",
+          });
+
+          return;
+        }
+
         addToast({
           title: "Procedure Log Saved",
           description:
