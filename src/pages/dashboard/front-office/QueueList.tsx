@@ -666,18 +666,33 @@ export const QueueList: React.FC<QueueListProps> = ({
                                       <IoPeopleOutline className="w-3.5 h-3.5" />
                                       Back to Doctor
                                     </button>
+                                    {/* Same handler, same end result as the
+                                        doctor stage's "Send to Billing"
+                                        button below — doctorConsultationCompleted
+                                        is already true by the time a visit
+                                        reaches the expert stage (or there was
+                                        no doctor at all), so this always takes
+                                        handleCompleteConsultation's "standard
+                                        completion" branch: mark the whole
+                                        visit done, ready for billing. Labeled
+                                        to match so staff don't have to learn
+                                        that "Complete (No Log)" is the same
+                                        action under a different name. */}
                                     <button
                                       className="h-8 px-2.5 rounded text-[11.5px] font-medium border border-border-base text-text-muted hover:text-text-main hover:bg-surface-2 transition-colors outline-none disabled:opacity-60 disabled:cursor-not-allowed flex items-center gap-1.5"
                                       disabled={isActionPending?.(
                                         `complete-consultation-${appt.id}`,
                                       )}
+                                      title="Finish without logging a procedure — sends the visit straight to billing"
                                       type="button"
-                                      onClick={() => handleCompleteConsultation(appt.id)}
+                                      onClick={() =>
+                                        handleCompleteConsultation(appt.id, true)
+                                      }
                                     >
                                       {isActionPending?.(
                                         `complete-consultation-${appt.id}`,
                                       ) && <ButtonSpinner />}
-                                      Complete (No Log)
+                                      Send to Billing
                                     </button>
                                   </>
                                 )}
