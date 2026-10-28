@@ -2,6 +2,7 @@ import { useState } from "react";
 
 import { addToast } from "@/components/ui/toast";
 import { describeCbmsResponseCode } from "@/utils/cbmsResponseCodes";
+import { IrdSyncHistoryModal } from "@/components/billing/IrdSyncHistoryModal";
 
 /**
  * Shared IRD sync status pill (Synced / Failed + Retry / N/A) — used by
@@ -39,21 +40,49 @@ export function IrdSyncBadge({
   responseCode?: string | null;
 }) {
   const [liveReason, setLiveReason] = useState<string | null>(null);
+  const [isHistoryOpen, setIsHistoryOpen] = useState(false);
+  const [isRetrying, setIsRetrying] = useState(false);
+
   if (!attempted) {
     return (
       <span className="text-[10px] text-text-muted/60">➖ N/A</span>
     );
   }
 
+  // Shared across the Synced and Failed branches below — a synced invoice
+  // can still be worth checking (e.g. it succeeded only on the 3rd try),
+  // and seeing the full history is how staff tell a one-off blip apart
+  // from a persistent problem worth escalating.
+  const historyModal = (
+    <IrdSyncHistoryModal
+      invoiceType={invoiceType}
+      isOpen={isHistoryOpen}
+      recordId={recordId}
+      onClose={() => setIsHistoryOpen(false)}
+    />
+  );
+
   if (synced) {
     return (
-      <span className="text-[10px] bg-success-50 text-success-600 px-1.5 py-0.5 rounded font-medium border border-success-200">
-        ✅ Synced
-      </span>
+      <div className="flex flex-col gap-1 items-start">
+        <span className="text-[10px] bg-success-50 text-success-600 px-1.5 py-0.5 rounded font-medium border border-success-200">
+          ✅ Synced
+        </span>
+        <button
+          className="text-[10px] text-primary hover:underline"
+          type="button"
+          onClick={() => setIsHistoryOpen(true)}
+        >
+          History
+        </button>
+        {historyModal}
+      </div>
     );
   }
 
   const handleRetry = async () => {
+    if (isRetrying) return;
+    setIsRetrying(true);
     try {
       const { retryIrdSync } = await import("@/services/irdCbmsService");
       const res = await retryIrdSync(recordId, invoiceType);
@@ -71,6 +100,8 @@ export function IrdSyncBadge({
       }
     } catch (e) {
       addToast({ title: "Error during retry sync", color: "danger" });
+    } finally {
+      setIsRetrying(false);
     }
   };
 
@@ -86,13 +117,23 @@ export function IrdSyncBadge({
       {reason && (
         <p className="text-[10px] text-text-muted leading-snug">{reason}</p>
       )}
-      <button
-        className="text-[10px] text-primary hover:underline"
-        type="button"
-        onClick={handleRetry}
-      >
-        Retry Sync
-      </button>
+      <div className="flex items-center gap-2">
+        <button
+          className="text-[10px] text-primary hover:underline"
+          type="button"
+          onClick={handleRetry}
+        >
+          Retry Sync
+        </button>
+        <button
+          className="text-[10px] text-primary hover:underline"
+          type="button"
+          onClick={() => setIsHistoryOpen(true)}
+        >
+          History
+        </button>
+      </div>
+      {historyModal}
     </div>
   );
 }

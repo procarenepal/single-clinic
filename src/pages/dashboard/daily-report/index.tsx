@@ -130,6 +130,7 @@ export default function DailyReportPage() {
       depositsCollected: 0,
       directInvoicePayments: 0,
       walletApplied: 0,
+      cashRefunded: 0,
       totalCollected: 0,
       byMethod: {},
     },
@@ -881,6 +882,12 @@ export default function DailyReportPage() {
                         <p className="text-[10px] text-emerald-700/80">
                           {formatCurrency(reportData.cash.walletApplied)} applied
                           from wallet (counted when deposited, not today)
+                        </p>
+                      )}
+                      {reportData.cash.cashRefunded > 0 && (
+                        <p className="text-[10px] text-rose-700">
+                          -{formatCurrency(reportData.cash.cashRefunded)} refunded
+                          in cash today
                         </p>
                       )}
                     </>

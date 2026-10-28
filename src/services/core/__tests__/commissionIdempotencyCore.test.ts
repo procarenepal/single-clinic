@@ -26,6 +26,22 @@ describe("commissionDocId", () => {
     // strings, as intended; this just documents the separator is load-bearing.
     expect(commissionDocId("a1", "b")).not.toBe(commissionDocId("a", "1b"));
   });
+
+  it("a referral bonus gets a distinct id from the SAME clinician's treating commission on the same invoice", () => {
+    // Without `kind`, a doctor/expert who both treats a patient AND is
+    // recorded as their own referrer on the same invoice computes the
+    // identical id for both — the second write's idempotency-guard
+    // transaction then sees "already exists" and silently skips it,
+    // dropping the referral bonus with no error.
+    const treating = commissionDocId("bill1", "doc1");
+    const referral = commissionDocId("bill1", "doc1", "referral");
+
+    expect(referral).not.toBe(treating);
+  });
+
+  it("omitting kind preserves the original id shape exactly (no migration break)", () => {
+    expect(commissionDocId("bill1", "doc1", undefined)).toBe("bill1_doc1");
+  });
 });
 
 describe("registrationAnchorId", () => {

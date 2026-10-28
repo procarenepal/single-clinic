@@ -387,6 +387,101 @@ describe("summariseCashCollections", () => {
     expect(summary.depositsCollected).toBe(500);
     expect(summary.totalCollected).toBe(10500);
   });
+
+  // A cash refund (e.g. a pharmacy return's refundMethod — see
+  // MedicinePurchaseReturn and dailyReportService.ts) is money that
+  // physically left the drawer today and must reduce collection, unlike
+  // every other input above which only ever adds.
+  it("subtracts a cash refund from today's total and its own method bucket", () => {
+    const summary = summariseCashCollections({
+      invoicePayments: [{ amount: 1000, method: "cash" }],
+      cashRefunds: [{ amount: 400, method: "cash" }],
+    });
+
+    expect(summary.cashRefunded).toBe(400);
+    expect(summary.totalCollected).toBe(600);
+    expect(summary.byMethod).toEqual({ cash: 600 });
+  });
+
+  it("does NOT subtract a refund given as a credit adjustment or an undetermined method", () => {
+    // Pharmacy's own three refundMethod options: only "cash" means real
+    // money moved. "adjustment" (credit toward a future bill) and "other"
+    // must not be assumed to have emptied the drawer.
+    const summary = summariseCashCollections({
+      invoicePayments: [{ amount: 1000, method: "cash" }],
+      cashRefunds: [
+        { amount: 300, method: "adjustment" },
+        { amount: 100, method: "other" },
+        { amount: 50 }, // no method recorded at all
+      ],
+    });
+
+    expect(summary.cashRefunded).toBe(0);
+    expect(summary.totalCollected).toBe(1000);
+  });
+
+  it("ignores a non-positive or missing-amount refund", () => {
+    const summary = summariseCashCollections({
+      invoicePayments: [{ amount: 1000, method: "cash" }],
+      cashRefunds: [
+        { amount: 0, method: "cash" },
+        { amount: -50, method: "cash" },
+      ],
+    });
+
+    expect(summary.cashRefunded).toBe(0);
+    expect(summary.totalCollected).toBe(1000);
+  });
+
+  it("treats a cash refund's method casing consistently, matching every other method check", () => {
+    const summary = summariseCashCollections({
+      invoicePayments: [{ amount: 1000, method: "cash" }],
+      cashRefunds: [{ amount: 200, method: "CASH" }],
+    });
+
+    expect(summary.cashRefunded).toBe(200);
+    expect(summary.totalCollected).toBe(800);
+  });
+
+  it("recognises a card or bank-transfer refund as real money too, in its own bucket", () => {
+    // Appointment/pathology credit notes offer a richer refund-method set
+    // than pharmacy's three options — any confirmed, named payment method
+    // (not just literal cash) represents real money leaving the clinic.
+    const summary = summariseCashCollections({
+      invoicePayments: [
+        { amount: 1000, method: "cash" },
+        { amount: 500, method: "card" },
+      ],
+      cashRefunds: [{ amount: 200, method: "card" }],
+    });
+
+    expect(summary.cashRefunded).toBe(200);
+    expect(summary.totalCollected).toBe(1300);
+    expect(summary.byMethod).toEqual({ cash: 1000, card: 300 });
+  });
+
+  it("does NOT subtract a wallet-method refund — that path is already automatic", () => {
+    const summary = summariseCashCollections({
+      invoicePayments: [{ amount: 1000, method: "cash" }],
+      cashRefunds: [{ amount: 500, method: "wallet" }],
+    });
+
+    expect(summary.cashRefunded).toBe(0);
+    expect(summary.totalCollected).toBe(1000);
+  });
+
+  it("can take the day's cash bucket negative if refunds exceed collections", () => {
+    // Unusual but not invalid: a day with only a large cash return and no
+    // new cash sales. The figure should read as a genuine shortfall, not
+    // be clamped to zero and hide it.
+    const summary = summariseCashCollections({
+      cashRefunds: [{ amount: 500, method: "cash" }],
+    });
+
+    expect(summary.cashRefunded).toBe(500);
+    expect(summary.totalCollected).toBe(-500);
+    expect(summary.byMethod).toEqual({ cash: -500 });
+  });
 });
 
 describe("computeUnappliedDeposits", () => {

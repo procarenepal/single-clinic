@@ -522,7 +522,15 @@ export default function PackagesSettingsPage() {
         onClose={() => setIsModalOpen(false)}
       >
         <ModalContent>
-          <form onSubmit={handleSave}>
+          {/* flex flex-col flex-1 min-h-0: without this, the form is a plain
+              block child of ModalContent's flex column, so ModalHeader's
+              shrink-0 and ModalBody's flex-1/overflow-y-auto have nothing to
+              compute against — the form just grows to its full content
+              height, overflows ModalContent's max-h with no scrollbar, and
+              with page scroll locked while the modal is open, the bottom of
+              a tall form (Save/Cancel included) becomes unreachable on a
+              short viewport. */}
+          <form className="flex flex-col flex-1 min-h-0" onSubmit={handleSave}>
             <ModalHeader>
               <h3>{editingPkg ? "Edit Package" : "Add Package"}</h3>
             </ModalHeader>

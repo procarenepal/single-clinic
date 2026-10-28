@@ -1,4 +1,10 @@
-import React, { useState, useEffect, useMemo } from "react";
+import React, {
+  useState,
+  useEffect,
+  useMemo,
+  lazy,
+  Suspense,
+} from "react";
 import {
   IoAddOutline,
   IoSearchOutline,
@@ -21,25 +27,6 @@ import {
   IoStatsChartOutline,
   IoSettingsOutline,
 } from "react-icons/io5";
-import {
-  Chart as ChartJS,
-  CategoryScale,
-  LinearScale,
-  BarElement,
-  Title,
-  Tooltip,
-  Legend,
-} from "chart.js";
-import { Bar } from "react-chartjs-2";
-
-ChartJS.register(
-  CategoryScale,
-  LinearScale,
-  BarElement,
-  Title,
-  Tooltip,
-  Legend,
-);
 import {
   format,
   startOfDay,
@@ -108,6 +95,29 @@ import { parseLocalDate } from "@/utils/localDate";
 import { clinicService } from "@/services/clinicService";
 import { leaveRequestService } from "@/services/leaveRequestService";
 import { leaveTypeService } from "@/services/leaveTypeService";
+
+// chart.js/react-chartjs-2 (~196KB, see vite.config.ts's "vendor-charts"
+// chunk) load only when the Payroll Reports tab is actually opened, not
+// on every HR page visit — see PayrollTrendChart.tsx.
+const PayrollTrendChart = lazy(() => import("./PayrollTrendChart"));
+
+// Salary AccountBills used to be matched to a staff member by exact string
+// match on vendorName alone — an ordinary HR action (fixing a typo, a
+// legal/married name change via the same Edit Staff form that updates
+// staff.name) silently detached every one of that staff member's historical
+// salary bills, which made getPreviouslyPaid's "already paid this month"
+// guard start returning 0 for them and allowed the same month to be paid
+// twice. New bills are written with vendorId (see handleDisburseSalary);
+// this prefers that stable id and only falls back to the name match for
+// bills written before this fix, which never got a vendorId.
+function isStaffSalaryBill(
+  bill: AccountBill,
+  staff: { id: string; name: string },
+): boolean {
+  return bill.vendorId
+    ? bill.vendorId === staff.id
+    : bill.vendorName === staff.name;
+}
 
 export default function HRPage() {
   const { clinicId, userData } = useAuthContext();
@@ -310,10 +320,17 @@ export default function HRPage() {
   useEffect(() => {
     if (clinicId) {
       loadData();
-      loadLeaves();
+      // Leave requests feed the always-visible Leaves tab badge and the
+      // payroll deduction math (getLeaveDetails), so they load on mount.
+      // Leave balances are only read inside the Leaves tab and its modals,
+      // so they are deferred to the tab-switch loader below.
+      loadLeaves({ requestsOnly: true });
     }
   }, [clinicId, branchId]);
 
+  // Refetches on every switch to the Leaves tab (freshness) and is the only
+  // place leave balances are loaded; also fires on mount if "leaves" is the
+  // initial tab.
   useEffect(() => {
     if (activeTab === "leaves" && clinicId) {
       loadLeaves();
@@ -388,7 +405,7 @@ export default function HRPage() {
         const staffBills = bills.filter(
           (b) =>
             b.category === "salary" &&
-            b.vendorName === s.name &&
+            isStaffSalaryBill(b, s) &&
             b.billDate >= startDate &&
             b.billDate <= endDate,
         );
@@ -694,20 +711,22 @@ export default function HRPage() {
     }
   };
 
-  const loadLeaves = async () => {
+  const loadLeaves = async (options?: { requestsOnly?: boolean }) => {
     if (!clinicId) return;
     setLeavesLoading(true);
     try {
       const [requests, balances] = await Promise.all([
         leaveRequestService.getLeavesByClinic(clinicId!),
-        leaveRequestService.getAllBalancesForClinic(
-          clinicId!,
-          new Date().getFullYear(),
-        ),
+        options?.requestsOnly
+          ? null
+          : leaveRequestService.getAllBalancesForClinic(
+              clinicId!,
+              new Date().getFullYear(),
+            ),
       ]);
 
       setLeaveRequests(requests);
-      setLeaveBalances(balances);
+      if (balances !== null) setLeaveBalances(balances);
     } catch (error) {
       console.error("Error loading leave data:", error);
       addToast({
@@ -1077,7 +1096,7 @@ export default function HRPage() {
 
     return bills
       .filter(
-        (b) => b.category === "salary" && b.vendorName === selectedStaff.name,
+        (b) => b.category === "salary" && isStaffSalaryBill(b, selectedStaff),
       )
       .filter((b) => months.some((m) => b.description?.includes(m)))
       .reduce((sum, b) => sum + b.paidAmount, 0);
@@ -1206,9 +1225,9 @@ export default function HRPage() {
     return Math.max(0, baseExpected - previouslyPaid - leaveDeductions);
   };
 
-  const getIncentivesPaid = (staffName: string) => {
+  const getIncentivesPaid = (staff: { id: string; name: string }) => {
     return bills
-      .filter((b) => b.category === "salary" && b.vendorName === staffName)
+      .filter((b) => b.category === "salary" && isStaffSalaryBill(b, staff))
       .reduce((acc, b) => {
         const desc = b.description || "";
         const match = desc.match(/Incentive\s+Rs\.?\s*([\d,]+)/i);
@@ -1223,9 +1242,9 @@ export default function HRPage() {
       }, 0);
   };
 
-  const getTaxPaid = (staffName: string) => {
+  const getTaxPaid = (staff: { id: string; name: string }) => {
     return bills
-      .filter((b) => b.category === "salary" && b.vendorName === staffName)
+      .filter((b) => b.category === "salary" && isStaffSalaryBill(b, staff))
       .reduce((acc, b) => {
         const desc = b.description || "";
         const match = desc.match(/Tax\s+Rs\.?\s*([\d,]+)/i);
@@ -1324,6 +1343,7 @@ export default function HRPage() {
       const bill: Omit<AccountBill, "id" | "createdAt" | "updatedAt"> = {
         category: "salary",
         vendorName: selectedStaff.name,
+        vendorId: selectedStaff.id,
         billNumber: `PAY-${Date.now().toString().slice(-6)}`,
         billDate: new Date(),
         totalAmount: totalPayout,
@@ -2285,27 +2305,15 @@ export default function HRPage() {
               <h3 className="text-[14px] font-bold text-[rgb(var(--color-text))] tracking-tight mb-4">
                 Payroll Expense Trend (Last 6 Months)
               </h3>
-              <div className="h-64 w-full">
-                <Bar
-                  data={payrollChartData}
-                  options={{
-                    responsive: true,
-                    maintainAspectRatio: false,
-                    plugins: {
-                      legend: { display: false },
-                    },
-                    scales: {
-                      y: {
-                        beginAtZero: true,
-                        grid: { color: "rgba(0,0,0,0.05)" },
-                      },
-                      x: {
-                        grid: { display: false },
-                      },
-                    },
-                  }}
-                />
-              </div>
+              <Suspense
+                fallback={
+                  <div className="h-64 w-full flex items-center justify-center text-[13px] text-[rgb(var(--color-text-muted))]">
+                    Loading chart…
+                  </div>
+                }
+              >
+                <PayrollTrendChart chartData={payrollChartData} />
+              </Suspense>
             </CardBody>
           </Card>
 
@@ -4050,7 +4058,7 @@ export default function HRPage() {
                             .filter(
                               (b) =>
                                 b.category === "salary" &&
-                                b.vendorName === selectedStaff.name,
+                                isStaffSalaryBill(b, selectedStaff),
                             )
                             .reduce((acc, b) => acc + b.paidAmount, 0)
                             .toLocaleString()}
@@ -4062,9 +4070,7 @@ export default function HRPage() {
                         </p>
                         <p className="text-[16px] font-bold text-violet-600">
                           Rs.{" "}
-                          {getIncentivesPaid(
-                            selectedStaff.name,
-                          ).toLocaleString()}
+                          {getIncentivesPaid(selectedStaff).toLocaleString()}
                         </p>
                       </div>
                       <div className="p-4 rounded-xl border border-[rgb(var(--color-border))] bg-[rgb(var(--color-surface-2))/0.3]">
@@ -4080,7 +4086,7 @@ export default function HRPage() {
                           Total Tax Paid
                         </p>
                         <p className="text-[16px] font-bold text-rose-500">
-                          Rs. {getTaxPaid(selectedStaff.name).toLocaleString()}
+                          Rs. {getTaxPaid(selectedStaff).toLocaleString()}
                         </p>
                       </div>
                     </div>
@@ -4369,7 +4375,7 @@ export default function HRPage() {
                                 .filter(
                                   (b) =>
                                     b.category === "salary" &&
-                                    b.vendorName === selectedStaff.name,
+                                    isStaffSalaryBill(b, selectedStaff),
                                 )
                                 .sort(
                                   (a, b) =>
@@ -4438,7 +4444,7 @@ export default function HRPage() {
                                 .filter(
                                   (b) =>
                                     b.category === "salary" &&
-                                    b.vendorName === selectedStaff.name &&
+                                    isStaffSalaryBill(b, selectedStaff) &&
                                     b.description?.match(
                                       /Tax\s+Rs\.?\s*([\d,]+)/i,
                                     ),

@@ -130,6 +130,41 @@ describe("Medicine Refill and Adjustment Engine (Unit Tests)", () => {
       await medicineService.createSupplierPurchaseRecord(mockPurchaseData);
 
     expect(addDoc).toHaveBeenCalledTimes(2); // Once for purchase, once for ledger entry
-    expect(result).toBe("purch_123");
+    expect(result).toEqual({ id: "purch_123" });
+  });
+
+  it("reports ledgerEntryFailed instead of silently swallowing a failed ledger write", async () => {
+    const mockPurchaseData = {
+      supplierId: "sup_1",
+      supplierName: "Pharma Corp",
+      purchaseDate: new Date(),
+      billNumber: "INV-002",
+      totalAmount: 5000,
+      paidAmount: 5000,
+      dueAmount: 0,
+      paymentStatus: "paid" as const,
+      paymentDone: true,
+      notes: "Stock refill",
+      items: [
+        { name: "Ibuprofen", qty: 10, costPrice: 500, vatPercentage: 0, total: 5000 },
+      ],
+      clinicId: "clinic_1",
+      branchId: "",
+      createdBy: "user_1",
+    };
+
+    // First addDoc (the purchase record itself) succeeds; the second
+    // (inside createSupplierLedgerEntry) throws.
+    (addDoc as any)
+      .mockResolvedValueOnce({ id: "purch_456" })
+      .mockRejectedValueOnce(new Error("Firestore unavailable"));
+
+    const result =
+      await medicineService.createSupplierPurchaseRecord(mockPurchaseData);
+
+    // The purchase record is NOT rolled back - its id still comes back -
+    // but the caller now learns the ledger side didn't make it, instead
+    // of this being swallowed with only a console.error.
+    expect(result).toEqual({ id: "purch_456", ledgerEntryFailed: true });
   });
 });

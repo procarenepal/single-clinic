@@ -32,7 +32,10 @@ import { addToast } from "@/components/ui/toast";
 import { ReasonConfirmModal } from "@/components/ui/ReasonConfirmModal";
 import { StatusBadge } from "@/components/billing/StatusBadge";
 import { IrdSyncBadge } from "@/components/billing/IrdSyncBadge";
+import { ItemizedCreditNoteModal } from "@/components/billing/ItemizedCreditNoteModal";
 import { appointmentBillingService } from "@/services/appointmentBillingService";
+import { calculateMixedTaxBreakdown } from "@/utils/taxEngine";
+import type { ItemSelectionEntry } from "@/services/core/billingLifecycleCore";
 import { isCommissionOnlyLine } from "@/services/core/visitChargeCore";
 import { billingApi } from "@/services/api/billingApi";
 import { appointmentService } from "@/services/appointmentService";
@@ -231,10 +234,10 @@ export default function InvoiceDetailPage() {
   const isClinicAdmin = userData?.role === "clinic-admin";
 
   const [invoice, setInvoice] = useState<AppointmentBilling | null>(null);
-  const [reasonModal, setReasonModal] = useState<
-    "cancel" | "creditNote" | null
-  >(null);
+  const [reasonModal, setReasonModal] = useState<"cancel" | null>(null);
   const [reasonModalSubmitting, setReasonModalSubmitting] = useState(false);
+  const [isCreditNoteModalOpen, setIsCreditNoteModalOpen] = useState(false);
+  const [creditNoteSubmitting, setCreditNoteSubmitting] = useState(false);
   const [loading, setLoading] = useState(true);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [layoutConfig, setLayoutConfig] = useState<PrintLayoutConfig | null>(
@@ -751,12 +754,16 @@ export default function InvoiceDetailPage() {
     printHtmlViaIframe(printContent);
   };
 
-  const handleCancelInvoice = async (reason: string) => {
+  const handleCancelInvoice = async (reason: string, refundMethod?: string) => {
     if (!invoice) return;
 
     setReasonModalSubmitting(true);
     try {
-      await appointmentBillingService.cancelBilling(invoice.id, reason);
+      await appointmentBillingService.cancelBilling(
+        invoice.id,
+        reason,
+        refundMethod,
+      );
       const updatedInvoice = await appointmentBillingService.getBillingById(
         invoice.id,
       );
@@ -779,22 +786,28 @@ export default function InvoiceDetailPage() {
     }
   };
 
-  const handleIssueCreditNote = async (reason: string) => {
+  const handleIssueItemizedCreditNote = async (
+    selection: ItemSelectionEntry[],
+    reason: string,
+    refundMethod?: string,
+  ) => {
     if (!invoice) return;
 
-    setReasonModalSubmitting(true);
+    setCreditNoteSubmitting(true);
     try {
-      await appointmentBillingService.issueCreditNote(
+      await appointmentBillingService.issueItemizedCreditNote(
         invoice.id,
+        selection,
         reason,
         currentUser?.uid || "unknown",
+        refundMethod,
       );
       const updatedInvoice = await appointmentBillingService.getBillingById(
         invoice.id,
       );
 
       setInvoice(updatedInvoice);
-      setReasonModal(null);
+      setIsCreditNoteModalOpen(false);
       addToast({
         title: "Success",
         description: "Credit Note issued successfully.",
@@ -807,7 +820,7 @@ export default function InvoiceDetailPage() {
         color: "danger",
       });
     } finally {
-      setReasonModalSubmitting(false);
+      setCreditNoteSubmitting(false);
     }
   };
 
@@ -1010,7 +1023,7 @@ export default function InvoiceDetailPage() {
                     <span className="font-bold text-[11px]">CN</span>
                   }
                   variant="light"
-                  onClick={() => setReasonModal("creditNote")}
+                  onClick={() => setIsCreditNoteModalOpen(true)}
                 >
                   Issue Credit Note
                 </Button>
@@ -1828,26 +1841,27 @@ export default function InvoiceDetailPage() {
 
       <ReasonConfirmModal
         confirmColor="danger"
-        confirmText={
-          reasonModal === "cancel" ? "Cancel Invoice" : "Issue Credit Note"
-        }
-        description={
-          reasonModal === "cancel"
-            ? "This action cannot be undone."
-            : "This will reverse the invoice and create a new negative invoice."
-        }
-        isOpen={reasonModal !== null}
+        confirmText="Cancel Invoice"
+        description="This action cannot be undone."
+        isOpen={reasonModal === "cancel"}
         isSubmitting={reasonModalSubmitting}
-        title={
-          reasonModal === "cancel"
-            ? "Cancel Invoice"
-            : "Issue Credit Note"
-        }
+        refundablePaidAmount={invoice?.paidAmount}
+        title="Cancel Invoice"
         onClose={() => setReasonModal(null)}
-        onConfirm={(reason) =>
-          reasonModal === "cancel"
-            ? handleCancelInvoice(reason)
-            : handleIssueCreditNote(reason)
+        onConfirm={(reason, refundMethod) =>
+          handleCancelInvoice(reason, refundMethod)
+        }
+      />
+
+      <ItemizedCreditNoteModal
+        breakdownFn={calculateMixedTaxBreakdown}
+        invoice={invoice}
+        isOpen={isCreditNoteModalOpen}
+        isSubmitting={creditNoteSubmitting}
+        itemNameField="appointmentTypeName"
+        onClose={() => setIsCreditNoteModalOpen(false)}
+        onConfirm={(selection, reason, refundMethod) =>
+          handleIssueItemizedCreditNote(selection, reason, refundMethod)
         }
       />
     </>

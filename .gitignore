@@ -12,6 +12,7 @@ dist
 dist-ssr
 *.local
 coverage
+.bundle-stats
 
 # Editor directories and files
 .vscode/*

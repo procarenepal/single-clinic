@@ -13,6 +13,7 @@ import {
   MedicinePurchase,
   Patient,
 } from "@/types/models";
+import { invoiceDues } from "@/utils/patientOutstanding";
 
 interface OutstandingBalancesReportProps {
   billings: AppointmentBilling[];
@@ -143,35 +144,31 @@ export const OutstandingBalancesReport: React.FC<
       }
     };
 
-    billings
-      .filter((b) => b.balanceAmount > 0 && b.status !== "cancelled")
-      .forEach((b) =>
-        upsert(
-          b.patientId,
-          "appointment",
-          b.id,
-          b.patientName,
-          b.balanceAmount,
-          new Date(b.invoiceDate),
-          "appointmentDue",
-          `/dashboard/appointments-billing/${b.id}`,
-        ),
-      );
+    invoiceDues(billings).forEach(({ invoice: b, due }) =>
+      upsert(
+        b.patientId,
+        "appointment",
+        b.id,
+        b.patientName,
+        due,
+        new Date(b.invoiceDate),
+        "appointmentDue",
+        `/dashboard/appointments-billing/${b.id}`,
+      ),
+    );
 
-    pathologyBillings
-      .filter((b) => b.balanceAmount > 0 && b.status !== "cancelled")
-      .forEach((b) =>
-        upsert(
-          b.patientId,
-          "pathology",
-          b.id,
-          b.patientName,
-          b.balanceAmount,
-          new Date(b.invoiceDate),
-          "pathologyDue",
-          `/dashboard/pathology-billing/${b.id}`,
-        ),
-      );
+    invoiceDues(pathologyBillings).forEach(({ invoice: b, due }) =>
+      upsert(
+        b.patientId,
+        "pathology",
+        b.id,
+        b.patientName,
+        due,
+        new Date(b.invoiceDate),
+        "pathologyDue",
+        `/dashboard/pathology-billing/${b.id}`,
+      ),
+    );
 
     medicinePurchases.forEach((p) => {
       const due = getPharmacyDue(p);

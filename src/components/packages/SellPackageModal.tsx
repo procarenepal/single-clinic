@@ -406,7 +406,10 @@ export default function SellPackageModal({
   return (
     <Modal isOpen={isOpen} size="lg" onClose={onClose}>
       <ModalContent>
-        <form onSubmit={handleSellPackage}>
+        {/* flex flex-col flex-1 min-h-0 — without this the form breaks the
+            Header/Body/Footer flex-scroll chain; see the longer comment on
+            the identical fix in settings/packages.tsx. */}
+        <form className="flex flex-col flex-1 min-h-0" onSubmit={handleSellPackage}>
           <ModalHeader className="flex flex-col gap-1">
             <h3>Sell Treatment Package</h3>
             <p className="text-sm text-default-500 font-normal">

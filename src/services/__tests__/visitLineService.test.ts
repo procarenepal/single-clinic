@@ -126,6 +126,15 @@ vi.mock("../walletService", () => ({
   },
 }));
 
+const logWalletTransactionMock = vi.fn().mockResolvedValue("audit_log_1");
+
+vi.mock("../auditLogService", () => ({
+  auditLogService: {
+    logWalletTransaction: (...args: any[]) =>
+      logWalletTransactionMock(...args),
+  },
+}));
+
 // collectCheckInDue reads BOTH the appointment and the patient inside one
 // transaction via Promise.all — dispatching getDocMock by the ref's
 // collection (rather than a mockResolvedValueOnce queue) is robust
@@ -138,6 +147,7 @@ beforeEach(() => {
   appendPendingVisitLinesMock.mockResolvedValue({ added: [{}], skipped: [] });
   deductFundsInTransactionMock.mockReturnValue("wallet_txn_1");
   addFundsInTransactionMock.mockReturnValue("wallet_txn_2");
+  logWalletTransactionMock.mockResolvedValue("audit_log_1");
   // findClinician's fallback fetches default to "not found" rather than
   // undefined — a bare vi.fn() with no queued resolution returns undefined
   // (not a rejected/resolved promise), and findClinician unconditionally
@@ -525,6 +535,19 @@ describe("collectCheckInDue", () => {
       expect.anything(),
       expect.objectContaining({ depositedAmount: 1000 }),
     );
+    // addFundsInTransaction can't audit-log itself (it's mid-transaction) —
+    // the caller must, once the transaction has committed.
+    expect(logWalletTransactionMock).toHaveBeenCalledTimes(1);
+    expect(logWalletTransactionMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: "deposit",
+        amount: 1000,
+        patientId: "pat_1",
+        clinicId: "clinic_1",
+        referenceId: "appt_1",
+        referenceType: "appointment",
+      }),
+    );
   });
 
   it("earmarks standing credit first, capped at what's actually due", async () => {
@@ -544,6 +567,10 @@ describe("collectCheckInDue", () => {
       referenceType: "appointment",
     });
     expect(addFundsInTransactionMock).not.toHaveBeenCalled();
+    expect(logWalletTransactionMock).toHaveBeenCalledTimes(1);
+    expect(logWalletTransactionMock).toHaveBeenCalledWith(
+      expect.objectContaining({ type: "deduction", amount: 500 }),
+    );
   });
 
   it("caps the credit claim at the wallet's real balance, not the requested amount", async () => {
@@ -568,6 +595,7 @@ describe("collectCheckInDue", () => {
     expect(result.creditApplied).toBe(0);
     expect(result.txnId).toBeNull();
     expect(deductFundsInTransactionMock).not.toHaveBeenCalled();
+    expect(logWalletTransactionMock).not.toHaveBeenCalled();
   });
 
   it("collects both credit and cash in sequence for the same visit", async () => {
@@ -596,6 +624,17 @@ describe("collectCheckInDue", () => {
     expect(result.creditApplied).toBe(300);
     expect(result.collected).toBe(700); // 1000 owed - 300 already earmarked
     expect(originalGet).toBeDefined();
+    // One audit entry per transaction that actually moved money — a
+    // deduction for the credit step, a deposit for the cash step.
+    expect(logWalletTransactionMock).toHaveBeenCalledTimes(2);
+    expect(logWalletTransactionMock).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({ type: "deduction", amount: 300 }),
+    );
+    expect(logWalletTransactionMock).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({ type: "deposit", amount: 700 }),
+    );
   });
 
   it("marks the deposit failed and rethrows when the credit step's transaction fails", async () => {
@@ -606,6 +645,8 @@ describe("collectCheckInDue", () => {
     ).rejects.toThrow("Appointment not found");
 
     expect(markCheckInDepositFailedMock).toHaveBeenCalledWith("appt_1", true);
+    // A failed transaction moved no money — nothing to audit.
+    expect(logWalletTransactionMock).not.toHaveBeenCalled();
   });
 
   it("returns collected:0 (no wallet call) when the cash step finds nothing due", async () => {
@@ -617,6 +658,7 @@ describe("collectCheckInDue", () => {
     expect(result.collected).toBe(0);
     expect(result.txnId).toBeNull();
     expect(addFundsInTransactionMock).not.toHaveBeenCalled();
+    expect(logWalletTransactionMock).not.toHaveBeenCalled();
   });
 
   it("marks the deposit failed and rethrows when the cash step's transaction fails", async () => {
@@ -627,6 +669,7 @@ describe("collectCheckInDue", () => {
     ).rejects.toThrow("Appointment not found");
 
     expect(markCheckInDepositFailedMock).toHaveBeenCalledWith("appt_1", true);
+    expect(logWalletTransactionMock).not.toHaveBeenCalled();
   });
 });
 

@@ -35,6 +35,8 @@ import {
   runBlockingJavaSyncThenFirestoreWrite,
   resolveReplayTarget,
   buildCreditNoteSkeleton,
+  buildItemizedCreditNoteSkeleton,
+  type ItemSelectionEntry,
 } from "./core/billingLifecycleCore";
 
 const PATHOLOGY_BILLING_COLLECTION = "pathologyBilling";
@@ -83,6 +85,12 @@ const PATHOLOGY_LOCK_GUARD = {
     "hasCreditNote",
     "finalizedBy",
     "finalizedAt",
+    // How a cancelled invoice's already-collected payment was given back —
+    // pure reporting metadata written once by cancelBilling, same rule as
+    // a credit note's refundMethod (see billingLifecycleCore.creditNoteDocumentTail).
+    "refundMethod",
+    "refundedAmount",
+    "cancelledAt",
   ],
   financialErrorMessage:
     "IRD Tax Compliance Error: Financial fields of a finalized or IRD-synced pathology invoice cannot be modified. Issue a Credit Note to make adjustments.",
@@ -99,8 +107,18 @@ const PATHOLOGY_LOCK_GUARD = {
  * sale doesn't stay permanently on the books. Failures here are logged, not
  * thrown — the invoice-side cancellation/credit-note must not be blocked by
  * a commission-bookkeeping error.
+ *
+ * `reversalRatio` (default 1, full reversal) scales every commission by the
+ * same fraction instead of cancelling it outright — used by an itemized
+ * credit note. Unlike appointmentBillingService, pathology items carry no
+ * per-line clinician id (PathologyBillingItem has no doctorId), so there's
+ * no finer per-clinician grouping to refine against — one invoice-wide
+ * ratio is the correct (and only available) granularity here.
  */
-async function reverseCommissionsForBilling(billingId: string): Promise<void> {
+async function reverseCommissionsForBilling(
+  billingId: string,
+  reversalRatio: number = 1,
+): Promise<void> {
   try {
     const [docComms, refComms, expComms, staffComms] = await Promise.all([
       doctorCommissionService.getCommissionsByBillingId(billingId),
@@ -109,20 +127,47 @@ async function reverseCommissionsForBilling(billingId: string): Promise<void> {
       staffCommissionService.getCommissionsByBillingId(billingId),
     ]);
 
-    await Promise.all([
-      ...docComms
-        .filter((c) => c.status !== "cancelled" && !c.clawbackOf)
-        .map((c) => doctorCommissionService.updateCommissionStatus(c.id, "cancelled")),
-      ...refComms
-        .filter((c) => c.status !== "cancelled" && !c.clawbackOf)
-        .map((c) => referralCommissionService.updateCommissionStatus(c.id, "cancelled")),
-      ...expComms
-        .filter((c) => c.status !== "cancelled" && !c.clawbackOf)
-        .map((c) => expertCommissionService.updateCommissionStatus(c.id, "cancelled")),
-      ...staffComms
-        .filter((c) => c.status !== "cancelled" && !c.clawbackOf)
-        .map((c) => staffCommissionService.updateCommissionStatus(c.id, "cancelled")),
-    ]);
+    const ratio = Math.min(1, Math.max(0, reversalRatio));
+
+    if (ratio >= 1) {
+      await Promise.all([
+        ...docComms
+          .filter((c) => c.status !== "cancelled" && !c.clawbackOf)
+          .map((c) => doctorCommissionService.updateCommissionStatus(c.id, "cancelled")),
+        ...refComms
+          .filter((c) => c.status !== "cancelled" && !c.clawbackOf)
+          .map((c) => referralCommissionService.updateCommissionStatus(c.id, "cancelled")),
+        ...expComms
+          .filter((c) => c.status !== "cancelled" && !c.clawbackOf)
+          .map((c) => expertCommissionService.updateCommissionStatus(c.id, "cancelled")),
+        ...staffComms
+          .filter((c) => c.status !== "cancelled" && !c.clawbackOf)
+          .map((c) => staffCommissionService.updateCommissionStatus(c.id, "cancelled")),
+      ]);
+    } else if (ratio > 0) {
+      await Promise.all([
+        ...docComms
+          .filter((c) => c.status !== "cancelled" && !c.clawbackOf)
+          .map((c) =>
+            doctorCommissionService.reduceCommissionAmount(c.id, c.commissionAmount * ratio),
+          ),
+        ...refComms
+          .filter((c) => c.status !== "cancelled" && !c.clawbackOf)
+          .map((c) =>
+            referralCommissionService.reduceCommissionAmount(c.id, c.commissionAmount * ratio),
+          ),
+        ...expComms
+          .filter((c) => c.status !== "cancelled" && !c.clawbackOf)
+          .map((c) =>
+            expertCommissionService.reduceCommissionAmount(c.id, c.commissionAmount * ratio),
+          ),
+        ...staffComms
+          .filter((c) => c.status !== "cancelled" && !c.clawbackOf)
+          .map((c) =>
+            staffCommissionService.reduceCommissionAmount(c.id, c.commissionAmount * ratio),
+          ),
+      ]);
+    }
   } catch (error) {
     console.error("Error reversing commissions for pathology billing:", billingId, error);
   }
@@ -161,6 +206,44 @@ async function refundWalletIfApplicable(
   } catch (error) {
     console.error("Error refunding wallet payment for pathology billing:", billing.id, error);
   }
+}
+
+/**
+ * Atomically claims the "has a credit note" slot on an invoice — see
+ * appointmentBillingService.ts's identical helper for the full reasoning.
+ * The old plain read-then-separate-write recheck let two concurrent
+ * issueCreditNote/issueItemizedCreditNote calls both pass and both go on
+ * to double-reverse commission and double-refund the wallet; wrapping the
+ * read+write here in one transaction means only one caller can win.
+ */
+async function claimCreditNoteSlot(
+  billingId: string,
+  invoiceNumber: string,
+  newCreditNoteId: string,
+  noteLine: string,
+): Promise<void> {
+  await runTransaction(db, async (transaction) => {
+    const ref = doc(db, PATHOLOGY_BILLING_COLLECTION, billingId);
+    const snap = await transaction.get(ref);
+
+    if (!snap.exists()) {
+      throw new Error("Original billing record not found");
+    }
+
+    const current = snap.data() as any;
+
+    if (current.hasCreditNote) {
+      throw new Error(
+        `A Credit Note was already issued for this invoice by another action (credit note ${newCreditNoteId} was still created for invoice ${invoiceNumber} and needs manual review).`,
+      );
+    }
+
+    transaction.update(ref, {
+      hasCreditNote: true,
+      notes: current.notes ? `${current.notes}\n${noteLine}` : noteLine,
+      updatedAt: Timestamp.now(),
+    });
+  });
 }
 
 /**
@@ -918,6 +1001,11 @@ export const pathologyBillingService = {
   async cancelBilling(
     id: string,
     reason: string,
+    /**
+     * How an already-collected payment is actually being given back — see
+     * appointmentBillingService.cancelBilling's identical param.
+     */
+    refundMethod?: string,
   ): Promise<void> {
     const billing = await this.getBillingById(id);
 
@@ -933,6 +1021,23 @@ export const pathologyBillingService = {
       );
     }
 
+    // Belt-and-suspenders against a double refund — see
+    // appointmentBillingService.cancelBilling's identical check.
+    if (billing.hasCreditNote) {
+      throw new Error(
+        `Invoice ${billing.invoiceNumber} has already been reversed by a Credit Note and cannot also be cancelled.`,
+      );
+    }
+
+    // Cancelling twice (double-click, two tabs, retried request) used to
+    // re-run refundWalletIfApplicable a second time with no dedup of its
+    // own — see appointmentBillingService.cancelBilling's identical check.
+    if (billing.status === "cancelled") {
+      throw new Error(
+        `Invoice ${billing.invoiceNumber} has already been cancelled.`,
+      );
+    }
+
     if ((billing as any).javaInvoiceId) {
       const { billingApi } = await import("./api/billingApi");
 
@@ -944,10 +1049,22 @@ export const pathologyBillingService = {
       ? `${billing.notes}\n${cancellationNote}`
       : cancellationNote;
 
+    // Same computation as appointmentBillingService.cancelBilling /
+    // issueItemizedCreditNote.
+    const nonWalletPaidAmount = Math.max(
+      0,
+      (billing.paidAmount || 0) - walletRefundableAmount(billing),
+    );
+    const refundedAmount =
+      refundMethod && nonWalletPaidAmount > 0 ? nonWalletPaidAmount : undefined;
+
     await this.updateBilling(id, {
       status: "cancelled",
       paymentStatus: "cancelled" as any,
       notes,
+      ...(refundMethod ? { refundMethod } : {}),
+      ...(refundedAmount !== undefined ? { refundedAmount } : {}),
+      ...(refundedAmount !== undefined ? { cancelledAt: new Date() } : {}),
     });
 
     await reverseCommissionsForBilling(id);
@@ -997,30 +1114,15 @@ export const pathologyBillingService = {
       const { id: newCreditNoteId, invoiceNumber: creditNoteInvoiceNumber } =
         await this.createBilling(creditNoteData);
 
-      // Re-check hasCreditNote immediately before marking it, narrowing
-      // (though not fully closing — createBilling above is a network round
-      // trip to the Java backend that can't participate in a Firestore
-      // transaction) the window where two concurrent issueCreditNote calls
-      // could both pass the top-of-function check and both create a
-      // negative-amount credit note for the same original invoice. Mirrors
-      // appointmentBillingService.issueCreditNote's same guard — this was
-      // missing here entirely.
-      const recheck = await this.getBillingById(original.id);
-
-      if (recheck?.hasCreditNote) {
-        throw new Error(
-          `A Credit Note was already issued for this invoice by another action (credit note ${newCreditNoteId} was still created for invoice ${original.invoiceNumber} and needs manual review).`,
-        );
-      }
-
-      // Update original invoice to note it has been reversed, and mark it
-      // so a second Credit Note can never be issued against it.
-      await this.updateBilling(original.id, {
-        hasCreditNote: true,
-        notes:
-          (original.notes ? original.notes + "\n" : "") +
-          `Reversed by Credit Note ${creditNoteInvoiceNumber} on ${new Date().toLocaleDateString()}`,
-      });
+      // Atomically claim the hasCreditNote slot — see claimCreditNoteSlot's
+      // doc comment (mirrors appointmentBillingService.issueCreditNote's
+      // identical fix; this was a plain, non-atomic recheck before).
+      await claimCreditNoteSlot(
+        original.id,
+        original.invoiceNumber,
+        newCreditNoteId,
+        `Reversed by Credit Note ${creditNoteInvoiceNumber} on ${new Date().toLocaleDateString()}`,
+      );
 
       // The credit note fully offsets the original sale — reverse whatever
       // commission was earned on it (the credit note document itself never
@@ -1031,6 +1133,142 @@ export const pathologyBillingService = {
       return newCreditNoteId;
     } catch (error) {
       console.error("Error issuing credit note:", error);
+      throw error;
+    }
+  },
+
+  /**
+   * Issue a credit note covering only a hand-picked SUBSET of an invoice's
+   * items — and, for a line with quantity > 1, fewer than its full quantity
+   * — rather than issueCreditNote's always-100% reversal. See
+   * buildItemizedCreditNoteSkeleton for how totals are recomputed from just
+   * the selected lines.
+   *
+   * Same one-shot `hasCreditNote` gate as issueCreditNote: staff pick the
+   * full set of items/quantities being returned in this single event.
+   * Simpler than appointmentBillingService's equivalent — no dispensing/
+   * stock dimension, and PathologyBillingItem carries no per-line clinician
+   * id, so commission reversal uses one invoice-wide ratio for every
+   * commission type (see reverseCommissionsForBilling's ratio parameter).
+   */
+  async issueItemizedCreditNote(
+    originalBillingId: string,
+    selection: ItemSelectionEntry[],
+    reason: string,
+    createdBy: string,
+    /**
+     * How the reversed amount is actually being given back (cash, card,
+     * wallet, other) — pure reporting metadata, never sent to IRD/CBMS (see
+     * billingLifecycleCore.creditNoteDocumentTail). Omit when the original
+     * was never paid; there's nothing to refund.
+     */
+    refundMethod?: string,
+  ): Promise<string> {
+    try {
+      if (!selection || selection.length === 0) {
+        throw new Error("Select at least one item to credit.");
+      }
+
+      const original = await this.getBillingById(originalBillingId);
+
+      if (!original) throw new Error("Original billing record not found");
+
+      if (!original.irdSynced) {
+        throw new Error(
+          "Can only issue Credit Notes for IRD-synced invoices. For unsynced invoices, simply edit or cancel them.",
+        );
+      }
+
+      if (original.hasCreditNote) {
+        throw new Error(
+          "A Credit Note has already been issued for this invoice.",
+        );
+      }
+
+      const validItemIds = new Set(original.items.map((item) => item.id));
+
+      for (const entry of selection) {
+        if (!validItemIds.has(entry.itemId)) {
+          throw new Error(`Item ${entry.itemId} is not on this invoice.`);
+        }
+        if (!(entry.quantity > 0)) {
+          throw new Error(
+            "Each selected item needs a return quantity greater than 0.",
+          );
+        }
+      }
+
+      const pricing = {
+        discountType: original.discountType,
+        discountValue: original.discountValue,
+        defaultTaxPercentage: original.taxPercentage,
+      };
+
+      // How much of what was already paid came from somewhere other than
+      // the wallet — see the identical computation in
+      // appointmentBillingService.issueItemizedCreditNote.
+      const nonWalletPaidAmount = Math.max(
+        0,
+        (original.paidAmount || 0) - walletRefundableAmount(original),
+      );
+
+      const creditNoteData = buildItemizedCreditNoteSkeleton(
+        original,
+        selection,
+        pricing,
+        calculateTaxBreakdown,
+        { reason, createdBy, refundMethod, nonWalletPaidAmount },
+      );
+
+      const { id: newCreditNoteId, invoiceNumber: creditNoteInvoiceNumber } =
+        await this.createBilling(creditNoteData);
+
+      // Same atomic claim as issueCreditNote — see claimCreditNoteSlot's
+      // doc comment.
+      await claimCreditNoteSlot(
+        original.id,
+        original.invoiceNumber,
+        newCreditNoteId,
+        `Reversed by Credit Note ${creditNoteInvoiceNumber} on ${new Date().toLocaleDateString()}`,
+      );
+
+      const invoiceRatio =
+        original.totalAmount > 0
+          ? Math.min(
+              1,
+              Math.abs(creditNoteData.totalAmount) / original.totalAmount,
+            )
+          : 0;
+
+      await reverseCommissionsForBilling(original.id, invoiceRatio);
+
+      if (original.patientId) {
+        const share =
+          Math.round(walletRefundableAmount(original) * invoiceRatio * 100) /
+          100;
+
+        if (share > 0) {
+          try {
+            await walletService.refundFunds(
+              original.patientId,
+              original.clinicId,
+              share,
+              original.id,
+              reason,
+              createdBy,
+            );
+          } catch (walletError) {
+            console.error(
+              `Credit Note ${creditNoteInvoiceNumber} filed but the NPR ${share} wallet refund failed for patient ${original.patientId}:`,
+              walletError,
+            );
+          }
+        }
+      }
+
+      return newCreditNoteId;
+    } catch (error) {
+      console.error("Error issuing itemized credit note:", error);
       throw error;
     }
   },
@@ -1186,6 +1424,25 @@ export const pathologyBillingService = {
       // applied it.
       if (applied.kind === "duplicate") {
         return;
+      }
+
+      // Best-effort, after the money actually moved — see
+      // appointmentBillingService.recordPayment's identical comment. Same
+      // guard as the deduction call above (isWallet && patientSnap, which a
+      // non-wallet payment or a walk-in's no-patient-record case both fail).
+      if (isWallet && billing.patientId) {
+        const { auditLogService } = await import("./auditLogService");
+
+        await auditLogService.logWalletTransaction({
+          performedBy: actor,
+          clinicId: billing.clinicId,
+          patientId: billing.patientId,
+          type: "deduction",
+          amount: paymentAmount,
+          notes: paymentNotes || `Paid Lab Invoice ${billing.invoiceNumber || "Draft"}`,
+          referenceId: id,
+          referenceType: "invoice",
+        });
       }
 
       // Create commissions for referring sources — strictly on the

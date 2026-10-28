@@ -18,6 +18,15 @@ import {
 
 import { useTheme } from "@/context/ThemeContext";
 import { Button } from "@/components/ui/button";
+import {
+  EYEBROW,
+  HERO_HEADING,
+  SECTION_HEADING,
+  CTA_HEADING,
+  BODY_LARGE,
+  TEXT,
+  TEXT_MUTED,
+} from "@/components/landing/typography";
 
 const containerVariants = {
   hidden: { opacity: 0 },
@@ -62,7 +71,7 @@ export default function FeaturesPage() {
               variants={containerVariants}
             >
               <motion.div
-                className="inline-flex items-center gap-2 bg-[rgb(var(--color-primary)/0.1)] text-[rgb(var(--color-primary))] px-4 py-1.5 rounded-md text-[10px] font-bold uppercase tracking-[0.2em] border border-[rgb(var(--color-primary)/0.15)] mb-8 shadow-sm"
+                className={`inline-flex items-center gap-2 bg-[rgb(var(--color-primary)/0.1)] text-[rgb(var(--color-primary))] px-4 py-1.5 rounded-md border border-[rgb(var(--color-primary)/0.15)] mb-8 shadow-sm ${EYEBROW}`}
                 variants={itemVariants}
               >
                 <Sparkles className="w-3.5 h-3.5" />
@@ -70,7 +79,7 @@ export default function FeaturesPage() {
               </motion.div>
 
               <motion.h1
-                className="text-4xl lg:text-5xl font-bold mb-6 text-[rgb(var(--color-text))] tracking-tight leading-[1.2]"
+                className={`${HERO_HEADING} mb-6 ${TEXT}`}
                 variants={itemVariants}
               >
                 HSC Laser Hospital <br />{" "}
@@ -80,12 +89,11 @@ export default function FeaturesPage() {
               </motion.h1>
 
               <motion.p
-                className="text-base lg:text-lg text-[rgb(var(--color-text-muted))] mb-8 max-w-xl mx-auto lg:mx-0 font-medium leading-relaxed"
+                className={`${BODY_LARGE} mb-8 max-w-xl mx-auto lg:mx-0 ${TEXT_MUTED}`}
                 variants={itemVariants}
               >
-                Explore our full suite of precision-engineered protocols, fusing
-                world-leading K-Beauty innovation with Himalayan environmental
-                science.
+                Explore our full suite of dermatology, laser, and aesthetic
+                treatments, tailored to your skin and the local environment.
               </motion.p>
 
               <motion.div
@@ -127,7 +135,7 @@ export default function FeaturesPage() {
                 <img
                   alt="HSC Medical Laser Technology"
                   className="w-full h-full object-cover transition-transform duration-1000 group-hover:scale-105"
-                  src="/images/skincare_hero.png"
+                  src="/images/nepal_healthcare_tech.png"
                 />
                 <div className="absolute inset-0 bg-gradient-to-tr from-[rgb(var(--color-primary)/0.1)] to-transparent pointer-events-none" />
               </div>
@@ -145,20 +153,19 @@ export default function FeaturesPage() {
           variants={containerVariants}
         >
           <div className="text-center mb-16">
-            <div className="inline-flex items-center gap-2 bg-[rgb(var(--color-primary)/0.1)] text-[rgb(var(--color-primary))] px-4 py-1.5 rounded-full text-xs font-bold uppercase tracking-widest border border-[rgb(var(--color-primary)/0.1)] mb-4 backdrop-blur-sm">
+            <div className={`inline-flex items-center gap-2 bg-[rgb(var(--color-primary)/0.1)] text-[rgb(var(--color-primary))] px-4 py-1.5 rounded-full border border-[rgb(var(--color-primary)/0.1)] mb-4 backdrop-blur-sm ${EYEBROW}`}>
               <Zap className="w-4 h-4" />
               Laser Precision
             </div>
-            <h2 className="text-2xl lg:text-4xl font-bold text-[rgb(var(--color-text))] mb-6 tracking-tight">
+            <h2 className={`${SECTION_HEADING} mb-6 ${TEXT}`}>
               Advanced{" "}
               <span className="text-[rgb(var(--color-primary))]">
-                K-Laser Technology
+                Laser Technology
               </span>
             </h2>
-            <p className="text-lg text-[rgb(var(--color-text-muted))] max-w-2xl mx-auto leading-relaxed">
-              We utilize state-of-the-art Korean laser systems specifically
-              calibrated to treat the unique skin profiles of the Himalayan
-              region.
+            <p className={`${BODY_LARGE} max-w-2xl mx-auto ${TEXT_MUTED}`}>
+              We use modern laser systems suited to a range of skin types and
+              concerns.
             </p>
           </div>
 
@@ -197,7 +204,7 @@ export default function FeaturesPage() {
               {
                 title: "Rapid Recovery",
                 description:
-                  "Post-laser cooling and healing protocols imported directly from Seoul's top aesthetic recovery centers.",
+                  "Post-laser cooling and healing protocols to support comfortable, efficient recovery.",
                 icon: <Clock className="w-6 h-6" />,
               },
             ].map((feature, index) => (
@@ -211,7 +218,7 @@ export default function FeaturesPage() {
                     {feature.icon}
                   </div>
                 </div>
-                <h3 className="text-xl font-bold text-[rgb(var(--color-text))] mb-4">
+                <h3 className="text-xl font-semibold tracking-tight mb-4 text-[rgb(var(--color-text))]">
                   {feature.title}
                 </h3>
                 <p className="text-[rgb(var(--color-text-muted))] text-sm leading-relaxed">
@@ -232,19 +239,19 @@ export default function FeaturesPage() {
           variants={containerVariants}
         >
           <div className="text-center mb-16">
-            <div className="inline-flex items-center gap-2 bg-[rgb(var(--color-primary)/0.1)] text-[rgb(var(--color-primary))] px-4 py-1.5 rounded-full text-xs font-bold uppercase tracking-widest border border-[rgb(var(--color-primary)/0.1)] mb-4 backdrop-blur-sm">
+            <div className={`inline-flex items-center gap-2 bg-[rgb(var(--color-primary)/0.1)] text-[rgb(var(--color-primary))] px-4 py-1.5 rounded-full border border-[rgb(var(--color-primary)/0.1)] mb-4 backdrop-blur-sm ${EYEBROW}`}>
               <Award className="w-4 h-4" />
               Signature Protocols
             </div>
-            <h2 className="text-2xl lg:text-4xl font-bold text-[rgb(var(--color-text))] mb-6 tracking-tight">
-              The HSC{" "}
+            <h2 className={`${SECTION_HEADING} mb-6 ${TEXT}`}>
+              Our{" "}
               <span className="text-[rgb(var(--color-primary))]">
-                Glass Skin Journey
+                Hydration & Radiance Protocol
               </span>
             </h2>
-            <p className="text-lg text-[rgb(var(--color-text-muted))] max-w-2xl mx-auto leading-relaxed">
-              Experience our legendary 10-step hydration and radiance protocol,
-              meticulously adapted for the high-altitude environment of Nepal.
+            <p className={`${BODY_LARGE} max-w-2xl mx-auto ${TEXT_MUTED}`}>
+              A multi-step hydration and radiance treatment, suited to local
+              conditions.
             </p>
           </div>
 
@@ -254,12 +261,12 @@ export default function FeaturesPage() {
                 {
                   title: "Double Cleansing Excellence",
                   description:
-                    "Deep pore purification using medical-grade Korean oils and water-based enzymes to prepare the skin's canvas.",
+                    "Deep pore purification using medical-grade oils and water-based enzymes to prepare the skin's canvas.",
                 },
                 {
                   title: "Micro-Exfoliation",
                   description:
-                    "Gentle removal of dead skin cells and atmospheric pollutants common in Kathmandu's urban environment.",
+                    "Gentle removal of dead skin cells and everyday environmental buildup.",
                 },
                 {
                   title: "Intense Hydration infusion",
@@ -279,7 +286,7 @@ export default function FeaturesPage() {
                 >
                   <div className="w-2 h-2 mt-2 rounded-full bg-[rgb(var(--color-primary))] flex-shrink-0 group-hover:scale-150 shadow-[0_0_8px_rgba(var(--color-primary),0.5)] transition-transform" />
                   <div>
-                    <h3 className="text-lg font-bold text-[rgb(var(--color-text))] mb-1 group-hover:text-[rgb(var(--color-primary))] transition-colors">
+                    <h3 className="text-lg font-semibold tracking-tight mb-1 text-[rgb(var(--color-text))] group-hover:text-[rgb(var(--color-primary))] transition-colors">
                       {feature.title}
                     </h3>
                     <p className="text-[rgb(var(--color-text-muted))] text-sm leading-relaxed">
@@ -313,17 +320,17 @@ export default function FeaturesPage() {
           variants={containerVariants}
         >
           <div className="text-center mb-16">
-            <div className="inline-flex items-center gap-2 bg-[rgb(var(--color-primary)/0.1)] text-[rgb(var(--color-primary))] px-4 py-1.5 rounded-full text-xs font-bold uppercase tracking-widest border border-[rgb(var(--color-primary)/0.1)] mb-4 backdrop-blur-sm">
+            <div className={`inline-flex items-center gap-2 bg-[rgb(var(--color-primary)/0.1)] text-[rgb(var(--color-primary))] px-4 py-1.5 rounded-full border border-[rgb(var(--color-primary)/0.1)] mb-4 backdrop-blur-sm ${EYEBROW}`}>
               <Stethoscope className="w-4 h-4" />
               Medical Authority
             </div>
-            <h2 className="text-2xl lg:text-4xl font-bold text-[rgb(var(--color-text))] mb-6 tracking-tight">
+            <h2 className={`${SECTION_HEADING} mb-6 ${TEXT}`}>
               Clinical{" "}
               <span className="text-[rgb(var(--color-primary))]">
                 Excellence Pillars
               </span>
             </h2>
-            <p className="text-lg text-[rgb(var(--color-text-muted))] max-w-2xl mx-auto leading-relaxed">
+            <p className={`${BODY_LARGE} max-w-2xl mx-auto ${TEXT_MUTED}`}>
               Every procedure at HSC Laser Hospital is performed under the
               highest medical oversight to ensure safety, precision, and
               stunning results.
@@ -333,27 +340,27 @@ export default function FeaturesPage() {
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">
             {[
               {
-                title: "K-Board Certified",
+                title: "Board Certified",
                 description:
-                  "Our clinicians undergo continuous training at top aesthetic academies in Seoul, South Korea.",
+                  "Our clinicians are NMC-registered and continue their clinical training.",
                 icon: <FlaskConical className="w-8 h-8" />,
               },
               {
-                title: "FDA Approved Tech",
+                title: "Quality Equipment",
                 description:
-                  "We only utilize gold-standard medical technology approved by global and local health authorities.",
+                  "We use medical technology approved by relevant health authorities.",
                 icon: <MonitorSmartphone className="w-8 h-8" />,
               },
               {
-                title: "3D Skin Analysis",
+                title: "Skin Analysis",
                 description:
-                  "Digital diagnostic mapping of your skin's deep layers before any treatment is initiated.",
+                  "A thorough skin assessment before any treatment is initiated.",
                 icon: <Microscope className="w-8 h-8" />,
               },
               {
                 title: "Post-Care Support",
                 description:
-                  "Dedicated recovery medical teams available 24/7 for post-treatment monitoring and questions.",
+                  "Our clinical team is available for post-treatment monitoring and questions.",
                 icon: <ShieldCheck className="w-8 h-8" />,
               },
             ].map((feature, index) => (
@@ -367,7 +374,7 @@ export default function FeaturesPage() {
                     {feature.icon}
                   </div>
                 </div>
-                <h3 className="text-xl font-bold text-[rgb(var(--color-text))] mb-3">
+                <h3 className="text-xl font-semibold tracking-tight mb-3 text-[rgb(var(--color-text))]">
                   {feature.title}
                 </h3>
                 <p className="text-[rgb(var(--color-text-muted))] text-sm leading-relaxed">
@@ -395,14 +402,13 @@ export default function FeaturesPage() {
               <div className="w-14 h-14 bg-[rgb(var(--color-primary)/0.1)] rounded-2xl flex items-center justify-center text-[rgb(var(--color-primary))] border border-[rgb(var(--color-primary)/0.2)] group-hover:scale-110 group-hover:bg-[rgb(var(--color-primary))] group-hover:text-white transition-all">
                 <MapPin className="w-7 h-7" />
               </div>
-              <h3 className="text-2xl font-bold text-[rgb(var(--color-text))]">
-                Himalayan Skin Science
+              <h3 className="text-2xl font-semibold tracking-tight text-[rgb(var(--color-text))]">
+                Local Climate-Aware Skin Care
               </h3>
             </div>
             <p className="text-[rgb(var(--color-text-muted))] mb-8 leading-relaxed text-lg font-medium">
-              Kathmandu's altitude and UV levels require a unique dermatological
-              approach. We have optimized every Korean protocol for local
-              conditions.
+              Nepal's altitude and UV levels call for a dermatological approach
+              suited to local conditions.
             </p>
             <ul className="space-y-4">
               {[
@@ -430,21 +436,20 @@ export default function FeaturesPage() {
               <div className="w-14 h-14 bg-[rgb(var(--color-primary)/0.1)] rounded-2xl flex items-center justify-center text-[rgb(var(--color-primary))] border border-[rgb(var(--color-primary)/0.2)] group-hover:scale-110 group-hover:bg-[rgb(var(--color-primary))] group-hover:text-white transition-all">
                 <Stethoscope className="w-7 h-7" />
               </div>
-              <h3 className="text-2xl font-bold text-[rgb(var(--color-text))]">
+              <h3 className="text-2xl font-semibold tracking-tight text-[rgb(var(--color-text))]">
                 Specialist Aesthetic Team
               </h3>
             </div>
             <p className="text-[rgb(var(--color-text-muted))] mb-8 leading-relaxed text-lg font-medium">
-              Our team consists of board-certified dermatologists and aesthetic
-              nurses trained in Seoul, ensuring the highest surgical-grade
-              precision.
+              Our team consists of NMC-registered doctors and trained clinical
+              staff.
             </p>
             <ul className="space-y-4">
               {[
                 "NMC Certified Medical Practitioners",
-                "Korean Trained Aesthetic Specialists",
+                "Trained Aesthetic Specialists",
                 "Advanced Clinical Nursing Team",
-                "Bespoke Patient Roadmap Engineering",
+                "Personalized Treatment Planning",
               ].map((item, i) => (
                 <li
                   key={i}
@@ -470,7 +475,7 @@ export default function FeaturesPage() {
           variants={containerVariants}
         >
           <motion.h2
-            className="text-3xl md:text-5xl font-bold mb-6 text-[rgb(var(--color-text))] tracking-tight leading-tight"
+            className={`${CTA_HEADING} mb-6 ${TEXT}`}
             variants={itemVariants}
           >
             Begin Your <br />{" "}
@@ -480,12 +485,11 @@ export default function FeaturesPage() {
             Today
           </motion.h2>
           <motion.p
-            className="text-[rgb(var(--color-text-muted))] text-xl mb-12 max-w-2xl font-medium leading-relaxed"
+            className={`${BODY_LARGE} mb-12 max-w-2xl ${TEXT_MUTED}`}
             variants={itemVariants}
           >
-            Join over 5,000 patients who have transformed their skin at HSC
-            Laser Hospital. Schedule your digital skin analysis and medical
-            consultation today.
+            Schedule your skin analysis and medical consultation at HSC Laser
+            Hospital today.
           </motion.p>
           <motion.div
             className="flex flex-col sm:flex-row gap-4 w-full sm:w-auto"

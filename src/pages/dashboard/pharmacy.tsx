@@ -1,6 +1,8 @@
-import { useState, useEffect, useMemo } from "react";
+import { useState, useEffect, useMemo, useRef } from "react";
 import clsx from "clsx";
 import { useNavigate, useSearchParams } from "react-router-dom";
+
+import { useUrlState } from "@/hooks/useUrlState";
 import {
   differenceInCalendarDays,
   isToday,
@@ -15,6 +17,7 @@ import {
   IoCreateOutline,
   IoPrintOutline,
   IoSettingsOutline,
+  IoLockClosedOutline,
   IoSaveOutline,
   IoTrashOutline,
   IoStorefrontOutline,
@@ -571,6 +574,7 @@ interface PharmacySettings {
   issueReturnRoles?: UserRole[];
   discountRoles?: UserRole[];
   writeOffStockRoles?: UserRole[];
+  manageSupplierLedgerRoles?: UserRole[];
   discountCapPercent?: Partial<Record<UserRole, number>>;
   priceChangeCapPercent?: Partial<Record<UserRole, number>>;
   createdAt: Date;
@@ -591,7 +595,8 @@ const PHARMACY_ACTION_ROWS: Array<{
     | "deactivateMedicineRoles"
     | "issueReturnRoles"
     | "discountRoles"
-    | "writeOffStockRoles";
+    | "writeOffStockRoles"
+    | "manageSupplierLedgerRoles";
   label: string;
   help: string;
 }> = [
@@ -619,6 +624,11 @@ const PHARMACY_ACTION_ROWS: Array<{
     field: "writeOffStockRoles",
     label: "Write off expired / damaged stock",
     help: "The Stock tab's Write Off action.",
+  },
+  {
+    field: "manageSupplierLedgerRoles",
+    label: "Record a supplier purchase / payment or edit a ledger entry",
+    help: "The Supplier Ledger tab.",
   },
 ];
 
@@ -649,6 +659,50 @@ const toISODateString = (date: any): string => {
   if (isNaN(d.getTime())) return "";
 
   return formatLocalDate(d);
+};
+
+/**
+ * Data that only some NON-default tabs read, fetched the first time one of
+ * those tabs is opened instead of on page mount. Keyed by tab id → the
+ * datasets that tab needs. Several tabs share a dataset, so loading is
+ * tracked per DATASET, not per tab: opening Stock Book after Inventory does
+ * not re-fetch the medicine catalogue.
+ *
+ * Why each is here (every consumer was traced before deferring):
+ * - medicines: Stock Book list, Inventory (stats/table/adjust), Daily
+ *   Purchases Report (names/cost prices/exports). Not read by the default
+ *   "Sold Items/Med" tab, the stat cards above the tab strip, nor any
+ *   reachable modal (the root-level sale modal lists it, but nothing opens
+ *   that modal — see purchaseModalState).
+ * - stocks (medicineStocks + rawStocks): Inventory only, plus the Adjust
+ *   Stock modal that opens from it. Depends on the medicine ids.
+ * - suppliers: Supplier Ledger summaries/payment form, Stock Book's
+ *   transaction list (supplier names), Daily Purchases Report (supplier
+ *   column).
+ * - supplierLedger (purchase records + payments + ledger balances):
+ *   Supplier Ledger only.
+ *
+ * Everything NOT listed here stays in the mount-time load because an
+ * always-visible region reads it: `purchases` (the three stat cards above
+ * the tabs + the default tab), `pharmacySettings` (the canDiscount /
+ * canWriteOffStock / canManageSupplierLedger role gates used across tabs),
+ * `clinic` + `layoutConfig` (two single-doc reads used by print/export in
+ * three different tabs), `items` (only the always-rendered sale modal).
+ *
+ * Prescriptions and patients are deliberately NOT here — they already have
+ * their own tab-switch loaders in the component (a race fix; kept as is).
+ */
+type DeferredPharmacyDataset =
+  | "medicines"
+  | "stocks"
+  | "suppliers"
+  | "supplierLedger";
+
+const DEFERRED_TAB_DATASETS: Record<string, DeferredPharmacyDataset[]> = {
+  supplier_ledger: ["suppliers", "supplierLedger"],
+  stock_book: ["medicines", "suppliers"],
+  inventory: ["medicines", "stocks"],
+  daily_purchases_report: ["medicines", "suppliers"],
 };
 
 export default function PharmacyPage() {
@@ -703,16 +757,26 @@ export default function PharmacyPage() {
     "daily" | "paid" | "unpaid" | null
   >(null);
 
-  // Search state
-  const [searchQuery, setSearchQuery] = useState<string>("");
+  // Search state. URL-backed (like every other list filter converted this
+  // way in this app) so it survives opening a purchase's detail page and
+  // coming back, instead of resetting to empty/"all" — previously this
+  // tab was the one major list screen in the app that still lost its
+  // filters on every round trip. Keys are tab-prefixed ("sold...") because
+  // every tab on this page shares the SAME url/query string (only ?tab=
+  // switches between them) — a bare "q" would have this tab's search term
+  // bleed into Stock Book's or Inventory's own search box on tab switch.
+  const [searchQuery, setSearchQuery] = useUrlState("soldQ", "");
 
   const [purchasesDateRangeFilter, setPurchasesDateRangeFilter] =
-    useState<DateRangeFilter>("all");
-  const [purchasesSortField, setPurchasesSortField] = useState<
-    "date" | "amount" | null
-  >(null);
+    useUrlState<DateRangeFilter>("soldRange", "all");
+  // "" (not null) stands for "no sort field" - useUrlState's T must be a
+  // string, and every read site already treats "" the same as null would
+  // (truthy checks, strict equality against "date"/"amount").
+  const [purchasesSortField, setPurchasesSortField] = useUrlState<
+    "date" | "amount" | ""
+  >("soldSort", "");
   const [purchasesSortDir, setPurchasesSortDir] =
-    useState<SortDirection>("desc");
+    useUrlState<SortDirection>("soldSortDir", "desc");
 
   // Pagination state for Sold Items/Med tab
   const [purchasesPage, setPurchasesPage] = useState(1);
@@ -721,7 +785,10 @@ export default function PharmacyPage() {
   // Stock Book state
   const [selectedMedicineForStockBook, setSelectedMedicineForStockBook] =
     useState<Medicine | null>(null);
-  const [stockBookSearchQuery, setStockBookSearchQuery] = useState<string>("");
+  const [stockBookSearchQuery, setStockBookSearchQuery] = useUrlState(
+    "stockQ",
+    "",
+  );
   const [stockBookPage, setStockBookPage] = useState(1);
   const [stockBookRowsPerPage] = useState(10);
   const [stockTransactions, setStockTransactions] = useState<
@@ -730,21 +797,19 @@ export default function PharmacyPage() {
   const [isLoadingStockTransactions, setIsLoadingStockTransactions] =
     useState(false);
 
-  // Daily Report state
-  const [dailyReportDate, setDailyReportDate] = useState<string>(() => {
-    const today = new Date();
-
-    return formatLocalDate(today);
-  });
+  // Daily Report state. URL-backed so pulling up a past day's report,
+  // then clicking into a patient record and back, doesn't silently reset
+  // the date to today.
+  const [dailyReportDate, setDailyReportDate] = useUrlState(
+    "salesDate",
+    formatLocalDate(new Date()),
+  );
   const [isExportingDailyReport, setIsExportingDailyReport] = useState(false);
 
-  // Daily Purchases Report state
+  // Daily Purchases Report state. URL-backed for the same reason the
+  // Daily Sales Report's date is above.
   const [dailyPurchasesReportDate, setDailyPurchasesReportDate] =
-    useState<string>(() => {
-      const today = new Date();
-
-      return formatLocalDate(today);
-    });
+    useUrlState("purchasesDate", formatLocalDate(new Date()));
   const [isExportingDailyPurchasesReport, setIsExportingDailyPurchasesReport] =
     useState(false);
   const [refillTransactions, setRefillTransactions] = useState<
@@ -786,9 +851,35 @@ export default function PharmacyPage() {
     {},
   );
   const [isSettingsLoading, setIsSettingsLoading] = useState(false);
+  // Settings (tax %, payment methods, and the role-permission matrix
+  // itself) is deliberately not a configurable PharmacyAction like the
+  // others: it's the document that DEFINES every other action's role
+  // list, so letting it be delegated through itself would let a role
+  // grant its own future self access by editing this same screen. Hard-
+  // coded to clinic-admin, matching the Firestore rule guarding the same
+  // write (both sides must agree, or the UI shows a save button that just
+  // fails silently-looking with a permission error).
+  const isPharmacyAdmin = userData?.role === "clinic-admin";
   const canDiscount = canDoPharmacyAction(
     userData?.role,
     "discount",
+    pharmacySettings,
+  );
+  // The Settings screen already models and displays a "Write off expired /
+  // damaged stock" permission row (writeOffStockRoles, default clinic-admin
+  // only) - but until now nothing actually checked it: the Inventory tab's
+  // Adjust button fired for any role regardless of what Settings said.
+  const canWriteOffStock = canDoPharmacyAction(
+    userData?.role,
+    "writeOffStock",
+    pharmacySettings,
+  );
+  // Recording a supplier purchase/payment or editing a ledger entry moves
+  // money the clinic owes a real supplier — previously this had no gate
+  // at all, in the UI or in Firestore (see manageSupplierLedgerRoles).
+  const canManageSupplierLedger = canDoPharmacyAction(
+    userData?.role,
+    "manageSupplierLedger",
     pharmacySettings,
   );
   const discountCapPercent = pharmacyDiscountCapForRole(
@@ -854,15 +945,15 @@ export default function PharmacyPage() {
   const [selectedPatientOtherDue, setSelectedPatientOtherDue] = useState(0);
 
   const [rawStocks, setRawStocks] = useState<any[]>([]);
-  const [inventorySearch, setInventorySearch] = useState("");
+  const [inventorySearch, setInventorySearch] = useUrlState("invQ", "");
   const [inventoryPage, setInventoryPage] = useState(1);
   const INVENTORY_ROWS_PER_PAGE = 25;
-  const [inventoryStockFilter, setInventoryStockFilter] = useState<
+  const [inventoryStockFilter, setInventoryStockFilter] = useUrlState<
     "all" | "out" | "low" | "good"
-  >("all");
-  const [inventoryExpiryFilter, setInventoryExpiryFilter] = useState<
+  >("invStock", "all");
+  const [inventoryExpiryFilter, setInventoryExpiryFilter] = useUrlState<
     "all" | "expired" | "soon" | "valid"
-  >("all");
+  >("invExpiry", "all");
 
   const [adjustStockModalOpen, setAdjustStockModalOpen] = useState(false);
   const [selectedMedicineForAdjust, setSelectedMedicineForAdjust] =
@@ -883,6 +974,21 @@ export default function PharmacyPage() {
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   // Modal state management using useModalState
+  //
+  // purchaseModalState and addItemModalState below are DEAD CODE, kept
+  // (not deleted) rather than risk removing something still referenced
+  // somewhere unseen in a 9000+ line file with no way to click-test it
+  // live as part of this pass. Neither is reachable: nothing in this
+  // file ever calls .open() on either one — "New Sale"/"Fulfill Sale"
+  // navigate to Billing Counter instead (that IS the real, maintained
+  // sell-to-patient flow), and addItemModalState's "Add Item" creates a
+  // generic itemService supply item, not a medicine, so it wouldn't have
+  // solved Inventory's "no way to add a medicine" gap even if it were
+  // wired up (see the "Add Medicine" button added to the Inventory tab,
+  // which links to Medicine Management instead). Do not wire these back
+  // up without first confirming their tax/discount/IRD-sync logic still
+  // matches Billing Counter's current rules — they predate it and were
+  // never updated alongside it.
   const purchaseModalState = useModalState(false);
   const addPaymentMethodModalState = useModalState(false);
   const editPaymentMethodModalState = useModalState(false);
@@ -924,6 +1030,17 @@ export default function PharmacyPage() {
       addToast({
         title: "Error",
         description: "Missing clinic or supplier context.",
+        color: "danger",
+      });
+
+      return;
+    }
+    // Defense in depth to match the button's own gate above.
+    if (!canManageSupplierLedger) {
+      addToast({
+        title: "Not allowed",
+        description:
+          "You don't have permission to edit the supplier ledger. Ask the clinic admin.",
         color: "danger",
       });
 
@@ -996,6 +1113,22 @@ export default function PharmacyPage() {
         description: "Purchase entry recorded in supplier ledger.",
         color: "success",
       });
+
+      auditLogService
+        .logSupplierLedgerChange({
+          performedBy: currentUser.uid,
+          performedByName: userData?.displayName,
+          performedByEmail: userData?.email,
+          clinicId,
+          branchId: effectiveBranchId || undefined,
+          supplierId: selectedSupplierForTransactions.id,
+          supplierName: selectedSupplierForTransactions.name,
+          action: "purchase_recorded",
+          debitAmount: debitAmountValue,
+        })
+        .catch((err) =>
+          console.error("Failed to audit-log ledger purchase entry:", err),
+        );
     } catch (error: any) {
       console.error("Error saving purchase entry:", error);
       addToast({
@@ -1013,6 +1146,17 @@ export default function PharmacyPage() {
       addToast({
         title: "Error",
         description: "Missing clinic or supplier context.",
+        color: "danger",
+      });
+
+      return;
+    }
+    // Defense in depth to match the button's own gate above.
+    if (!canManageSupplierLedger) {
+      addToast({
+        title: "Not allowed",
+        description:
+          "You don't have permission to edit the supplier ledger. Ask the clinic admin.",
         color: "danger",
       });
 
@@ -1102,6 +1246,24 @@ export default function PharmacyPage() {
           : `${supplierPaymentForm.type === "payment" ? "Payment" : "Refund"} recorded for ${selectedSupplierForLedger.name}.`,
         color: "success",
       });
+
+      auditLogService
+        .logSupplierLedgerChange({
+          performedBy: currentUser.uid,
+          performedByName: userData?.displayName,
+          performedByEmail: userData?.email,
+          clinicId,
+          branchId: effectiveBranchId || undefined,
+          supplierId: selectedSupplierForLedger.id,
+          supplierName: selectedSupplierForLedger.name,
+          action: editingSupplierPayment
+            ? "entry_edited"
+            : "payment_recorded",
+          creditAmount: amountValue,
+        })
+        .catch((err) =>
+          console.error("Failed to audit-log supplier payment:", err),
+        );
     } catch (error: any) {
       console.error("Error saving supplier payment:", error);
       addToast({
@@ -1135,6 +1297,37 @@ export default function PharmacyPage() {
 
   const handleSaveStockAdjustment = async () => {
     if (!selectedMedicineForAdjust || !clinicId) return;
+    // Defense in depth to match the button's own gate above - a direct
+    // call (or a future caller that forgets the UI check) must still
+    // refuse. The Firestore write itself is the real backstop.
+    if (!canWriteOffStock) {
+      addToast({
+        title: "Not allowed",
+        description:
+          "You don't have permission to adjust stock levels. Ask the clinic admin.",
+        color: "danger",
+      });
+
+      return;
+    }
+    // adjustStock() takes Math.abs() of these for add/deduct, so a typo'd
+    // negative value (e.g. "-50" meant as "remove 50" while Type is still
+    // set to "Add") used to be silently flipped positive instead of
+    // rejected — the direction is the Type dropdown's job, not the
+    // quantity field's sign.
+    if (
+      (adjustForm.regularStock || 0) < 0 ||
+      (adjustForm.schemeStock || 0) < 0
+    ) {
+      addToast({
+        title: "Invalid Quantity",
+        description:
+          "Enter a positive number — use the Type dropdown (Add / Deduct / Set) to choose the direction, not a minus sign.",
+        color: "warning",
+      });
+
+      return;
+    }
     setIsAdjustingStock(true);
     try {
       const stockDocs = await medicineService.getMedicineStocks(
@@ -1148,26 +1341,62 @@ export default function PharmacyPage() {
       // Atomic: re-reads every stock doc inside a transaction and computes
       // the diff from fresh data, closing the lost-update race that existed
       // when this was computed from the stale branchStockDocs read above.
-      await medicineService.adjustStock({
-        medicineId: selectedMedicineForAdjust.id,
-        clinicId,
-        branchId: effectiveBranchId || "",
-        stockDocIds: branchStockDocs
-          .map((d) => d.id)
-          .filter((id): id is string => !!id),
-        type: adjustForm.type,
-        regularInput: adjustForm.regularStock || 0,
-        schemeInput: adjustForm.schemeStock || 0,
-        reason: adjustForm.reason,
-        unitPrice: selectedMedicineForAdjust.price || 0,
-        createdBy: currentUser?.uid || "",
-      });
+      const { oldTotal, newTotal, totalDiff } =
+        await medicineService.adjustStock({
+          medicineId: selectedMedicineForAdjust.id,
+          clinicId,
+          branchId: effectiveBranchId || "",
+          stockDocIds: branchStockDocs
+            .map((d) => d.id)
+            .filter((id): id is string => !!id),
+          type: adjustForm.type,
+          regularInput: adjustForm.regularStock || 0,
+          schemeInput: adjustForm.schemeStock || 0,
+          reason: adjustForm.reason,
+          unitPrice: selectedMedicineForAdjust.price || 0,
+          createdBy: currentUser?.uid || "",
+        });
 
-      addToast({
-        title: "Stock Adjusted",
-        description: `Successfully adjusted ${selectedMedicineForAdjust.name} stock level.`,
-        color: "success",
-      });
+      // A "set" adjustment that matches the current stock exactly (or an
+      // add/deduct of 0) makes adjustStock() write NOTHING — no stock
+      // change, no audit-trail entry. This used to still show "Stock
+      // Adjusted" / success regardless, telling the operator a dated
+      // record was created when it wasn't.
+      if (totalDiff === 0) {
+        addToast({
+          title: "No Change",
+          description:
+            "That matches the current stock level — nothing was recorded.",
+          color: "warning",
+        });
+      } else {
+        addToast({
+          title: "Stock Adjusted",
+          description: `Successfully adjusted ${selectedMedicineForAdjust.name} stock level.`,
+          color: "success",
+        });
+
+        if (clinicId && currentUser) {
+          auditLogService
+            .logStockAdjustment({
+              performedBy: currentUser.uid,
+              performedByName: userData?.displayName,
+              performedByEmail: userData?.email,
+              clinicId,
+              branchId: effectiveBranchId || undefined,
+              medicineId: selectedMedicineForAdjust.id,
+              medicineName: selectedMedicineForAdjust.name,
+              adjustmentType: adjustForm.type,
+              reason: adjustForm.reason,
+              oldTotal,
+              newTotal,
+              totalDiff,
+            })
+            .catch((err) =>
+              console.error("Failed to audit-log stock adjustment:", err),
+            );
+        }
+      }
 
       setAdjustStockModalOpen(false);
       const sData = await medicineService.getStockByMedicineIds(
@@ -1195,7 +1424,156 @@ export default function PharmacyPage() {
     }
   };
 
-  // Load medicines, items and pharmacy settings on component mount
+  // Per-tab deferred loading (see DEFERRED_TAB_DATASETS above).
+  // `loadedDeferredDatasetsRef` is the synchronous "already have it" check
+  // the tab effect uses to decide what to fetch; `deferredDatasetPromisesRef`
+  // keeps each dataset's fetch — in flight OR settled — so a second tab that
+  // needs the same dataset (or the stocks loader needing the medicine ids)
+  // awaits the one fetch instead of starting another. A failed fetch is
+  // dropped from the map so the next tab activation retries it.
+  const loadedDeferredDatasetsRef = useRef(new Set<DeferredPharmacyDataset>());
+  const deferredDatasetPromisesRef = useRef(
+    new Map<DeferredPharmacyDataset, Promise<unknown>>(),
+  );
+  const deferredDatasetsClinicRef = useRef<string | undefined>(undefined);
+  // Per-tab "first load in progress" flags, shown by that tab's JSX. A tab
+  // that has never been attempted reports loading iff it has deferred
+  // datasets at all (see isDeferredTabLoading), so switching to it never
+  // flashes the "No supplier data found" / "No medicines available" empty
+  // state for the frame before its effect fires.
+  const [deferredTabLoading, setDeferredTabLoading] = useState<
+    Record<string, boolean>
+  >({});
+  const isDeferredTabLoading = (tab: string): boolean => {
+    const flag = deferredTabLoading[tab];
+
+    return flag === undefined ? tab in DEFERRED_TAB_DATASETS : flag;
+  };
+
+  // Tabs opened at least once this mount. Holds back the two date-keyed
+  // report effects further down (Daily Sales Report's Total Stock, Daily
+  // Purchases Report's refill transactions) until their tab has actually
+  // been opened; after that they behave exactly as before.
+  const [activatedTabs, setActivatedTabs] = useState<Set<string>>(
+    () => new Set([activeTab]),
+  );
+
+  useEffect(() => {
+    setActivatedTabs((prev) => {
+      if (prev.has(activeTab)) return prev;
+      const next = new Set(prev);
+
+      next.add(activeTab);
+
+      return next;
+    });
+  }, [activeTab]);
+  // Booleans (not the Set) feed the effects' deps so a later first-visit of
+  // some OTHER tab doesn't re-fire them.
+  const salesReportTabActivated = activatedTabs.has("daily_sales_report");
+  const purchasesReportTabActivated = activatedTabs.has(
+    "daily_purchases_report",
+  );
+
+  const fetchDeferredDataset = async (
+    dataset: DeferredPharmacyDataset,
+  ): Promise<unknown> => {
+    if (!clinicId) return undefined;
+
+    switch (dataset) {
+      case "medicines": {
+        const medicinesData = await medicineService.getMedicinesByClinic(
+          clinicId,
+          undefined,
+        );
+
+        setMedicines(medicinesData as Medicine[]);
+
+        return medicinesData as Medicine[];
+      }
+      case "stocks": {
+        // Needs the catalogue's ids — shares the medicines fetch above
+        // (already-resolved or in flight) rather than reading `medicines`
+        // state, which may not have been committed yet.
+        const medicinesData = (await ensureDeferredDataset("medicines")) as
+          | Medicine[]
+          | undefined;
+        const mIds = (medicinesData || []).map((m) => m.id);
+        const sData = await medicineService.getStockByMedicineIds(
+          clinicId,
+          mIds,
+        );
+        const sMap: Record<string, number> = {};
+
+        sData.forEach((s) => {
+          sMap[s.medicineId] = (s.currentStock || 0) + (s.schemeStock || 0);
+        });
+        setMedicineStocks(sMap);
+        setRawStocks(sData);
+
+        return sData;
+      }
+      case "suppliers": {
+        const suppliersData =
+          await medicineService.getSuppliersByClinic(clinicId);
+
+        setSuppliers((suppliersData as Supplier[]) || []);
+
+        return suppliersData;
+      }
+      case "supplierLedger": {
+        const [supplierPurchaseRecordsData, supplierPaymentsData] =
+          await Promise.all([
+            medicineService.getSupplierPurchaseRecords(clinicId),
+            medicineService.getSupplierPayments(clinicId),
+          ]);
+
+        setSupplierPurchaseRecords(
+          (supplierPurchaseRecordsData as SupplierPurchaseRecord[]) || [],
+        );
+        setSupplierPayments((supplierPaymentsData as SupplierPayment[]) || []);
+
+        await loadSupplierLedgerBalances(effectiveBranchId);
+
+        return undefined;
+      }
+      default:
+        return undefined;
+    }
+  };
+
+  const ensureDeferredDataset = (
+    dataset: DeferredPharmacyDataset,
+  ): Promise<unknown> => {
+    const promises = deferredDatasetPromisesRef.current;
+    const existing = promises.get(dataset);
+
+    if (existing) return existing;
+
+    const promise = fetchDeferredDataset(dataset).then(
+      (result) => {
+        loadedDeferredDatasetsRef.current.add(dataset);
+
+        return result;
+      },
+      (error) => {
+        promises.delete(dataset);
+        throw error;
+      },
+    );
+
+    promises.set(dataset, promise);
+
+    return promise;
+  };
+
+  // Load what the always-visible region and the default tab need on mount:
+  // sales (medicinePurchases + Billing Counter medicine lines → the three
+  // stat cards above the tab strip + the "Sold Items/Med" tab), pharmacy
+  // settings (role gates used on every tab), items, clinic + print layout.
+  // Medicines, stocks, suppliers and the supplier ledger used to load here
+  // too; they now load on first activation of the tabs that read them (see
+  // DEFERRED_TAB_DATASETS).
   useEffect(() => {
     const loadData = async () => {
       if (!clinicId || !currentUser || !userData) return;
@@ -1203,25 +1581,18 @@ export default function PharmacyPage() {
       try {
         setLoading(true);
         const [
-          medicinesData,
           itemsData,
           purchasesData,
           settingsData,
-          suppliersData,
           clinicData,
           layoutConfigData,
           appointmentBillingData,
         ] = await Promise.all([
-          medicineService.getMedicinesByClinic(
-            clinicId,
-            undefined,
-          ),
           itemService.getItemsByClinic(clinicId),
           pharmacyService.getMedicinePurchasesByClinic(
             clinicId,
           ),
           pharmacyService.getPharmacySettings(clinicId),
-          medicineService.getSuppliersByClinic(clinicId),
           clinicService.getClinicById(clinicId),
           clinicService.getPrintLayoutConfig(clinicId),
           appointmentBillingService.getBillingByClinic(clinicId),
@@ -1322,22 +1693,6 @@ export default function PharmacyPage() {
               }),
           );
 
-        setMedicines(medicinesData as Medicine[]);
-
-        // Fetch and map stock data for medicines
-        const mIds = (medicinesData as Medicine[]).map((m) => m.id);
-        const sData = await medicineService.getStockByMedicineIds(
-          clinicId,
-          mIds,
-        );
-        const sMap: Record<string, number> = {};
-
-        sData.forEach((s) => {
-          sMap[s.medicineId] = (s.currentStock || 0) + (s.schemeStock || 0);
-        });
-        setMedicineStocks(sMap);
-        setRawStocks(sData);
-
         // Inventory records clinic assets (an autoclave, a laser handpiece)
         // in the same collection with salePrice 0; they are not for sale.
         setItems(itemsData.filter((item) => item.itemType !== "asset"));
@@ -1345,7 +1700,6 @@ export default function PharmacyPage() {
           ...(purchasesData as MedicinePurchase[]),
           ...billingCounterMedicineSales,
         ]);
-        setSuppliers((suppliersData as Supplier[]) || []);
         setClinic(clinicData);
         setLayoutConfig(layoutConfigData);
 
@@ -1391,40 +1745,34 @@ export default function PharmacyPage() {
     loadData();
   }, [clinicId, currentUser, userData, effectiveBranchId]);
 
-  // Lazy load heavy datasets (usage, supplier ledgers, prescriptions) after initial render
+  // Medicine usage, ~1s after initial render (as before). The supplier
+  // purchase records / payments / ledger balances that used to load here
+  // alongside it now load the first time the Supplier Ledger tab is opened
+  // (DEFERRED_TAB_DATASETS "supplierLedger").
+  //
+  // NOTE: nothing on this page reads `usedMedicines` any more — the state
+  // is set here and never read — so this fetch is a candidate for removal.
+  // Left in place because this pass only moves fetches between mount and
+  // tabs; it doesn't add or drop service calls.
+  //
+  // Prescriptions are deliberately NOT fetched here. This effect runs
+  // unconditionally ~1s after every page load, racing against the "tab
+  // switched to prescriptions" effect below - and used a broader filter
+  // (sendToPharmacy only, no status check) than that effect's correct one
+  // (sendToPharmacy && not completed). Whichever resolved last won, so
+  // opening the tab in that first second could have an already-dispensed
+  // prescription silently reappear as fulfillable a moment later. The
+  // tab-switch effect already loads prescriptions on demand with the right
+  // filter; there's no need to pre-fetch them before the tab is even open.
   useEffect(() => {
     if (!clinicId || !currentUser || !userData) return;
 
     const loadDeferredData = async () => {
       try {
-        const [
-          usageData,
-          supplierPurchaseRecordsData,
-          supplierPaymentsData,
-          prescriptionsData,
-        ] = await Promise.all([
-          pharmacyService.getMedicineUsageByClinic(clinicId),
-          medicineService.getSupplierPurchaseRecords(
-            clinicId,
-          ),
-          medicineService.getSupplierPayments(clinicId),
-          prescriptionService.getPrescriptionsByClinic(clinicId),
-        ]);
+        const usageData =
+          await pharmacyService.getMedicineUsageByClinic(clinicId);
 
         setUsedMedicines(usageData as MedicineUsage[]);
-        setSupplierPurchaseRecords(
-          (supplierPurchaseRecordsData as SupplierPurchaseRecord[]) || [],
-        );
-        setSupplierPayments((supplierPaymentsData as SupplierPayment[]) || []);
-
-        if (prescriptionsData) {
-          setPrescriptions(
-            (prescriptionsData as any[])?.filter((rx) => rx.sendToPharmacy) ||
-              [],
-          );
-        }
-
-        await loadSupplierLedgerBalances(effectiveBranchId);
       } catch (error) {
         console.error("Error loading deferred pharmacy data:", error);
       }
@@ -1434,6 +1782,66 @@ export default function PharmacyPage() {
 
     return () => clearTimeout(timer);
   }, [clinicId, currentUser, userData, effectiveBranchId]);
+
+  // Per-tab first-activation loader. Keyed on activeTab and run on mount
+  // too, so a ?tab=inventory deep link (or a refresh on it) populates that
+  // tab without a tab change. Only datasets not yet loaded this mount are
+  // fetched, so re-selecting a tab is free; a dataset shared by two tabs
+  // (medicines, suppliers) is fetched once. Same Promise.all + try/catch
+  // + toast shape as the mount load. Prescriptions/patients are not part
+  // of this — their own tab-switch effects below handle them.
+  useEffect(() => {
+    if (!clinicId || !currentUser || !userData) return;
+
+    if (deferredDatasetsClinicRef.current !== clinicId) {
+      deferredDatasetsClinicRef.current = clinicId;
+      loadedDeferredDatasetsRef.current.clear();
+      deferredDatasetPromisesRef.current.clear();
+    }
+
+    const tab = activeTab;
+    const needed = DEFERRED_TAB_DATASETS[tab];
+
+    if (!needed) return;
+
+    const missing = needed.filter(
+      (dataset) => !loadedDeferredDatasetsRef.current.has(dataset),
+    );
+
+    if (missing.length === 0) {
+      // Everything this tab needs arrived via another tab — make sure the
+      // "never attempted" default in isDeferredTabLoading doesn't keep the
+      // spinner up.
+      setDeferredTabLoading((prev) =>
+        prev[tab] === false ? prev : { ...prev, [tab]: false },
+      );
+
+      return;
+    }
+
+    setDeferredTabLoading((prev) =>
+      prev[tab] ? prev : { ...prev, [tab]: true },
+    );
+
+    const loadTabData = async () => {
+      try {
+        await Promise.all(missing.map((dataset) => ensureDeferredDataset(dataset)));
+      } catch (error) {
+        console.error(`Error loading pharmacy "${tab}" tab data:`, error);
+        addToast({
+          title: "Error",
+          description: "Failed to load pharmacy data. Please try again.",
+          color: "danger",
+        });
+      } finally {
+        // Always clear — even if the user has since moved to another tab —
+        // otherwise coming back finds nothing missing and the flag stuck.
+        setDeferredTabLoading((prev) => ({ ...prev, [tab]: false }));
+      }
+    };
+
+    loadTabData();
+  }, [activeTab, clinicId, currentUser, userData]);
 
   // Fetch patients when purchase modal opens and customerType is patient
   useEffect(() => {
@@ -1479,25 +1887,37 @@ export default function PharmacyPage() {
 
   // Automatically load prescriptions when the tab is switched
   useEffect(() => {
-    if (activeTab === "prescriptions" && clinicId) {
-      const loadRx = async () => {
-        setIsLoadingPrescriptions(true);
-        try {
-          const data =
-            await prescriptionService.getPrescriptionsByClinic(clinicId);
+    if (activeTab !== "prescriptions" || !clinicId) return;
 
-          setPrescriptions(
-            data.filter((rx) => rx.sendToPharmacy && rx.status !== "completed"),
-          );
-        } catch (error) {
-          console.error("Error loading prescriptions:", error);
-        } finally {
-          setIsLoadingPrescriptions(false);
-        }
-      };
+    // Guards against a second, older race: switching away from this tab
+    // and back quickly (or clinicId changing) can start a second fetch
+    // before the first resolves. Without this, a slower first response
+    // arriving after the second could overwrite fresher data with stale
+    // data. `cancelled` is true once this run is superseded or unmounted.
+    let cancelled = false;
 
-      loadRx();
-    }
+    const loadRx = async () => {
+      setIsLoadingPrescriptions(true);
+      try {
+        const data =
+          await prescriptionService.getPrescriptionsByClinic(clinicId);
+
+        if (cancelled) return;
+        setPrescriptions(
+          data.filter((rx) => rx.sendToPharmacy && rx.status !== "completed" && rx.status !== "cancelled"),
+        );
+      } catch (error) {
+        console.error("Error loading prescriptions:", error);
+      } finally {
+        if (!cancelled) setIsLoadingPrescriptions(false);
+      }
+    };
+
+    loadRx();
+
+    return () => {
+      cancelled = true;
+    };
   }, [activeTab, clinicId]);
 
   // Calculate amounts when items change. Sale prices entered per item are
@@ -1695,7 +2115,10 @@ export default function PharmacyPage() {
 
   const togglePurchasesSort = (field: "date" | "amount") => {
     if (purchasesSortField === field) {
-      setPurchasesSortDir((d) => (d === "asc" ? "desc" : "asc"));
+      // useUrlState's setter takes a value, not a functional updater -
+      // safe here regardless, since this closure is recreated every
+      // render and always reads the current purchasesSortDir.
+      setPurchasesSortDir(purchasesSortDir === "asc" ? "desc" : "asc");
     } else {
       setPurchasesSortField(field);
       setPurchasesSortDir("desc");
@@ -1708,17 +2131,29 @@ export default function PharmacyPage() {
   const purchasesTotalPages = Math.ceil(
     filteredPurchases.length / purchasesRowsPerPage,
   );
-  const purchasesStartIndex = (purchasesPage - 1) * purchasesRowsPerPage;
+  // Belt-and-braces alongside the effect below: whatever narrowed the
+  // result set, never compute a start index past the end of it.
+  const purchasesSafePage =
+    purchasesTotalPages > 0
+      ? Math.min(purchasesPage, purchasesTotalPages)
+      : 1;
+  const purchasesStartIndex =
+    (purchasesSafePage - 1) * purchasesRowsPerPage;
   const purchasesEndIndex = purchasesStartIndex + purchasesRowsPerPage;
   const paginatedPurchases = filteredPurchases.slice(
     purchasesStartIndex,
     purchasesEndIndex,
   );
 
-  // Reset to page 1 when search query or filter changes
+  // Reset to page 1 when search query or filter changes. Narrowing the
+  // date-range filter while on page 2+ used to be able to shrink the
+  // result set below the current page's start index, landing on a
+  // genuinely empty page with no control anywhere to get back to page 1
+  // except the unrelated search box's own effect resetting it as a side
+  // effect.
   useEffect(() => {
     setPurchasesPage(1);
-  }, [searchQuery, activeFilter]);
+  }, [searchQuery, activeFilter, purchasesDateRangeFilter]);
 
   useEffect(() => {
     setStockBookPage(1);
@@ -1810,8 +2245,15 @@ export default function PharmacyPage() {
     }
   };
 
-  // Fetch total stock when daily report date changes
+  // Fetch total stock when daily report date changes. Held back until the
+  // Daily Sales Report tab has been opened once this mount — this is two
+  // unbounded reads (every stock doc + every later movement) that used to
+  // fire on every page load for a tab most visits never open. Once the tab
+  // has been opened it behaves exactly as before: re-fetches whenever the
+  // date or `purchases` change, whichever tab is showing.
   useEffect(() => {
+    if (!salesReportTabActivated) return;
+
     if (clinicId && dailyReportDate) {
       const selectedDate = parseLocalDate(dailyReportDate);
 
@@ -1819,10 +2261,20 @@ export default function PharmacyPage() {
     } else {
       setTotalStock(null);
     }
-  }, [clinicId, dailyReportDate, effectiveBranchId, purchases]);
+  }, [
+    clinicId,
+    dailyReportDate,
+    effectiveBranchId,
+    purchases,
+    salesReportTabActivated,
+  ]);
 
-  // Fetch refill transactions for Daily Purchases Report
+  // Fetch refill transactions for Daily Purchases Report. Held back until
+  // that tab has been opened once this mount (same reasoning as the Total
+  // Stock effect above); after that, re-fetches on date change as before.
   useEffect(() => {
+    if (!purchasesReportTabActivated) return;
+
     const loadRefillTransactions = async () => {
       if (!clinicId || !dailyPurchasesReportDate) {
         setRefillTransactions([]);
@@ -1861,7 +2313,12 @@ export default function PharmacyPage() {
     };
 
     loadRefillTransactions();
-  }, [clinicId, effectiveBranchId, dailyPurchasesReportDate]);
+  }, [
+    clinicId,
+    effectiveBranchId,
+    dailyPurchasesReportDate,
+    purchasesReportTabActivated,
+  ]);
 
   // Calculate daily report summary
   const getDailyReportSummary = () => {
@@ -1919,27 +2376,6 @@ export default function PharmacyPage() {
   };
 
   // Filter purchases for Daily Purchases Report tab
-  const getDailyPurchasesReport = () => {
-    if (!dailyPurchasesReportDate) return [];
-
-    const selectedDate = parseLocalDate(dailyPurchasesReportDate);
-
-    selectedDate.setHours(0, 0, 0, 0);
-
-    return purchases.filter((purchase) => {
-      if (!purchase.purchaseDate) return false;
-      const purchaseDate =
-        purchase.purchaseDate instanceof Date
-          ? purchase.purchaseDate
-          : new Date(purchase.purchaseDate);
-      const purchaseDateForComparison = new Date(purchaseDate);
-
-      purchaseDateForComparison.setHours(0, 0, 0, 0);
-
-      return isSameDay(purchaseDateForComparison, selectedDate);
-    });
-  };
-
   // Calculate daily purchases report summary (clinic purchases from suppliers / refills only)
   const getDailyPurchasesReportSummary = () => {
     let totalPurchaseCost = 0;
@@ -2140,10 +2576,32 @@ export default function PharmacyPage() {
         expiryDate: t.expiryDate,
       }));
 
+    // A manual write-off (expired/damaged stock, or any net-decrease
+    // adjustment — see medicineService.adjustStock's
+    // `type: totalDiff > 0 ? "adjustment" : "deduction"`) was previously
+    // invisible here even though it's counted in this same tab's own
+    // "Total Deducted" stat card — the one place meant to explain WHY
+    // stock shrank showed nothing for it.
+    const deductions = stockTransactions
+      .filter((t) => t.type === "deduction")
+      .map((t) => ({
+        id: t.id,
+        date: safeDate(t.createdAt),
+        type: "deduction" as const,
+        party: t.reason || "Stock Write-off",
+        quantity: t.quantity,
+        reference: t.reason || "Write-off",
+        amount: 0,
+        batchNumber: t.batchNumber,
+        manufacturer: t.manufacturer,
+        expiryDate: t.expiryDate,
+      }));
+
     return [
       ...customerPurchases,
       ...supplierPurchases,
       ...adjustments,
+      ...deductions,
       ...customerReturns,
     ].sort((a, b) => b.date.getTime() - a.date.getTime());
   };
@@ -2520,46 +2978,37 @@ export default function PharmacyPage() {
       // Skip validation if stock info is not available
       if (regularStock === null && schemeStock === null) continue;
 
-      // Validate based on selected stock type
+      // Validate based on selected stock type. The dispensing engine
+      // (stockFefoCore.ts's planStockDeduction) only ever draws from ONE
+      // pool per sale — the one the cashier picked — and has no code path
+      // that crosses over to the other pool for a shortfall. Checking
+      // regularStock + schemeStock combined (as this used to) treats a
+      // sale as fine whenever the OTHER pool happens to cover the gap,
+      // then shows a reassuring "will use scheme/regular stock for the
+      // rest" toast — a promise the engine doesn't keep: it throws
+      // "Requested: X, Available: Y" against the chosen pool alone at
+      // submit time, after the cashier may have already told the patient
+      // the sale would go through. Validate against the chosen pool only,
+      // matching what will actually be enforced.
       if (stockType === "regular") {
-        const totalAvailable = (regularStock ?? 0) + (schemeStock ?? 0);
-
-        if (totalAvailable < item.quantity) {
-          addToast({
-            title: "Insufficient Stock",
-            description: `${item.productName}: Requested ${item.quantity}, but only ${totalAvailable} available (Regular: ${regularStock ?? 0}, Scheme: ${schemeStock ?? 0})`,
-            color: "danger",
-          });
-
-          return false;
-        }
-        // If regular stock is insufficient, auto-fallback to scheme is allowed (handled in service)
         if ((regularStock ?? 0) < item.quantity) {
           addToast({
-            title: "Stock Notice",
-            description: `${item.productName}: Regular stock insufficient (${regularStock ?? 0} available). Will use scheme stock for remaining quantity.`,
-            color: "warning",
-          });
-        }
-      } else if (stockType === "scheme") {
-        const totalAvailable = (regularStock ?? 0) + (schemeStock ?? 0);
-
-        if (totalAvailable < item.quantity) {
-          addToast({
             title: "Insufficient Stock",
-            description: `${item.productName}: Requested ${item.quantity}, but only ${totalAvailable} available (Regular: ${regularStock ?? 0}, Scheme: ${schemeStock ?? 0})`,
+            description: `${item.productName}: Requested ${item.quantity}, but only ${regularStock ?? 0} regular stock available. Scheme stock (${schemeStock ?? 0}) cannot cover a regular-stock sale — switch the stock type or reduce quantity.`,
             color: "danger",
           });
 
           return false;
         }
-        // If scheme stock is insufficient, auto-fallback to regular is allowed (handled in service)
+      } else if (stockType === "scheme") {
         if ((schemeStock ?? 0) < item.quantity) {
           addToast({
-            title: "Stock Notice",
-            description: `${item.productName}: Scheme stock insufficient (${schemeStock ?? 0} available). Will use regular stock for remaining quantity.`,
-            color: "warning",
+            title: "Insufficient Stock",
+            description: `${item.productName}: Requested ${item.quantity}, but only ${schemeStock ?? 0} scheme stock available. Regular stock (${regularStock ?? 0}) cannot cover a scheme-stock sale — switch the stock type or reduce quantity.`,
+            color: "danger",
           });
+
+          return false;
         }
       } else {
         // Default to regular - check total availability
@@ -2859,7 +3308,7 @@ export default function PharmacyPage() {
           );
 
           setPrescriptions(
-            data.filter((rx) => rx.sendToPharmacy && rx.status !== "completed"),
+            data.filter((rx) => rx.sendToPharmacy && rx.status !== "completed" && rx.status !== "cancelled"),
           );
         } catch (error) {
           console.error("Error updating prescription status:", error);
@@ -3010,7 +3459,40 @@ export default function PharmacyPage() {
       return;
     }
 
+    // Defense in depth: the Settings tab's own render already hides this
+    // form from non-admins (see isPharmacyAdmin below), and firestore.rules
+    // is the real backstop — but a direct call to this handler (e.g. a
+    // stale render, a future caller that forgets the gate) must still
+    // refuse rather than rely on the UI alone.
+    if (!isPharmacyAdmin) {
+      addToast({
+        title: "Not allowed",
+        description: "Only the clinic admin can change pharmacy settings.",
+        color: "danger",
+      });
+
+      return;
+    }
+
     // ----- Validation ----------------------------------------------------
+    // 0. Tax percentage must be a sane rate — this becomes the default
+    // applied to every subsequent sale (and whatever syncs to IRD). The
+    // input's own min/max are a UX nicety only; this is the real guard.
+    if (
+      settingsForm.enableTax &&
+      (settingsForm.defaultTaxPercentage == null ||
+        settingsForm.defaultTaxPercentage < 0 ||
+        settingsForm.defaultTaxPercentage > 100)
+    ) {
+      addToast({
+        title: "Validation Error",
+        description: "Tax percentage must be between 0 and 100.",
+        color: "warning",
+      });
+
+      return;
+    }
+
     // 1. Require at least one enabled payment method.
     if (!settingsForm.enabledPaymentMethods?.some((pm) => pm.isEnabled)) {
       addToast({
@@ -3049,6 +3531,24 @@ export default function PharmacyPage() {
         updatedBy: currentUser.uid,
       } as Omit<PharmacySettings, "id" | "createdAt" | "updatedAt">;
 
+      // Which fields this save actually touches — this screen controls
+      // the tax rate used on every future sale/IRD filing and the role-
+      // permission matrix governing every other pharmacy action, so a
+      // plain "settings saved" audit line with no detail would be nearly
+      // useless for a real dispute ("who changed the tax rate, and when").
+      // A shallow per-key comparison against the loaded pre-save state is
+      // enough for an audit label; this isn't business logic depending on
+      // the result, just what gets written into the log entry.
+      const changedFields = pharmacySettings
+        ? (Object.keys(settingsData) as Array<keyof typeof settingsData>)
+            .filter((key) => key !== "updatedBy")
+            .filter(
+              (key) =>
+                JSON.stringify((pharmacySettings as any)[key]) !==
+                JSON.stringify((settingsData as any)[key]),
+            )
+        : ["initial setup"];
+
       await pharmacyService.savePharmacySettings(settingsData);
 
       // Reload settings
@@ -3065,6 +3565,21 @@ export default function PharmacyPage() {
         description: "Pharmacy settings saved successfully!",
         color: "success",
       });
+
+      if (changedFields.length > 0) {
+        auditLogService
+          .logPharmacySettingsChange({
+            performedBy: currentUser.uid,
+            performedByName: userData?.displayName,
+            performedByEmail: userData?.email,
+            clinicId,
+            branchId: effectiveBranchId || undefined,
+            changedFields,
+          })
+          .catch((err) =>
+            console.error("Failed to audit-log pharmacy settings change:", err),
+          );
+      }
     } catch (error) {
       console.error("Error saving pharmacy settings:", error);
 
@@ -3479,6 +3994,17 @@ export default function PharmacyPage() {
 
       return;
     }
+    // Defense in depth to match the button's own gate above.
+    if (!canManageSupplierLedger) {
+      addToast({
+        title: "Not allowed",
+        description:
+          "You don't have permission to edit the supplier ledger. Ask the clinic admin.",
+        color: "danger",
+      });
+
+      return;
+    }
 
     // Validate that either debit or credit amount is provided, but not both
     const debitAmountValue = editLedgerEntryForm.debitAmount
@@ -3566,6 +4092,24 @@ export default function PharmacyPage() {
         description: "Ledger entry updated successfully.",
         color: "success",
       });
+
+      auditLogService
+        .logSupplierLedgerChange({
+          performedBy: currentUser.uid,
+          performedByName: userData?.displayName,
+          performedByEmail: userData?.email,
+          clinicId,
+          branchId: effectiveBranchId || undefined,
+          supplierId: selectedSupplierForTransactions.id,
+          supplierName: selectedSupplierForTransactions.name,
+          action: "entry_edited",
+          debitAmount: debitAmountValue,
+          creditAmount: creditAmountValue,
+          entryId: editingLedgerEntry.id,
+        })
+        .catch((err) =>
+          console.error("Failed to audit-log ledger entry edit:", err),
+        );
     } catch (error: any) {
       console.error("Error updating ledger entry:", error);
       addToast({
@@ -3924,7 +4468,24 @@ export default function PharmacyPage() {
       return;
     }
 
-    if (!confirm(`Are you sure you want to delete "${paymentMethod.name}"?`)) {
+    // Past sales store this method's `key` directly (paymentType) with no
+    // live reference back to this document — deleting it doesn't touch
+    // those records, but staff should know how many exist before they
+    // lose the ability to see which payment method a historical sale
+    // actually used.
+    const usageCount = purchases.filter(
+      (p) => p.paymentType === paymentMethod.key,
+    ).length;
+    const usageWarning =
+      usageCount > 0
+        ? `\n\n${usageCount} past sale${usageCount === 1 ? "" : "s"} recorded with this payment method — ${usageCount === 1 ? "it" : "they"} will keep showing "${paymentMethod.name}" by its old key, but you won't be able to select it again.`
+        : "";
+
+    if (
+      !confirm(
+        `Are you sure you want to delete "${paymentMethod.name}"?${usageWarning}`,
+      )
+    ) {
       return;
     }
 
@@ -4448,24 +5009,49 @@ export default function PharmacyPage() {
                                       // page load rather than here.
                                       if (purchase.sourceType === "billing-counter") return;
 
-                                      const updated =
-                                        await pharmacyService.getMedicinePurchaseById(
-                                          purchase.id,
-                                        );
+                                      // IrdSyncBadge already shows its own
+                                      // "IRD Sync successful!" toast for the
+                                      // retry itself — this is only this
+                                      // row's local state catching up to it.
+                                      // Previously that follow-up read had no
+                                      // try/catch, so a transient failure
+                                      // here left the row stuck on "⚠️
+                                      // Failed / Retry Sync" with no error
+                                      // toast, even though the sync behind
+                                      // it had actually already succeeded —
+                                      // staff could keep retrying a sync that
+                                      // wasn't failing anymore.
+                                      try {
+                                        const updated =
+                                          await pharmacyService.getMedicinePurchaseById(
+                                            purchase.id,
+                                          );
 
-                                      if (updated) {
-                                        setPurchases((prev) =>
-                                          prev.map((p) =>
-                                            p.id === purchase.id
-                                              ? {
-                                                  ...p,
-                                                  irdSynced: updated.irdSynced,
-                                                  cbmsResponseCode:
-                                                    updated.cbmsResponseCode,
-                                                }
-                                              : p,
-                                          ),
+                                        if (updated) {
+                                          setPurchases((prev) =>
+                                            prev.map((p) =>
+                                              p.id === purchase.id
+                                                ? {
+                                                    ...p,
+                                                    irdSynced: updated.irdSynced,
+                                                    cbmsResponseCode:
+                                                      updated.cbmsResponseCode,
+                                                  }
+                                                : p,
+                                            ),
+                                          );
+                                        }
+                                      } catch (err) {
+                                        console.error(
+                                          "Failed to refresh sync status after retry:",
+                                          err,
                                         );
+                                        addToast({
+                                          title: "Refresh Failed",
+                                          description:
+                                            "The sync may have succeeded, but this row's status couldn't be refreshed — reload the page to check.",
+                                          color: "warning",
+                                        });
                                       }
                                     }}
                                   />
@@ -4563,14 +5149,22 @@ export default function PharmacyPage() {
                       </table>
                     </div>
 
-                    {/* Pagination */}
+                    {/* Pagination. Uses purchasesSafePage (clamped to
+                        purchasesTotalPages), not the raw purchasesPage
+                        state, for the SAME reason paginatedPurchases does
+                        above - narrowing a filter can shrink the result
+                        set out from under whatever page the raw state was
+                        last left on, and this bar must never show a stale
+                        range or disable Prev based on a page number that
+                        no longer exists. */}
                     {purchasesTotalPages > 1 && (
                       <div className="flex items-center justify-between text-[12.5px] text-text-muted mt-3">
                         <span>
                           Showing{" "}
-                          {(purchasesPage - 1) * purchasesRowsPerPage + 1} to{" "}
+                          {(purchasesSafePage - 1) * purchasesRowsPerPage + 1}{" "}
+                          to{" "}
                           {Math.min(
-                            purchasesPage * purchasesRowsPerPage,
+                            purchasesSafePage * purchasesRowsPerPage,
                             filteredPurchases.length,
                           )}{" "}
                           of {filteredPurchases.length}
@@ -4578,15 +5172,19 @@ export default function PharmacyPage() {
                         <div className="flex gap-1">
                           <button
                             className="px-2 py-1 border border-border-base rounded hover:bg-surface-2 disabled:opacity-50 text-text-main"
-                            disabled={purchasesPage === 1}
-                            onClick={() => setPurchasesPage((p) => p - 1)}
+                            disabled={purchasesSafePage === 1}
+                            onClick={() =>
+                              setPurchasesPage(purchasesSafePage - 1)
+                            }
                           >
                             Prev
                           </button>
                           <button
                             className="px-2 py-1 border border-border-base rounded hover:bg-surface-2 disabled:opacity-50 text-text-main"
-                            disabled={purchasesPage === purchasesTotalPages}
-                            onClick={() => setPurchasesPage((p) => p + 1)}
+                            disabled={purchasesSafePage === purchasesTotalPages}
+                            onClick={() =>
+                              setPurchasesPage(purchasesSafePage + 1)
+                            }
                           >
                             Next
                           </button>
@@ -4599,7 +5197,14 @@ export default function PharmacyPage() {
             )}
 
             {/* Supplier Ledger Tab */}
-            {activeTab === "supplier_ledger" && (
+            {activeTab === "supplier_ledger" &&
+              isDeferredTabLoading("supplier_ledger") && (
+                <div className="flex justify-center items-center py-12">
+                  <Spinner size="lg" />
+                </div>
+              )}
+            {activeTab === "supplier_ledger" &&
+              !isDeferredTabLoading("supplier_ledger") && (
               <div className="py-6 space-y-6">
                 {!selectedSupplierForTransactions && (
                   <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
@@ -4661,9 +5266,32 @@ export default function PharmacyPage() {
                           />
                         </div>
                       </div>
-                      <p className="text-[12.5px] text-text-muted pt-2">
-                        Select a supplier to view their transaction ledger.
-                      </p>
+                      <div className="flex items-center gap-3">
+                        <p className="text-[12.5px] text-text-muted">
+                          Select a supplier to view their transaction ledger.
+                        </p>
+                        {/* This tab has no way to CREATE a supplier - only
+                            to view/transact against one that already
+                            exists. A role with Pharmacy but not Medicine
+                            Management access was previously stuck here
+                            forever on a brand-new clinic with no way
+                            forward. */}
+                        {canManageSupplierLedger && (
+                          <Button
+                            color="primary"
+                            size="sm"
+                            startContent={
+                              <IoAddOutline className="w-3.5 h-3.5" />
+                            }
+                            variant="flat"
+                            onPress={() =>
+                              navigate("/dashboard/medicine-management")
+                            }
+                          >
+                            Add Supplier
+                          </Button>
+                        )}
+                      </div>
                     </div>
 
                     <div className="border border-border-base rounded overflow-hidden">
@@ -4777,33 +5405,37 @@ export default function PharmacyPage() {
                         </div>
                       </div>
                       <div className="flex gap-2">
-                        <Button
-                          color="default"
-                          startContent={<IoReceiptOutline />}
-                          variant="flat"
-                          onPress={() => {
-                            setPurchaseEntryForm({
-                              billNumber: "",
-                              purchaseDate: formatLocalDate(),
-                              debitAmount: "",
-                              notes: "",
-                            });
-                            addPurchaseEntryModalState.open();
-                          }}
-                        >
-                          Add Purchase
-                        </Button>
-                        <Button
-                          color="primary"
-                          startContent={<IoWalletOutline />}
-                          onPress={() =>
-                            handleOpenSupplierPaymentModal(
-                              selectedSupplierForTransactions,
-                            )
-                          }
-                        >
-                          Add Payment
-                        </Button>
+                        {canManageSupplierLedger && (
+                          <>
+                            <Button
+                              color="default"
+                              startContent={<IoReceiptOutline />}
+                              variant="flat"
+                              onPress={() => {
+                                setPurchaseEntryForm({
+                                  billNumber: "",
+                                  purchaseDate: formatLocalDate(),
+                                  debitAmount: "",
+                                  notes: "",
+                                });
+                                addPurchaseEntryModalState.open();
+                              }}
+                            >
+                              Add Purchase
+                            </Button>
+                            <Button
+                              color="primary"
+                              startContent={<IoWalletOutline />}
+                              onPress={() =>
+                                handleOpenSupplierPaymentModal(
+                                  selectedSupplierForTransactions,
+                                )
+                              }
+                            >
+                              Add Payment
+                            </Button>
+                          </>
+                        )}
                         {supplierLedgerEntries.length > 0 && (
                           <Button
                             color="default"
@@ -4950,7 +5582,8 @@ export default function PharmacyPage() {
                                     </td>
                                     <td className="px-3 py-2.5 flex items-center gap-1">
                                       {entry.balanceAmount > 0 &&
-                                        entry.type === "purchase" && (
+                                        entry.type === "purchase" &&
+                                        canManageSupplierLedger && (
                                           <button
                                             className="p-2 text-text-muted hover:text-success hover:bg-success/10 rounded"
                                             title="Pay Bill"
@@ -4976,34 +5609,38 @@ export default function PharmacyPage() {
                                             <IoWalletOutline size={16} />
                                           </button>
                                         )}
-                                      <button
-                                        className="p-2 text-text-muted hover:text-primary hover:bg-primary/10 rounded"
-                                        title="Edit Entry"
-                                        type="button"
-                                        onClick={() => {
-                                          setEditingLedgerEntry(entry);
-                                          setEditLedgerEntryForm({
-                                            billNumber: entry.billNumber || "",
-                                            transactionDate: toISODateString(
-                                              entry.transactionDate,
-                                            ),
-                                            debitAmount:
-                                              entry.debitAmount > 0
-                                                ? entry.debitAmount.toString()
-                                                : "",
-                                            creditAmount:
-                                              entry.creditAmount > 0
-                                                ? entry.creditAmount.toString()
-                                                : "",
-                                            notes: entry.notes || "",
-                                            referenceNumber:
-                                              entry.referenceNumber || "",
-                                          });
-                                          editLedgerEntryModalState.open();
-                                        }}
-                                      >
-                                        <IoCreateOutline size={16} />
-                                      </button>
+                                      {canManageSupplierLedger && (
+                                        <button
+                                          className="p-2 text-text-muted hover:text-primary hover:bg-primary/10 rounded"
+                                          title="Edit Entry"
+                                          type="button"
+                                          onClick={() => {
+                                            setEditingLedgerEntry(entry);
+                                            setEditLedgerEntryForm({
+                                              billNumber:
+                                                entry.billNumber || "",
+                                              transactionDate:
+                                                toISODateString(
+                                                  entry.transactionDate,
+                                                ),
+                                              debitAmount:
+                                                entry.debitAmount > 0
+                                                  ? entry.debitAmount.toString()
+                                                  : "",
+                                              creditAmount:
+                                                entry.creditAmount > 0
+                                                  ? entry.creditAmount.toString()
+                                                  : "",
+                                              notes: entry.notes || "",
+                                              referenceNumber:
+                                                entry.referenceNumber || "",
+                                            });
+                                            editLedgerEntryModalState.open();
+                                          }}
+                                        >
+                                          <IoCreateOutline size={16} />
+                                        </button>
+                                      )}
                                     </td>
                                   </tr>
                                 ))}
@@ -5047,9 +5684,25 @@ export default function PharmacyPage() {
                           setPrescriptions(
                             data.filter(
                               (rx) =>
-                                rx.sendToPharmacy && rx.status !== "completed",
+                                rx.sendToPharmacy &&
+                                rx.status !== "completed" &&
+                                rx.status !== "cancelled",
                             ),
                           );
+                        } catch (error) {
+                          // Previously had no catch at all - a failed
+                          // refresh looked exactly like "nothing new" to
+                          // staff, with no indication anything went wrong.
+                          console.error(
+                            "Error refreshing prescriptions:",
+                            error,
+                          );
+                          addToast({
+                            title: "Refresh Failed",
+                            description:
+                              "Couldn't reload prescriptions. Please try again.",
+                            color: "danger",
+                          });
                         } finally {
                           setIsLoadingPrescriptions(false);
                         }
@@ -5177,7 +5830,12 @@ export default function PharmacyPage() {
             )}
 
             {/* Inventory Tab */}
-            {activeTab === "inventory" && (
+            {activeTab === "inventory" && isDeferredTabLoading("inventory") && (
+              <div className="flex justify-center items-center py-12">
+                <Spinner size="lg" />
+              </div>
+            )}
+            {activeTab === "inventory" && !isDeferredTabLoading("inventory") && (
               <div className="py-6 space-y-6">
                 {/* Stats Row */}
                 <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
@@ -5306,9 +5964,25 @@ export default function PharmacyPage() {
                     </select>
                   </div>
 
-                  <p className="text-xs text-default-400 font-medium">
-                    Found {filteredInventoryMedicines.length} medicines
-                  </p>
+                  <div className="flex items-center gap-3">
+                    <p className="text-xs text-default-400 font-medium">
+                      Found {filteredInventoryMedicines.length} medicines
+                    </p>
+                    {/* This tab's own "Add Item" modal creates a generic
+                        supply item, not a medicine, and nothing opens it
+                        from here anyway — Medicine Management is the real
+                        place a new medicine (and its first batch/price) is
+                        created; this screen only ever displays stock. */}
+                    <Button
+                      color="primary"
+                      size="sm"
+                      startContent={<IoAddOutline className="w-3.5 h-3.5" />}
+                      variant="flat"
+                      onPress={() => navigate("/dashboard/medicine-management")}
+                    >
+                      Add Medicine
+                    </Button>
+                  </div>
                 </div>
 
                 {/* Grid Table */}
@@ -5451,29 +6125,31 @@ export default function PharmacyPage() {
                                   </td>
                                   <td className="px-5 py-4 text-right">
                                     <div className="flex justify-end gap-2">
-                                      <Button
-                                        className="h-7 min-w-[70px] rounded-xl text-[10.5px] font-semibold"
-                                        color="warning"
-                                        size="sm"
-                                        variant="flat"
-                                        onPress={() => {
-                                          const stockObj = rawStocks.find(
-                                            (s) => s.medicineId === m.id,
-                                          );
+                                      {canWriteOffStock && (
+                                        <Button
+                                          className="h-7 min-w-[70px] rounded-xl text-[10.5px] font-semibold"
+                                          color="warning"
+                                          size="sm"
+                                          variant="flat"
+                                          onPress={() => {
+                                            const stockObj = rawStocks.find(
+                                              (s) => s.medicineId === m.id,
+                                            );
 
-                                          setAdjustForm({
-                                            type: "add",
-                                            regularStock: 0,
-                                            schemeStock: 0,
-                                            reason: "",
-                                          });
-                                          setSelectedMedicineForAdjust(m);
-                                          setAdjustStockModalOpen(true);
-                                        }}
-                                      >
-                                        <IoCreateOutline className="mr-1" />{" "}
-                                        Adjust
-                                      </Button>
+                                            setAdjustForm({
+                                              type: "add",
+                                              regularStock: 0,
+                                              schemeStock: 0,
+                                              reason: "",
+                                            });
+                                            setSelectedMedicineForAdjust(m);
+                                            setAdjustStockModalOpen(true);
+                                          }}
+                                        >
+                                          <IoCreateOutline className="mr-1" />{" "}
+                                          Adjust
+                                        </Button>
+                                      )}
                                       <Button
                                         className="h-7 min-w-[70px] rounded-xl text-[10.5px] font-semibold"
                                         color="primary"
@@ -5533,7 +6209,20 @@ export default function PharmacyPage() {
             )}
 
             {/* Settings Tab */}
-            {activeTab === "settings" && (
+            {activeTab === "settings" && !isPharmacyAdmin && (
+              <div className="py-16 flex flex-col items-center justify-center text-center gap-2">
+                <IoLockClosedOutline className="w-8 h-8 text-text-muted/40 mb-1" />
+                <p className="text-[14.5px] font-medium text-text-main">
+                  Clinic admin only
+                </p>
+                <p className="text-[13px] text-text-muted max-w-sm">
+                  Pharmacy Settings controls the tax rate applied to every
+                  sale and the permissions every other role has in this
+                  module — only the clinic admin can view or change it.
+                </p>
+              </div>
+            )}
+            {activeTab === "settings" && isPharmacyAdmin && (
               <div className="py-6">
                 <div className="w-full space-y-8">
                   <div className="flex justify-between items-center">
@@ -5588,6 +6277,8 @@ export default function PharmacyPage() {
                             description="Default tax percentage for new purchases"
                             endContent="%"
                             label="Default Tax Percentage"
+                            max={100}
+                            min={0}
                             placeholder="13"
                             type="number"
                             value={
@@ -5948,7 +6639,10 @@ export default function PharmacyPage() {
                                           ? "issueReturn"
                                           : row.field === "writeOffStockRoles"
                                             ? "writeOffStock"
-                                            : "discount"
+                                            : row.field ===
+                                                "manageSupplierLedgerRoles"
+                                              ? "manageSupplierLedger"
+                                              : "discount"
                                   ];
 
                                 return (
@@ -6061,7 +6755,12 @@ export default function PharmacyPage() {
             )}
 
             {/* Stock Book Tab */}
-            {activeTab === "stock_book" && (
+            {activeTab === "stock_book" && isDeferredTabLoading("stock_book") && (
+              <div className="flex justify-center items-center py-12">
+                <Spinner size="lg" />
+              </div>
+            )}
+            {activeTab === "stock_book" && !isDeferredTabLoading("stock_book") && (
               <div className="py-6 space-y-6">
                 {!selectedMedicineForStockBook ? (
                   <>
@@ -6371,7 +7070,8 @@ export default function PharmacyPage() {
                                   <TableCell>
                                     <Chip
                                       color={
-                                        transaction.type === "sale"
+                                        transaction.type === "sale" ||
+                                        transaction.type === "deduction"
                                           ? "danger"
                                           : transaction.type === "adjustment"
                                             ? "warning"
@@ -6384,11 +7084,13 @@ export default function PharmacyPage() {
                                     >
                                       {transaction.type === "sale"
                                         ? "Sale"
-                                        : transaction.type === "adjustment"
-                                          ? "Adjustment"
-                                          : transaction.type === "return"
-                                            ? "Return"
-                                            : "Purchase"}
+                                        : transaction.type === "deduction"
+                                          ? "Write-off"
+                                          : transaction.type === "adjustment"
+                                            ? "Adjustment"
+                                            : transaction.type === "return"
+                                              ? "Return"
+                                              : "Purchase"}
                                     </Chip>
                                   </TableCell>
                                   <TableCell>{transaction.party}</TableCell>
@@ -6734,6 +7436,51 @@ export default function PharmacyPage() {
                                       ? purchase.purchaseDate
                                       : new Date(purchase.purchaseDate);
 
+                                  // Same formula getDailyReportSummary() uses
+                                  // for its "Total Sales"/"Total Items" cards
+                                  // above, and the identical pattern the Sold
+                                  // Items/Med tab already uses per-row (see
+                                  // its "Ret: / Net:" sub-labels). Without
+                                  // this, a sale fully returned the same day
+                                  // still showed its full original amount and
+                                  // item count here, disagreeing with the
+                                  // summary cards on the exact same day's
+                                  // numbers.
+                                  const totalReturnedAmount =
+                                    typeof purchase.totalReturnedAmount ===
+                                      "number" &&
+                                    purchase.totalReturnedAmount > 0
+                                      ? purchase.totalReturnedAmount
+                                      : (purchase.returns ?? []).reduce(
+                                          (sum, r) =>
+                                            sum + Math.abs(r.totalAmount || 0),
+                                          0,
+                                        );
+                                  const netAfterReturns = Math.max(
+                                    0,
+                                    (purchase.netAmount || 0) -
+                                      totalReturnedAmount,
+                                  );
+                                  const returnedQty = (
+                                    purchase.returns ?? []
+                                  ).reduce(
+                                    (sum, r) =>
+                                      sum +
+                                      (r.items ?? []).reduce(
+                                        (iSum, i) => iSum + (i.quantity || 0),
+                                        0,
+                                      ),
+                                    0,
+                                  );
+                                  const purchasedQty = purchase.items.reduce(
+                                    (sum, item) => sum + item.quantity,
+                                    0,
+                                  );
+                                  const netQty = Math.max(
+                                    0,
+                                    purchasedQty - returnedQty,
+                                  );
+
                                   return (
                                     <TableRow key={purchase.id}>
                                       <TableCell>
@@ -6764,10 +7511,12 @@ export default function PharmacyPage() {
                                             : ""}
                                         </div>
                                         <div className="text-xs text-default-500">
-                                          Qty:{" "}
-                                          {purchase.items.reduce(
-                                            (sum, item) => sum + item.quantity,
-                                            0,
+                                          Qty: {netQty}
+                                          {returnedQty > 0 && (
+                                            <span className="text-yellow-600">
+                                              {" "}
+                                              (Ret: {returnedQty})
+                                            </span>
                                           )}
                                         </div>
                                       </TableCell>
@@ -6806,12 +7555,30 @@ export default function PharmacyPage() {
                                         )}
                                       </TableCell>
                                       <TableCell>
-                                        <span className="font-semibold text-default-900">
-                                          NPR{" "}
-                                          {Math.round(
-                                            purchase.netAmount,
-                                          ).toLocaleString()}
-                                        </span>
+                                        <div className="flex flex-col">
+                                          <span className="font-semibold text-default-900">
+                                            NPR{" "}
+                                            {Math.round(
+                                              purchase.netAmount,
+                                            ).toLocaleString()}
+                                          </span>
+                                          {totalReturnedAmount > 0 && (
+                                            <span className="text-[10.5px] text-yellow-600">
+                                              Ret: NPR{" "}
+                                              {Math.round(
+                                                totalReturnedAmount,
+                                              ).toLocaleString()}
+                                            </span>
+                                          )}
+                                          {totalReturnedAmount > 0 && (
+                                            <span className="text-[10.5px] text-primary">
+                                              Net: NPR{" "}
+                                              {Math.round(
+                                                netAfterReturns,
+                                              ).toLocaleString()}
+                                            </span>
+                                          )}
+                                        </div>
                                       </TableCell>
                                       <TableCell>
                                         <Chip
@@ -6857,7 +7624,14 @@ export default function PharmacyPage() {
             )}
 
             {/* Daily Purchases Report Tab */}
-            {activeTab === "daily_purchases_report" && (
+            {activeTab === "daily_purchases_report" &&
+              isDeferredTabLoading("daily_purchases_report") && (
+                <div className="flex justify-center items-center py-12">
+                  <Spinner size="lg" />
+                </div>
+              )}
+            {activeTab === "daily_purchases_report" &&
+              !isDeferredTabLoading("daily_purchases_report") && (
               <div className="py-6">
                 <div className="mb-6 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
                   <div className="flex items-center gap-4">
@@ -9222,6 +9996,7 @@ export default function PharmacyPage() {
                       ? "New Regular Stock *"
                       : "Quantity (Regular) *"
                   }
+                  min={0}
                   type="number"
                   value={adjustForm.regularStock.toString()}
                   variant="bordered"
@@ -9238,6 +10013,7 @@ export default function PharmacyPage() {
                       ? "New Scheme Stock *"
                       : "Quantity (Scheme) *"
                   }
+                  min={0}
                   type="number"
                   value={adjustForm.schemeStock.toString()}
                   variant="bordered"

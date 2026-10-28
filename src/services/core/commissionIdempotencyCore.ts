@@ -17,9 +17,22 @@
  */
 
 /** Deterministic commission doc id for one clinician's payout on one
- * anchor (an invoice, or — before any invoice exists — a registration). */
-export function commissionDocId(anchorId: string, entityId: string): string {
-  return `${anchorId}_${entityId}`;
+ * anchor (an invoice, or — before any invoice exists — a registration).
+ *
+ * `kind` distinguishes a TREATING commission from a REFERRAL bonus for the
+ * same clinician on the same invoice — without it, a doctor/expert who both
+ * treats AND is recorded as the referrer on one invoice collides on the
+ * identical id, and the second write silently no-ops as "already exists"
+ * (the idempotency guard this id exists for mistaking two different
+ * payouts for one retried write). Omit it for the original, pre-existing
+ * treating-commission id shape; every already-written document used that
+ * shape, so changing the default would break idempotency against them. */
+export function commissionDocId(
+  anchorId: string,
+  entityId: string,
+  kind?: string,
+): string {
+  return kind ? `${anchorId}_${entityId}_${kind}` : `${anchorId}_${entityId}`;
 }
 
 /**

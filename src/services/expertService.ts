@@ -28,6 +28,15 @@ export const expertService = {
    */
   async createExpert(expertData: Partial<Expert>): Promise<string> {
     try {
+      // Same gap as doctorService.createDoctor — Partial<Expert> erases
+      // the Expert interface's required fields at this boundary, and
+      // searchExperts calls .toLowerCase() on each unconditionally.
+      for (const field of ["name", "speciality", "licenseNumber"] as const) {
+        if (!expertData[field] || !String(expertData[field]).trim()) {
+          throw new Error(`Cannot create expert: "${field}" is required`);
+        }
+      }
+
       const expertsRef = collection(db, EXPERTS_COLLECTION);
       const docRef = await addDoc(expertsRef, {
         ...expertData,
@@ -246,9 +255,9 @@ export const expertService = {
 
       return experts.filter(
         (expert) =>
-          expert.name.toLowerCase().includes(term) ||
-          expert.speciality.toLowerCase().includes(term) ||
-          expert.licenseNumber.toLowerCase().includes(term) ||
+          (expert.name || "").toLowerCase().includes(term) ||
+          (expert.speciality || "").toLowerCase().includes(term) ||
+          (expert.licenseNumber || "").toLowerCase().includes(term) ||
           (expert.email && expert.email.toLowerCase().includes(term)),
       );
     } catch (error) {

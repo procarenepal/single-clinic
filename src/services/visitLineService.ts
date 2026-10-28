@@ -39,6 +39,7 @@ import { doctorService } from "./doctorService";
 import { expertService } from "./expertService";
 import { patientPackageService } from "./patientPackageService";
 import { PATIENTS_COLLECTION, walletService } from "./walletService";
+import { auditLogService } from "./auditLogService";
 import {
   asCommissionOnlyLine,
   buildPackageSessionLine,
@@ -331,6 +332,24 @@ export async function collectCheckInDue(
 
       creditApplied = credit.claim;
       creditTxnId = credit.txnId;
+
+      // Best-effort, after the money actually moved (same rule as
+      // walletService.addFunds/deductFunds) — this call goes INSIDE the
+      // transaction above via deductFundsInTransaction, so unlike those
+      // standalone wrappers it can't log itself; the audit trail has to be
+      // written here, by the caller, once the transaction has committed.
+      if (creditApplied > 0) {
+        await auditLogService.logWalletTransaction({
+          performedBy: ctx.userId,
+          clinicId: ctx.clinicId,
+          patientId: visit.patientId,
+          type: "deduction",
+          amount: creditApplied,
+          notes: `Visit deposit — covered by wallet credit (appointment ${visit.id})`,
+          referenceId: visit.id,
+          referenceType: "appointment",
+        });
+      }
     } catch (err) {
       await markFailed();
       throw err;
@@ -382,6 +401,19 @@ export async function collectCheckInDue(
     });
 
     if (cash.claim <= 0) return { collected: 0, creditApplied, txnId: null };
+
+    // Best-effort, after the money actually moved — see the identical
+    // comment on the credit step above.
+    await auditLogService.logWalletTransaction({
+      performedBy: ctx.userId,
+      clinicId: ctx.clinicId,
+      patientId: visit.patientId,
+      type: "deposit",
+      amount: cash.claim,
+      notes: `Visit deposit — collected at check-in (appointment ${visit.id})`,
+      referenceId: visit.id,
+      referenceType: "appointment",
+    });
 
     return { collected: cash.claim, creditApplied, txnId: cash.txnId };
   } catch (err) {

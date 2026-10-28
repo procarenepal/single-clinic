@@ -9,12 +9,14 @@ import {
 
 import { Button } from "@/components/ui/button";
 import { addToast } from "@/components/ui/toast";
-import { PatientPackage, Patient } from "@/types/models";
+import { PatientPackage, Patient, TreatmentPackage } from "@/types/models";
 import { smsService } from "@/services/sendMessageService";
 
 interface PackageExpiryReportProps {
   patientPackages: PatientPackage[];
   patients: Patient[];
+  /** The clinic's active package catalog, used to price each row's unused sessions — PatientPackage.perSessionValue is rarely set (SellPackageModal doesn't write it at sale time), so this is looked up by packageId instead. */
+  treatmentPackages: TreatmentPackage[];
   clinicId: string;
   branchId?: string;
   createdBy: string;
@@ -29,6 +31,7 @@ interface PackageExpiryReportProps {
 export const PackageExpiryReport: React.FC<PackageExpiryReportProps> = ({
   patientPackages,
   patients,
+  treatmentPackages,
   clinicId,
   branchId,
   createdBy,
@@ -43,6 +46,14 @@ export const PackageExpiryReport: React.FC<PackageExpiryReportProps> = ({
 
     return map;
   }, [patients]);
+
+  const catalogById = useMemo(() => {
+    const map = new Map<string, TreatmentPackage>();
+
+    treatmentPackages.forEach((p) => map.set(p.id, p));
+
+    return map;
+  }, [treatmentPackages]);
 
   const rows = useMemo(() => {
     const now = Date.now();
@@ -60,17 +71,31 @@ export const PackageExpiryReport: React.FC<PackageExpiryReportProps> = ({
           (expiresAt.getTime() - now) / (1000 * 60 * 60 * 24),
         );
         const patient = patientById.get(p.patientId);
+        const unusedSessions = p.totalSessions - p.usedSessions;
+
+        // Same session-cost convention as consumeSession/refundUnusedSessions
+        // (walletCreditAmount / totalSessions, rounded, times the unused
+        // count) — PatientPackage.perSessionValue itself is rarely set, so
+        // this falls back to null (shown as "—") only when the catalog
+        // entry can't be found at all (e.g. deleted package type).
+        const catalogPkg = catalogById.get(p.packageId);
+        const unusedValue = catalogPkg
+          ? Math.round(catalogPkg.walletCreditAmount / p.totalSessions) *
+            unusedSessions
+          : null;
 
         return {
           pkg: p,
           patient,
           daysRemaining,
           expiresAt,
+          unusedSessions,
+          unusedValue,
         };
       })
       .filter((r) => r.daysRemaining <= windowDays)
       .sort((a, b) => a.daysRemaining - b.daysRemaining);
-  }, [patientPackages, patientById, windowDays]);
+  }, [patientPackages, patientById, catalogById, windowDays]);
 
   const handleSendReminder = async (row: (typeof rows)[number]) => {
     if (!row.patient?.mobile) {
@@ -124,9 +149,13 @@ export const PackageExpiryReport: React.FC<PackageExpiryReportProps> = ({
       Package: r.pkg.packageName,
       "Sessions Used": r.pkg.usedSessions,
       "Total Sessions": r.pkg.totalSessions,
+      "Unused Value (NPR)": r.unusedValue ?? "",
       "Expiry Date": r.expiresAt.toLocaleDateString(),
       "Days Remaining": r.daysRemaining,
       Status: r.daysRemaining < 0 ? "Expired" : "Active",
+      "Next Visit Scheduled": r.pkg.nextVisitDate
+        ? new Date(r.pkg.nextVisitDate).toLocaleDateString()
+        : "",
     }));
 
     const worksheet = XLSX.utils.json_to_sheet(exportData);
@@ -138,9 +167,11 @@ export const PackageExpiryReport: React.FC<PackageExpiryReportProps> = ({
       { wch: 26 },
       { wch: 14 },
       { wch: 14 },
+      { wch: 16 },
       { wch: 14 },
       { wch: 14 },
       { wch: 10 },
+      { wch: 18 },
     ];
     XLSX.writeFile(workbook, "Package_Expiry_Report.xlsx");
   };
@@ -189,8 +220,10 @@ export const PackageExpiryReport: React.FC<PackageExpiryReportProps> = ({
                 <th className="text-left px-4 py-2.5">Patient</th>
                 <th className="text-left px-4 py-2.5">Package</th>
                 <th className="text-left px-4 py-2.5">Sessions</th>
+                <th className="text-left px-4 py-2.5">Unused Value</th>
                 <th className="text-left px-4 py-2.5">Expiry Date</th>
                 <th className="text-left px-4 py-2.5">Days Remaining</th>
+                <th className="text-left px-4 py-2.5">Next Visit</th>
                 <th className="text-left px-4 py-2.5">Action</th>
               </tr>
             </thead>
@@ -199,7 +232,7 @@ export const PackageExpiryReport: React.FC<PackageExpiryReportProps> = ({
                 <tr>
                   <td
                     className="px-4 py-6 text-center text-mountain-400"
-                    colSpan={6}
+                    colSpan={8}
                   >
                     No packages expiring within {windowDays} days.
                   </td>
@@ -223,6 +256,13 @@ export const PackageExpiryReport: React.FC<PackageExpiryReportProps> = ({
                     <td className="px-4 py-2.5">
                       {r.pkg.usedSessions} / {r.pkg.totalSessions}
                     </td>
+                    <td className="px-4 py-2.5 font-medium">
+                      {r.unusedValue !== null ? (
+                        `NPR ${r.unusedValue.toLocaleString()}`
+                      ) : (
+                        <span className="text-mountain-400">—</span>
+                      )}
+                    </td>
                     <td className="px-4 py-2.5">
                       {r.expiresAt.toLocaleDateString()}
                     </td>
@@ -240,6 +280,17 @@ export const PackageExpiryReport: React.FC<PackageExpiryReportProps> = ({
                       {r.daysRemaining < 0
                         ? `Expired ${Math.abs(r.daysRemaining)}d ago`
                         : `${r.daysRemaining}d`}
+                    </td>
+                    <td className="px-4 py-2.5">
+                      {r.pkg.nextVisitDate ? (
+                        <span className="inline-flex items-center gap-1 text-success-700 bg-success-50 border border-success-200 rounded px-2 py-0.5 text-xs font-medium">
+                          {new Date(r.pkg.nextVisitDate).toLocaleDateString()}
+                        </span>
+                      ) : (
+                        <span className="text-mountain-400 text-xs">
+                          Not scheduled
+                        </span>
+                      )}
                     </td>
                     <td className="px-4 py-2.5">
                       <Button

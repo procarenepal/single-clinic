@@ -351,11 +351,34 @@ export interface PatientPackage {
   }[];
   status: "active" | "completed" | "expired" | "refunded";
   expiresAt?: Date;
+  /**
+   * When the NEXT pending session is expected — set by staff (optional),
+   * shown next to that ticket in the Session Checklist and printable as a
+   * take-home slip. Distinct from expiresAt (the whole package's deadline):
+   * this is a specific appointment date, not a window. Cleared/replaced
+   * each time it's updated; not auto-set by consumeSession itself (staff
+   * picks the date, since only they know when the patient is actually
+   * coming back).
+   */
+  nextVisitDate?: Date;
   // Set when unused sessions are refunded (see patientPackageService.refundUnusedSessions)
   refundedAt?: Date;
   refundedAmount?: number;
   refundReason?: string;
   refundedSessions?: number; // How many unused sessions were refunded
+  /** How the refund was actually given back — "wallet" (store credit, the historical default) or cash/card/other (handed back directly, outside the app). */
+  refundMethod?: string;
+  /**
+   * Internal concurrency guard — see refundUnusedSessions. Claimed
+   * transactionally right before any wallet/commission/credit-note side
+   * effect runs, so a second overlapping refund attempt (two tabs, a
+   * double-click, or a concurrent consumeSession changing usedSessions
+   * mid-flight) is rejected before it can double-apply money, rather than
+   * after. Expires after a short window so a call that dies mid-flight
+   * doesn't permanently strand the package. Never read or shown anywhere
+   * outside that one function.
+   */
+  refundClaimedAt?: Date;
   createdAt: Date;
   updatedAt: Date;
   createdBy: string;
@@ -1513,6 +1536,7 @@ export interface Enquiry {
   status: EnquiryStatus;
   createdBy: string;
   assignedTo?: string;
+  isDeleted?: boolean;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -1568,6 +1592,8 @@ export interface PharmacySettings {
   discountRoles?: UserRole[];
   /** Who may write off expired/damaged stock. */
   writeOffStockRoles?: UserRole[];
+  /** Who may record a supplier purchase/payment or edit a ledger entry. */
+  manageSupplierLedgerRoles?: UserRole[];
   /** Max discount % a role may give without a higher-capped role — absent means unlimited. */
   discountCapPercent?: Partial<Record<UserRole, number>>;
   /** Max % a role may change a batch's sale/cost price by in one edit (vs. the current price) — absent means unlimited. */
@@ -2159,6 +2185,24 @@ export interface AppointmentBilling {
   linkedInvoiceNumber?: string; // invoice NUMBER (not doc id) of the original — sent to IRD as ref_invoice_number
   creditNoteReason?: string;
   hasCreditNote?: boolean; // set on the ORIGINAL invoice once it has been reversed — prevents issuing a second Credit Note against it
+  /**
+   * How a credit note's reversed amount, or a cancelled invoice's
+   * already-collected payment, was actually given back (cash/card/wallet/
+   * other) — pure reporting metadata read by dailyReportService to feed
+   * Cash Collection, never sent to IRD/CBMS. See
+   * billingLifecycleCore.creditNoteDocumentTail and
+   * appointmentBillingService.cancelBilling.
+   */
+  refundMethod?: string;
+  /**
+   * The non-wallet portion of refundMethod's amount — distinct from a
+   * credit note's totalAmount (the full accounting reversal, which can
+   * exceed what was ever collected). See buildItemizedCreditNoteSkeleton
+   * and cancelBilling.
+   */
+  refundedAmount?: number;
+  /** Set by cancelBilling — when a cancelled invoice's refund (if any) actually happened, for same-day Cash Collection attribution. */
+  cancelledAt?: Date;
 
   createdAt: Date;
   updatedAt: Date;
@@ -2298,6 +2342,7 @@ export interface AuditLog {
   | "user_updated"
   | "user_deactivated"
   | "user_activated"
+  | "user_deleted"
   | "roles_assigned"
   | "roles_removed"
   | "validation_failed"
@@ -2311,13 +2356,17 @@ export interface AuditLog {
   | "visit_marked_no_show"
   | "visit_cancelled"
   | "pharmacy_price_changed"
+  | "pharmacy_stock_adjusted"
+  | "supplier_ledger_changed"
+  | "pharmacy_settings_changed"
   | "doctor_profile_created"
   | "doctor_profile_updated"
   | "expert_profile_created"
   | "expert_profile_updated"
   | "wallet_transaction"
   | "package_session_event"
-  | "commission_event";
+  | "commission_event"
+  | "enquiry_deleted";
   performedBy: string; // User ID who performed the action
   performedByEmail?: string; // User email for display
   performedByName?: string; // User name for display
@@ -2612,6 +2661,12 @@ export interface PathologyBilling {
   linkedInvoiceNumber?: string; // invoice NUMBER (not doc id) of the original — sent to IRD as ref_invoice_number
   creditNoteReason?: string;
   hasCreditNote?: boolean; // set on the ORIGINAL invoice once it has been reversed — prevents issuing a second Credit Note against it
+  /** See AppointmentBilling.refundMethod — same meaning, mirrored here for pathology. */
+  refundMethod?: string;
+  /** See AppointmentBilling.refundedAmount. */
+  refundedAmount?: number;
+  /** Set by cancelBilling — when a cancelled invoice's refund (if any) actually happened, for same-day Cash Collection attribution. */
+  cancelledAt?: Date;
 
   /**
    * Set only on a row synthesised from the lab lines of a Billing Counter

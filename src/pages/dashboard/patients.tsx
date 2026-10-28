@@ -1,7 +1,9 @@
 import type { QueryDocumentSnapshot } from "firebase/firestore";
 
 import { useState, useEffect, useCallback } from "react";
-import { Link } from "react-router-dom";
+import { Link, useLocation } from "react-router-dom";
+
+import { useUrlState } from "@/hooks/useUrlState";
 import * as XLSX from "xlsx";
 
 // Auth & context
@@ -135,6 +137,22 @@ function Modal({
   children: React.ReactNode;
   footer?: React.ReactNode;
 }) {
+  // This local copy (instead of the shared src/components/ui/modal.tsx)
+  // had no Escape-to-close at all — a real gap on the one modal here that
+  // backs an irreversible action (Delete Patient), where a keyboard user
+  // couldn't back out with the instinctive Escape habit and had to Tab to
+  // Cancel instead.
+  useEffect(() => {
+    if (!open) return;
+    const handler = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+
+    window.addEventListener("keydown", handler);
+
+    return () => window.removeEventListener("keydown", handler);
+  }, [open, onClose]);
+
   if (!open) return null;
 
   return (
@@ -154,6 +172,7 @@ function Modal({
             )}
           </div>
           <button
+            aria-label="Close"
             className="p-1 text-text-muted hover:text-text-main rounded"
             type="button"
             onClick={onClose}
@@ -268,21 +287,24 @@ export default function PatientsPage() {
 
   const [patients, setPatients] = useState<Patient[]>([]);
   const [loading, setLoading] = useState(true);
+  const location = useLocation();
 
-  // ── Filters
-  const [search, setSearch] = useState("");
-  const [genderFilter, setGenderFilter] = useState("all");
-  const [criticalFilter, setCriticalFilter] = useState("all");
+  // ── Filters — URL-backed (see useUrlState) so they survive opening a
+  // patient and coming back, instead of resetting to empty every time.
+  const [search, setSearch] = useUrlState("q", "");
+  const [genderFilter, setGenderFilter] = useUrlState("gender", "all");
+  const [criticalFilter, setCriticalFilter] = useUrlState("critical", "all");
   // Default descending (newest/highest reg# first) — critical patients
   // still always sort first regardless of direction, since that's a
   // priority flag, not a data-order preference.
-  const [regSortDirection, setRegSortDirection] = useState<"asc" | "desc">(
+  const [regSortDirection, setRegSortDirection] = useUrlState<"asc" | "desc">(
+    "sort",
     "desc",
   );
-  const [ageMin, setAgeMin] = useState("");
-  const [ageMax, setAgeMax] = useState("");
-  const [regStart, setRegStart] = useState("");
-  const [regEnd, setRegEnd] = useState("");
+  const [ageMin, setAgeMin] = useUrlState("ageMin", "");
+  const [ageMax, setAgeMax] = useUrlState("ageMax", "");
+  const [regStart, setRegStart] = useUrlState("regStart", "");
+  const [regEnd, setRegEnd] = useUrlState("regEnd", "");
 
   // ── Pagination
   const PER_PAGE = 10;
@@ -980,15 +1002,17 @@ export default function PatientsPage() {
             </p>
           </div>
 
-          <Link className="no-underline" to="/dashboard/patients/new">
-            <Button
-              color="primary"
-              size="sm"
-              startContent={<IoPersonAddOutline className="w-3.5 h-3.5" />}
-            >
-              Add Patient
-            </Button>
-          </Link>
+          {userData?.role !== "doctor" && userData?.role !== "expert" && (
+            <Link className="no-underline" to="/dashboard/patients/new">
+              <Button
+                color="primary"
+                size="sm"
+                startContent={<IoPersonAddOutline className="w-3.5 h-3.5" />}
+              >
+                Add Patient
+              </Button>
+            </Link>
+          )}
         </div>
 
         {/* ── Table card ───────────────────────────────────────────────────── */}
@@ -1224,6 +1248,9 @@ export default function PatientsPage() {
                               <div className="flex items-center gap-1.5 flex-wrap">
                                 <Link
                                   className="text-[12.5px] font-medium text-text-main hover:text-primary no-underline"
+                                  state={{
+                                    from: `${location.pathname}${location.search}`,
+                                  }}
                                   to={`/dashboard/patients/${patient.id}`}
                                 >
                                   {patient.name}
@@ -1288,6 +1315,9 @@ export default function PatientsPage() {
                               <DropdownItem key="view">
                                 <Link
                                   className="no-underline text-text-main block w-full"
+                                  state={{
+                                    from: `${location.pathname}${location.search}`,
+                                  }}
                                   to={`/dashboard/patients/${patient.id}`}
                                 >
                                   View Details
@@ -1506,7 +1536,16 @@ export default function PatientsPage() {
             <Button
               color="primary"
               size="sm"
-              onClick={() => setFiltersModal(false)}
+              onClick={() => {
+                // Every other filter control already resets to page 1 on
+                // change — these four (added later) didn't, so applying an
+                // age/registration-date filter while deep in the list could
+                // land on an empty page even though matching patients exist
+                // on page 1, with no "no results" messaging shown either
+                // (that only appears when the filtered set itself is empty).
+                setPage(1);
+                setFiltersModal(false);
+              }}
             >
               Apply
             </Button>

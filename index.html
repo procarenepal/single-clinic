@@ -5,39 +5,52 @@
   <meta charset="UTF-8" />
   <link rel="icon" type="image/png" href="/logo-bg.png" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>HSC Laser Hospital - Premium Healthcare Management</title>
+  <title>HSC Laser Hospital - Dermatology, Laser & Aesthetic Care</title>
 
   <!-- SEO Meta Tags -->
   <meta name="description"
-    content="HSC Laser Hospital provides advanced medical care and healthcare management solutions." />
+    content="Hair & Skin Care Laser Hospital — dermatology, laser hair reduction, and aesthetic treatments in Itahari, Nepal." />
   <meta name="keywords"
-    content="clinic management, healthcare software, medical practice, HSC Laser Hospital" />
+    content="dermatology, laser hair reduction, skin clinic, aesthetic treatments, Itahari, Nepal, HSC Laser Hospital" />
 
   <!-- Open Graph Meta Tags -->
-  <meta property="og:title" content="HSC Laser Hospital - Premium Healthcare Management" />
+  <meta property="og:title" content="HSC Laser Hospital - Dermatology, Laser & Aesthetic Care" />
   <meta property="og:description"
-    content="Advanced medical care and healthcare management solutions." />
+    content="Dermatology, laser hair reduction, and aesthetic treatments in Itahari, Nepal." />
   <meta property="og:type" content="website" />
   <meta property="og:site_name" content="HSC Laser Hospital" />
   <meta property="og:locale" content="en_NP" />
 
   <!-- Twitter Card Meta Tags -->
   <meta name="twitter:card" content="summary_large_image" />
-  <meta name="twitter:title" content="Clinic Clarity - Smart Healthcare Management" />
+  <meta name="twitter:title" content="HSC Laser Hospital - Dermatology, Laser & Aesthetic Care" />
   <meta name="twitter:description"
-    content="Clinic Clarity is a premium healthcare management platform designed for modern medical practices." />
+    content="Dermatology, laser hair reduction, and aesthetic treatments in Itahari, Nepal." />
 
   <!-- Viewport and Device Meta -->
   <meta name="viewport"
     content="viewport-fit=cover, width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=0" />
   <meta name="theme-color" content="#7c3aed" />
 
-  <!-- Google Fonts -->
+  <!-- Google Fonts. Loaded non-blocking: media="print" makes the browser
+       fetch it at low priority without holding up first paint, then the
+       onload handler flips it to media="all" once it's actually ready.
+       &display=swap (already in the URL) was already telling the browser
+       "show fallback text immediately, swap when the real font arrives" —
+       but that promise was undone by the <link> itself being a normal,
+       render-blocking stylesheet, which still held up first paint on
+       this specific CSS file regardless. The <noscript> fallback keeps
+       the non-JS case loading it the old (blocking but correct) way. -->
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link
     href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:ital,wght@0,300;0,400;0,500;0,600;0,700;0,800;1,400&family=Inter:wght@300;400;500;600;700;800&family=Noto+Sans+Devanagari:wght@300;400;500;600;700;800&family=Nunito:ital,wght@0,200..1000;1,200..1000&family=Fraunces:ital,opsz,wght@0,9..144,300;0,9..144,500;0,9..144,600;0,9..144,700;1,9..144,400;1,9..144,500&family=Caveat:wght@500;600&display=swap"
-    rel="stylesheet">
+    rel="stylesheet" media="print" onload="this.media='all'">
+  <noscript>
+    <link
+      href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:ital,wght@0,300;0,400;0,500;0,600;0,700;0,800;1,400&family=Inter:wght@300;400;500;600;700;800&family=Noto+Sans+Devanagari:wght@300;400;500;600;700;800&family=Nunito:ital,wght@0,200..1000;1,200..1000&family=Fraunces:ital,opsz,wght@0,9..144,300;0,9..144,500;0,9..144,600;0,9..144,700;1,9..144,400;1,9..144,500&family=Caveat:wght@500;600&display=swap"
+      rel="stylesheet">
+  </noscript>
 
   <!-- Favicon -->
   <link href="/logo-bg.png" rel="icon" type="image/png" />

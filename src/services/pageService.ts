@@ -18,6 +18,14 @@ import { db } from "@/config/firebase";
 import { Page, ClinicTypePage } from "@/types/models";
 import { navigationCacheUtils } from "@/utils/navigationCache";
 
+// A document field written by an ad-hoc Admin SDK script can end up as a
+// plain {_seconds, _nanoseconds} map instead of a real Timestamp if the
+// script didn't revive it first - calling .toDate() on that throws and (via
+// .map()) takes down the entire page list, not just the one bad doc.
+function toTimestampSafe(value: unknown): Date | undefined {
+  return value instanceof Timestamp ? value.toDate() : undefined;
+}
+
 export const pageService = {
   // Get all available pages
   getAllPages: async (): Promise<Page[]> => {
@@ -31,8 +39,8 @@ export const pageService = {
           ({
             id: doc.id,
             ...doc.data(),
-            createdAt: doc.data().createdAt?.toDate(),
-            updatedAt: doc.data().updatedAt?.toDate(),
+            createdAt: toTimestampSafe(doc.data().createdAt),
+            updatedAt: toTimestampSafe(doc.data().updatedAt),
           }) as Page,
       );
     } catch (error) {

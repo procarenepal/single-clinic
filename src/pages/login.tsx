@@ -12,8 +12,14 @@ import {
   Clock,
 } from "lucide-react";
 import { FirebaseError } from "firebase/app";
+import {
+  setPersistence,
+  browserLocalPersistence,
+  browserSessionPersistence,
+} from "firebase/auth";
 
 import { useAuthContext } from "@/context/AuthContext";
+import { auth } from "@/config/firebase";
 
 /* ─────────────────────────────────────────────────────────────────────────
    Keyframe injection (only once)
@@ -118,110 +124,29 @@ export default function LoginPage() {
   const [errorMessage, setErrorMessage] = useState("");
   const [rememberMe, setRememberMe] = useState(true);
   const [loading, setLoading] = useState(false);
-  const { login, currentUser, isLoading, clinicId } = useAuthContext();
+  const { login, currentUser, userData, isLoading, clinicId } =
+    useAuthContext();
   const navigate = useNavigate();
 
+  // Where a doctor/expert should land is decided by their ACTUAL current
+  // role (userData.role - the same field RBAC, billing and every other
+  // role check in this app reads), not by whether a doctors/experts
+  // document happens to exist with a matching email. The old version
+  // queried those collections directly: a doctor/expert record that
+  // outlives a role change (or, as happened here, an expert profile that
+  // was created for someone whose login role is actually "staff") kept
+  // force-redirecting that person to Front Office on every login, even
+  // after their RBAC permissions no longer included it - landing them on
+  // an access-denied page instead of their own dashboard.
   useEffect(() => {
-    const handleRedirect = async () => {
-      if (!isLoading && currentUser && clinicId) {
-        try {
-          const { collection, query, where, getDocs, doc, setDoc } =
-            await import("firebase/firestore");
-          const { db } = await import("@/config/firebase");
-
-          const email = currentUser.email?.toLowerCase();
-
-          if (email) {
-            // 1. Check if email matches any doctor
-            const docSnap = await getDocs(
-              query(
-                collection(db, "doctors"),
-                where("email", "==", email),
-                where("clinicId", "==", clinicId),
-              ),
-            );
-
-            if (!docSnap.empty) {
-              navigate("/dashboard/front-office");
-
-              return;
-            }
-            // 2. Check if email matches any expert
-            const expSnap = await getDocs(
-              query(
-                collection(db, "experts"),
-                where("email", "==", email),
-                where("clinicId", "==", clinicId),
-              ),
-            );
-
-            if (!expSnap.empty) {
-              navigate("/dashboard/front-office");
-
-              return;
-            }
-
-            // 3. Self-healing fallback: If they are registered in the staff collection as Doctor/Expert, sync them
-            const staffSnap = await getDocs(
-              query(
-                collection(db, "staff"),
-                where("email", "==", email),
-                where("clinicId", "==", clinicId),
-              ),
-            );
-
-            if (!staffSnap.empty) {
-              const staffDoc = staffSnap.docs[0];
-              const staffData = staffDoc.data();
-
-              if (staffData.role === "Doctor") {
-                await setDoc(doc(db, "doctors", staffDoc.id), {
-                  name: staffData.name,
-                  doctorType: "regular",
-                  defaultCommission: Number(staffData.defaultCommission) || 0,
-                  speciality: "Dermatology",
-                  phone: staffData.phone || "",
-                  email: email,
-                  nmcNumber: "NMC-Pending",
-                  clinicId: staffData.clinicId,
-                  branchId: staffData.branchId || staffData.clinicId,
-                  isActive: true,
-                  createdAt: new Date(),
-                  updatedAt: new Date(),
-                });
-                navigate("/dashboard/front-office");
-
-                return;
-              } else if (staffData.role === "Expert") {
-                await setDoc(doc(db, "experts", staffDoc.id), {
-                  name: staffData.name,
-                  expertType: "regular",
-                  defaultCommission: Number(staffData.defaultCommission) || 0,
-                  speciality: "Skin & Laser Therapy Specialist",
-                  phone: staffData.phone || "",
-                  email: email,
-                  licenseNumber: "LIC-Pending",
-                  clinicId: staffData.clinicId,
-                  branchId: staffData.branchId || staffData.clinicId,
-                  isActive: true,
-                  createdAt: new Date(),
-                  updatedAt: new Date(),
-                });
-                navigate("/dashboard/front-office");
-
-                return;
-              }
-            }
-          }
-        } catch (e) {
-          console.error("Error in login redirect check:", e);
-        }
+    if (!isLoading && currentUser && clinicId) {
+      if (userData?.role === "doctor" || userData?.role === "expert") {
+        navigate("/dashboard/front-office");
+      } else {
         navigate("/dashboard");
       }
-    };
-
-    handleRedirect();
-  }, [currentUser, isLoading, navigate, clinicId]);
+    }
+  }, [currentUser, userData, isLoading, navigate, clinicId]);
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -229,6 +154,16 @@ export default function LoginPage() {
     setLoading(true);
 
     try {
+      // The checkbox below was purely decorative — Firebase Auth
+      // persistence was hardcoded (browserLocalPersistence, at module
+      // load in config/firebase.ts) regardless of what the user chose, so
+      // unchecking "Maintain active session" on a device they didn't
+      // trust had no actual effect: the session survived closing the
+      // browser exactly the same either way.
+      await setPersistence(
+        auth,
+        rememberMe ? browserLocalPersistence : browserSessionPersistence,
+      );
       await login(email, password);
     } catch (error) {
       if (error instanceof FirebaseError) {

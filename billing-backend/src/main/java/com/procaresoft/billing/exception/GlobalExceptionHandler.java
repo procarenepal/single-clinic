@@ -46,8 +46,15 @@ public class GlobalExceptionHandler {
     @ExceptionHandler(Exception.class)
     public ResponseEntity<Map<String, Object>> handleUnexpected(Exception ex) {
         log.error("Unexpected error handling request", ex);
+        // ex.getMessage() used to be echoed straight into the response —
+        // for a JPA/JDBC exception (a constraint violation, a schema
+        // mismatch) that typically includes the actual table/column/
+        // constraint name, and sometimes a fragment of the failing SQL,
+        // handed to any authenticated API caller. The full exception is
+        // already logged above, server-side only — that's where this
+        // detail belongs.
         Map<String, Object> body = new LinkedHashMap<>();
-        body.put("message", "An unexpected error occurred: " + ex.getMessage());
+        body.put("message", "An unexpected error occurred. Please try again or contact support.");
         return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).body(body);
     }
 }

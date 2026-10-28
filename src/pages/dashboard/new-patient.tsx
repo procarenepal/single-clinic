@@ -25,6 +25,7 @@ import {
   IoSearchOutline,
   IoCloseOutline,
   IoPrintOutline,
+  IoLockClosedOutline,
 } from "react-icons/io5";
 import { Check as CheckIcon } from "lucide-react";
 
@@ -44,7 +45,6 @@ import { expertCommissionService } from "@/services/expertCommissionService";
 import { doctorCommissionService } from "@/services/doctorCommissionService";
 import { hrService } from "@/services/hrService";
 import { staffCommissionService } from "@/services/staffCommissionService";
-import { sendWelcomeSMS } from "@/services/sendMessageService";
 
 // Types
 import {
@@ -1512,14 +1512,10 @@ const NewPatientPage: React.FC = () => {
 
       const patientId = await patientService.createPatient(buildPatientData());
 
-      sendWelcomeSMS({
-        id: patientId,
-        name: profile.name,
-        mobile: profile.mobile,
-        phone: profile.phone,
-        clinicId,
-        branchId: defaultBranchId || clinicId,
-      }).catch((err) => console.error("Welcome SMS failed:", err));
+      // createPatient() already sends the welcome SMS itself (it's the
+      // one place that knows the patient actually got created) — a second
+      // call here used to text every new walk-in with a mobile number
+      // twice.
 
       const doctorName =
         doctors.find((d) => d.id === profile.doctor)?.name || "";
@@ -1592,14 +1588,8 @@ const NewPatientPage: React.FC = () => {
 
       const patientId = await patientService.createPatient(buildPatientData());
 
-      sendWelcomeSMS({
-        id: patientId,
-        name: profile.name,
-        mobile: profile.mobile,
-        phone: profile.phone,
-        clinicId,
-        branchId: defaultBranchId || clinicId,
-      }).catch((err) => console.error("Welcome SMS failed:", err));
+      // createPatient() already sends the welcome SMS itself — see the
+      // identical note in savePatientOnly above.
 
       // Handle Referral Commissions (Polymorphic Multiple Referrals)
       if (appt.appointmentType) {
@@ -1886,6 +1876,27 @@ const NewPatientPage: React.FC = () => {
 
     printHtmlViaIframe(html);
   };
+
+  // Doctors/experts see their assigned patients but don't register new
+  // ones — that stays a front desk/admin task. The "/dashboard/patients"
+  // RBAC permission is page-level and shared with the list view (removing
+  // it would also block them from seeing their own patients), so this is a
+  // direct role check instead, matching the same pattern used to keep
+  // Billing/Wallet off their patient profile view.
+  if (
+    !authLoading &&
+    (userData?.role === "doctor" || userData?.role === "expert")
+  ) {
+    return (
+      <div className="flex flex-col items-center justify-center min-h-[320px] gap-3 text-center">
+        <IoLockClosedOutline className="w-8 h-8 text-default-400" />
+        <p className="text-sm text-text-muted max-w-sm">
+          Registering a new patient is handled by front desk/admin staff.
+          Ask a receptionist or clinic admin to add this patient.
+        </p>
+      </div>
+    );
+  }
 
   // ─────────────────────────────────────────────────────────────────────────
   // Render

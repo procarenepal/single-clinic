@@ -44,6 +44,41 @@ export interface InvoicePaymentEvent {
   invoiceId?: string;
 }
 
+/**
+ * Methods that do NOT represent confirmed real money leaving the clinic
+ * today, so a refund recorded under one of these must never subtract from
+ * collection: `wallet` is handled automatically elsewhere (see
+ * walletService.refundFunds / refundWalletIfApplicable — it is already
+ * invisible to drawer cash, correctly), `adjustment` is a credit toward a
+ * future bill (pharmacy's own option — no money moved), and `other`/unset
+ * means we genuinely don't know. Everything NOT in this set (`cash`,
+ * `card`, `mobile_banking`, …) is treated as a real, trackable refund —
+ * the same open vocabulary WalletDepositEvent/InvoicePaymentEvent already
+ * use for the collection side, just inverted.
+ */
+const NON_MONETARY_REFUND_METHODS = new Set([
+  WALLET_METHOD,
+  "adjustment",
+  "other",
+]);
+
+/**
+ * Money physically handed back to a patient/customer today — e.g. a
+ * pharmacy return's cash refund, or (once wired up) an appointment/pathology
+ * credit note's refund method (see `MedicinePurchaseReturn.refundMethod`
+ * and the credit-note skeleton builders' `refundMethod`). Only a refund
+ * whose `method` confirms real money moved (see
+ * NON_MONETARY_REFUND_METHODS) reduces today's collection — an account
+ * adjustment, a wallet credit (already handled automatically), or an
+ * undetermined "other" did not, so it is deliberately NOT subtracted; the
+ * alternative (assuming every refund was cash) would understate collection
+ * for the common case of a credit that moved no physical money.
+ */
+export interface CashRefundEvent {
+  amount: number;
+  method?: string | null;
+}
+
 export interface CashCollectionSummary {
   /** Money that physically arrived today and went into a wallet. */
   depositsCollected: number;
@@ -55,6 +90,8 @@ export interface CashCollectionSummary {
    * it was actually taken. Surfaced so the two sides can be reconciled.
    */
   walletApplied: number;
+  /** Cash physically handed back today (see CashRefundEvent). */
+  cashRefunded: number;
   /** What the drawer should actually be up by today. */
   totalCollected: number;
   /** Breakdown of totalCollected by how the money arrived. */
@@ -68,11 +105,13 @@ const addTo = (bucket: Record<string, number>, key: string, amount: number) => {
 export function summariseCashCollections(input: {
   walletDeposits?: WalletDepositEvent[];
   invoicePayments?: InvoicePaymentEvent[];
+  cashRefunds?: CashRefundEvent[];
 }): CashCollectionSummary {
   const byMethod: Record<string, number> = {};
   let depositsCollected = 0;
   let directInvoicePayments = 0;
   let walletApplied = 0;
+  let cashRefunded = 0;
 
   for (const deposit of input.walletDeposits || []) {
     const amount = deposit.amount || 0;
@@ -100,11 +139,23 @@ export function summariseCashCollections(input: {
     addTo(byMethod, method, amount);
   }
 
+  for (const refund of input.cashRefunds || []) {
+    const amount = refund.amount || 0;
+    const method = (refund.method || "other").toLowerCase();
+
+    if (amount <= 0) continue;
+    if (NON_MONETARY_REFUND_METHODS.has(method)) continue;
+
+    cashRefunded += amount;
+    addTo(byMethod, method, -amount);
+  }
+
   return {
     depositsCollected,
     directInvoicePayments,
     walletApplied,
-    totalCollected: depositsCollected + directInvoicePayments,
+    cashRefunded,
+    totalCollected: depositsCollected + directInvoicePayments - cashRefunded,
     byMethod,
   };
 }

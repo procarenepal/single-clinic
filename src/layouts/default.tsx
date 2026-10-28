@@ -17,7 +17,9 @@ export default function DefaultLayout({
   const [clinicLogo, setClinicLogo] = useState<string | null>(null);
   const [clinicPhone, setClinicPhone] = useState<string>(siteConfig.links.phone);
   const [clinicEmail, setClinicEmail] = useState<string>(siteConfig.links.email);
-  const [clinicAddress, setClinicAddress] = useState<string>("Kathmandu, Nepal");
+  const [clinicAddress, setClinicAddress] = useState<string>(
+    "Itahari Buspark, Itahari, Koshi, Nepal",
+  );
   const [clinicDescription, setClinicDescription] = useState<string>(siteConfig.description);
 
   // Helper to map DB file ID to Appwrite URL
@@ -71,7 +73,7 @@ export default function DefaultLayout({
   }, [clinicId]);
 
   return (
-    <div className="relative flex flex-col min-h-screen bg-[rgb(var(--color-bg))] font-sans text-[rgb(var(--color-text))] transition-colors duration-300">
+    <div className="landing-shell relative flex flex-col min-h-screen bg-[rgb(var(--color-bg))] font-sans text-[rgb(var(--color-text))] transition-colors duration-300">
       <Navbar />
 
       {/* Main Content Area */}
@@ -117,33 +119,6 @@ export default function DefaultLayout({
               <p className="text-sm leading-relaxed mb-6 pr-6 max-w-xs" style={{ color: "rgb(var(--color-text-muted))" }}>
                 {clinicDescription}
               </p>
-              <div className="flex gap-3">
-                {[
-                  { href: "#", label: "Twitter / X", path: "M24 4.557c-.883.392-1.832.656-2.828.775 1.017-.609 1.798-1.574 2.165-2.724-.951.564-2.005.974-3.127 1.195-.897-.957-2.178-1.555-3.594-1.555-3.179 0-5.515 2.966-4.797 6.045-4.091-.205-7.719-2.165-10.148-5.144-1.29 2.213-.669 5.108 1.523 6.574-.806-.026-1.566-.247-2.229-.616-.054 2.281 1.581 4.415 3.949 4.89-.693.188-1.452.232-2.224.084.626 1.956 2.444 3.379 4.6 3.419-2.07 1.623-4.678 2.348-7.29 2.04 2.179 1.397 4.768 2.212 7.548 2.212 9.142 0 14.307-7.721 13.995-14.646.962-.695 1.797-1.562 2.457-2.549z" },
-                  { href: "#", label: "YouTube", path: "M19.615 3.184c-3.604-.246-11.631-.245-15.23 0-3.897.266-4.356 2.62-4.385 8.816.029 6.185.484 8.549 4.385 8.816 3.6.245 11.626.246 15.23 0 3.897-.266 4.356-2.62 4.385-8.816-.029-6.185-.484-8.549-4.385-8.816zm-10.615 12.816v-8l8 3.993-8 4.007z" },
-                  { href: "#", label: "LinkedIn", path: "M19 0h-14c-2.761 0-5 2.239-5 5v14c0 2.761 2.239 5 5 5h14c2.762 0 5-2.239 5-5v-14c0-2.761-2.238-5-5-5zm-11 19h-3v-11h3v11zm-1.5-12.268c-.966 0-1.75-.79-1.75-1.764s.784-1.764 1.75-1.764 1.75.79 1.75 1.764-.783 1.764-1.75 1.764zm13.5 12.268h-3v-5.604c0-3.368-4-3.113-4 0v5.604h-3v-11h3v1.765c1.396-2.586 7-2.777 7 2.476v6.759z" },
-                ].map((s) => (
-                  <a
-                    key={s.label}
-                    aria-label={s.label}
-                    className="w-9 h-9 rounded-xl flex items-center justify-center transition-all duration-200"
-                    href={s.href}
-                    style={{ background: "rgba(var(--color-primary),0.08)", border: "1px solid rgba(var(--color-primary),0.15)" }}
-                    onMouseEnter={(e) => {
-                      (e.currentTarget as HTMLElement).style.background = "rgba(var(--color-primary),0.2)";
-                      (e.currentTarget as HTMLElement).style.transform = "translateY(-2px)";
-                    }}
-                    onMouseLeave={(e) => {
-                      (e.currentTarget as HTMLElement).style.background = "rgba(var(--color-primary),0.08)";
-                      (e.currentTarget as HTMLElement).style.transform = "translateY(0)";
-                    }}
-                  >
-                    <svg className="w-4 h-4" fill="currentColor" style={{ color: "rgb(var(--color-primary))" }} viewBox="0 0 24 24">
-                      <path d={s.path} />
-                    </svg>
-                  </a>
-                ))}
-              </div>
             </div>
 
             {/* ── Platform Links ── */}
@@ -154,8 +129,6 @@ export default function DefaultLayout({
               <ul className="space-y-3">
                 {[
                   { label: "Features", to: "/features" },
-                  { label: "Pricing Plans", to: "/pricing" },
-                  { label: "Book a Demo", to: "/demo" },
                   { label: "Clinic Login", to: "/login" },
                 ].map((item) => (
                   <li key={item.label}>
@@ -182,9 +155,7 @@ export default function DefaultLayout({
               <ul className="space-y-3">
                 {[
                   { label: "About Us", to: "/about" },
-                  { label: "Blog & News", to: "/blog" },
-                  { label: "Careers", to: "/careers" },
-                  { label: "Contact Sales", to: "/contact" },
+                  { label: "Book Appointment", to: "/book" },
                 ].map((item) => (
                   <li key={item.label}>
                     <Link
@@ -207,25 +178,6 @@ export default function DefaultLayout({
               <h4 className="text-xs font-bold uppercase tracking-widest mb-4 lg:mb-6" style={{ color: "rgb(var(--color-primary))" }}>
                 Support
               </h4>
-              <ul className="space-y-3 mb-6">
-                {[
-                  { label: "Help Center", to: "/help" },
-                  { label: "System Status", to: "/status" },
-                ].map((item) => (
-                  <li key={item.label}>
-                    <Link
-                      className="group flex items-center gap-1.5 text-sm transition-all duration-150"
-                      style={{ color: "rgb(var(--color-text-muted))" }}
-                      to={item.to}
-                      onMouseEnter={(e) => { (e.currentTarget as HTMLElement).style.color = "rgb(var(--color-primary))"; }}
-                      onMouseLeave={(e) => { (e.currentTarget as HTMLElement).style.color = "rgb(var(--color-text-muted))"; }}
-                    >
-                      <span className="opacity-0 group-hover:opacity-100 transition-opacity text-xs" style={{ color: "rgb(var(--color-primary))" }}>›</span>
-                      {item.label}
-                    </Link>
-                  </li>
-                ))}
-              </ul>
 
               {/* ── Glassmorphism Contact Card ── */}
               <div
@@ -298,37 +250,6 @@ export default function DefaultLayout({
                 <span>🇳🇵</span>
                 <span className="font-semibold">Nepal</span>
               </div>
-            </div>
-            <div className="flex items-center flex-wrap justify-center gap-1">
-              {[
-                { label: "Terms", to: "/terms" },
-                { label: "Privacy", to: "/privacy" },
-                { label: "Security", to: "/security" },
-                { label: "Compliance", to: "/compliance" },
-              ].map((item, i, arr) => (
-                <span key={item.label} className="flex items-center">
-                  <Link
-                    className="text-xs font-semibold uppercase tracking-wider px-2 py-1 rounded-md transition-all duration-150"
-                    style={{ color: "rgb(var(--color-text-muted))" }}
-                    to={item.to}
-                    onMouseEnter={(e) => {
-                      const el = e.currentTarget as HTMLElement;
-                      el.style.color = "rgb(var(--color-primary))";
-                      el.style.background = "rgba(var(--color-primary),0.08)";
-                    }}
-                    onMouseLeave={(e) => {
-                      const el = e.currentTarget as HTMLElement;
-                      el.style.color = "rgb(var(--color-text-muted))";
-                      el.style.background = "transparent";
-                    }}
-                  >
-                    {item.label}
-                  </Link>
-                  {i < arr.length - 1 && (
-                    <span className="text-xs opacity-30 select-none" style={{ color: "rgb(var(--color-text-muted))" }}>·</span>
-                  )}
-                </span>
-              ))}
             </div>
           </div>
         </div>

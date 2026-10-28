@@ -141,6 +141,17 @@ await t("wallet: deposit — row + balance in one batch succeeds", async () => {
   b.update(doc(db, "patients", "p1"), { walletBalance: 150, lastWalletTxnId: "t1" });
   await assertSucceeds(b.commit());
 });
+await t("wallet: a ledger row already used to move the balance cannot be replayed to move it again", async () => {
+  const db = as(STAFF);
+  const b1 = writeBatch(db);
+  b1.set(doc(db, "walletTransactions", "t1"), row({}));
+  b1.update(doc(db, "patients", "p1"), { walletBalance: 150, lastWalletTxnId: "t1" });
+  await assertSucceeds(b1.commit());
+  // No new walletTransactions row this time — just re-citing "t1", which
+  // already exists from the write above. Pre-fix this passed: existsAfter()
+  // and the balance arithmetic both hold trivially against the old row.
+  await assertFails(updateDoc(doc(db, "patients", "p1"), { walletBalance: 200, lastWalletTxnId: "t1" }));
+});
 await t("wallet: deposit via increment() transform also satisfies the rule", async () => {
   const db = as(STAFF); const b = writeBatch(db);
   b.set(doc(db, "walletTransactions", "t1b"), row({}));
@@ -261,6 +272,48 @@ await t("patients: a sub-paisa float residue does not count as held money", () =
   assertSucceeds(deleteDoc(doc(as(ADMIN), "patients", "pr"))));
 await t("patients: staff cannot delete a patient at all", () =>
   assertFails(deleteDoc(doc(as(STAFF), "patients", "p0"))));
+
+// ── patients: create claims both uniqueness keys in the same batch ──────────
+// patientService.ts's createPatient() claims patientMobileKeys and
+// regNumberKeys in the SAME transaction as the patient document — this is
+// the real Firestore-rules-level proof that those two collections'
+// create rules actually admit that write (a gap this engagement found:
+// regNumberKeys had no rule at all until now, so this exact write would
+// have silently failed against the default-deny catch-all despite passing
+// every mocked unit test).
+const newPatient = (over) => ({
+  clinicId: "default", name: "New Patient", mobile: "9811111111",
+  regNumber: "2001", createdBy: STAFF, ...over,
+});
+await t("patients: create claims the mobile key and the regNumber key together", async () => {
+  const db = as(STAFF); const b = writeBatch(db);
+  b.set(doc(db, "patients", "newp1"), newPatient({}));
+  b.set(doc(db, "patientMobileKeys", "default__9811111111"), {
+    patientId: "newp1", clinicId: "default", mobile: "9811111111", createdAt: now(),
+  });
+  b.set(doc(db, "regNumberKeys", "default__2001"), {
+    patientId: "newp1", clinicId: "default", regNumber: "2001", createdAt: now(),
+  });
+  await assertSucceeds(b.commit());
+});
+await t("regNumberKeys: a second patient cannot claim an already-used registration number", async () => {
+  const db = as(STAFF);
+  const first = writeBatch(db);
+
+  first.set(doc(db, "patients", "newp2"), newPatient({ mobile: "9822222222", regNumber: "2002" }));
+  first.set(doc(db, "regNumberKeys", "default__2002"), {
+    patientId: "newp2", clinicId: "default", regNumber: "2002", createdAt: now(),
+  });
+  await assertSucceeds(first.commit());
+
+  const second = writeBatch(db);
+
+  second.set(doc(db, "patients", "newp3"), newPatient({ mobile: "9833333333", regNumber: "2002" }));
+  second.set(doc(db, "regNumberKeys", "default__2002"), {
+    patientId: "newp3", clinicId: "default", regNumber: "2002", createdAt: now(),
+  });
+  await assertFails(second.commit());
+});
 
 // ── doctorCommissions: clawbacks ─────────────────────────────────────────────
 const commission = (over) => ({
@@ -500,6 +553,53 @@ await t("appt: finalized invoice cannot be re-opened by writing status draft", (
 // nothing but cancelled.
 await t("appt: IRD-synced invoice — status may move only to cancelled", () =>
   assertFails(updateDoc(doc(as(STAFF), "appointmentBilling", "inv2"), { status: "paid", updatedAt: now() })));
+
+// ── supplier_payments: same role gate as its sibling supplier_ledger_entries ─
+// Both record the same real-money event (the "Record Supplier Payment" UI
+// action writes both in one flow) — this collection used to allow any
+// authenticated clinic member, full stop, while supplier_ledger_entries
+// already required canManageSupplierLedger().
+const supplierPaymentRow = (over) => ({
+  clinicId: "default", supplierId: "sup1", amount: 500, paymentMethod: "cash",
+  paymentDate: now(), createdBy: STAFF, ...over,
+});
+await t("supplier_payments: plain staff with no manageSupplierLedgerRoles grant is refused (fails closed)", () =>
+  assertFails(setDoc(doc(as(STAFF), "supplier_payments", "sp1"), supplierPaymentRow({}))));
+await t("supplier_payments: clinic-admin can record one", () =>
+  assertSucceeds(setDoc(doc(as(ADMIN), "supplier_payments", "sp2"), supplierPaymentRow({ createdBy: ADMIN }))));
+
+// ── roleNameKeys: role-creation race is closed the same way ─────────────────
+await t("roleNameKeys: create claims the role-name key alongside the role document", async () => {
+  const db = as(ADMIN); const b = writeBatch(db);
+
+  b.set(doc(db, "roles", "newrole1"), { clinicId: "default", name: "Custodian", createdBy: ADMIN });
+  b.set(doc(db, "roleNameKeys", "default__custodian"), {
+    roleId: "newrole1", clinicId: "default", name: "Custodian", createdAt: now(),
+  });
+  await assertSucceeds(b.commit());
+});
+await t("roleNameKeys: a second role cannot claim an already-used name", async () => {
+  const db = as(ADMIN);
+  const first = writeBatch(db);
+
+  first.set(doc(db, "roles", "newrole2"), { clinicId: "default", name: "Pharmacist Lead", createdBy: ADMIN });
+  first.set(doc(db, "roleNameKeys", "default__pharmacist lead"), {
+    roleId: "newrole2", clinicId: "default", name: "Pharmacist Lead", createdAt: now(),
+  });
+  await assertSucceeds(first.commit());
+
+  const second = writeBatch(db);
+
+  second.set(doc(db, "roles", "newrole3"), { clinicId: "default", name: "Pharmacist Lead", createdBy: ADMIN });
+  second.set(doc(db, "roleNameKeys", "default__pharmacist lead"), {
+    roleId: "newrole3", clinicId: "default", name: "Pharmacist Lead", createdAt: now(),
+  });
+  await assertFails(second.commit());
+});
+await t("roleNameKeys: plain staff cannot claim a role-name key", () =>
+  assertFails(setDoc(doc(as(STAFF), "roleNameKeys", "default__sneaky"), {
+    roleId: "x", clinicId: "default", name: "Sneaky", createdAt: now(),
+  })));
 
 await env.cleanup();
 const failed = results.filter((r) => r[0] === "FAIL");

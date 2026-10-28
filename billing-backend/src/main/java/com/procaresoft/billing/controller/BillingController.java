@@ -3,9 +3,11 @@ package com.procaresoft.billing.controller;
 import com.procaresoft.billing.dto.InvoiceRequestDto;
 import com.procaresoft.billing.service.CallerAuthorizationService;
 import com.procaresoft.billing.dto.LedgerRecordDto;
+import com.procaresoft.billing.dto.IrdSyncLogEntryDto;
 import com.procaresoft.billing.model.Invoice;
 import com.procaresoft.billing.model.InvoiceItem;
 import com.procaresoft.billing.repository.InvoiceRepository;
+import com.procaresoft.billing.repository.IrdSyncLogRepository;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import org.springframework.data.domain.Page;
@@ -34,17 +36,19 @@ public class BillingController {
     private final AuditLogService auditLogService;
     private final InvoiceCreationService invoiceCreationService;
     private final FirestoreMirrorService firestoreMirrorService;
+    private final IrdSyncLogRepository irdSyncLogRepository;
 
     public BillingController(InvoiceRepository invoiceRepository, IrdCbmsService irdCbmsService,
             com.procaresoft.billing.service.InvoiceSequenceService invoiceSequenceService,
             AuditLogService auditLogService, InvoiceCreationService invoiceCreationService,
-            FirestoreMirrorService firestoreMirrorService) {
+            FirestoreMirrorService firestoreMirrorService, IrdSyncLogRepository irdSyncLogRepository) {
         this.invoiceRepository = invoiceRepository;
         this.irdCbmsService = irdCbmsService;
         this.invoiceSequenceService = invoiceSequenceService;
         this.auditLogService = auditLogService;
         this.invoiceCreationService = invoiceCreationService;
         this.firestoreMirrorService = firestoreMirrorService;
+        this.irdSyncLogRepository = irdSyncLogRepository;
     }
 
     /** clinicId is resolved server-side by FirebaseAuthFilter from the caller's Firestore user doc. */
@@ -318,6 +322,34 @@ public class BillingController {
 
             return ResponseEntity.ok(saved);
         }).orElse(ResponseEntity.notFound().build());
+    }
+
+    /**
+     * Every IRD sync attempt ever made for this invoice, newest first — the
+     * full history behind its current (single) cbmsResponseCode. A badge
+     * showing only the latest code can't tell staff whether an invoice has
+     * failed the same way five times in a row (a real, persistent problem)
+     * or failed once and then succeeded (nothing to do). Read-only, no
+     * ledger-admin gate — this is diagnostic information, not an action.
+     */
+    @GetMapping("/{id}/sync-log")
+    public ResponseEntity<java.util.List<IrdSyncLogEntryDto>> getSyncLog(
+            @PathVariable Long id,
+            HttpServletRequest httpRequest) {
+        String clinicId = requireClinicId(httpRequest);
+
+        return invoiceRepository.findById(id).map(invoice -> {
+            if (!clinicId.equals(invoice.getClinicId())) {
+                throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Invoice belongs to a different clinic");
+            }
+
+            java.util.List<IrdSyncLogEntryDto> history = irdSyncLogRepository
+                    .findByInvoiceIdOrderByAttemptAtDesc(id).stream()
+                    .map(IrdSyncLogEntryDto::fromEntity)
+                    .toList();
+
+            return ResponseEntity.ok(history);
+        }).orElseGet(() -> ResponseEntity.notFound().build());
     }
 
     /**

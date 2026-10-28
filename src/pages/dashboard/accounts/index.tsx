@@ -1,4 +1,10 @@
-import React, { useState, useEffect, useMemo } from "react";
+import React, {
+  useState,
+  useEffect,
+  useMemo,
+  lazy,
+  Suspense,
+} from "react";
 import {
   IoAddOutline,
   IoSearchOutline,
@@ -26,27 +32,6 @@ import {
   IoHomeOutline,
   IoBriefcaseOutline,
 } from "react-icons/io5";
-import {
-  Chart as ChartJS,
-  CategoryScale,
-  LinearScale,
-  BarElement,
-  Title,
-  Tooltip,
-  Legend,
-  ArcElement,
-} from "chart.js";
-import { Bar, Doughnut } from "react-chartjs-2";
-
-ChartJS.register(
-  CategoryScale,
-  LinearScale,
-  BarElement,
-  Title,
-  Tooltip,
-  Legend,
-  ArcElement,
-);
 import { format } from "date-fns";
 import {
   Modal,
@@ -73,6 +58,11 @@ import { addToast } from "@/components/ui/toast";
 import { useAuthContext } from "@/context/AuthContext";
 import { accountService } from "@/services/accountService";
 import { AccountBill, Vendor } from "@/types/models";
+
+// chart.js/react-chartjs-2 (~196KB, see vite.config.ts's "vendor-charts"
+// chunk) load only when this is actually rendered (View Chart clicked),
+// not on every Accounts page visit — see ExpenseBreakdownChart.tsx.
+const ExpenseBreakdownChart = lazy(() => import("./ExpenseBreakdownChart"));
 
 const PAYMENT_METHODS = ["Cash", "Bank Transfer", "E-Sewa", "Khalti", "Cheque"];
 
@@ -921,84 +911,20 @@ export default function AccountsPage() {
         </div>
       </div>
 
-      {/* Expense Breakdown Chart */}
+      {/* Expense Breakdown Chart — lazy: see ExpenseBreakdownChart.tsx */}
       {showChart && (
-        <div className="bg-[rgb(var(--color-surface))] border border-[rgb(var(--color-border))] rounded-xl p-5 shadow-sm">
-          <div className="flex items-center justify-between mb-4">
-            <div>
-              <h3 className="text-[13px] font-bold text-[rgb(var(--color-text))] tracking-tight">
-                Expense Breakdown by Category
-              </h3>
-              <p className="text-[10px] text-[rgb(var(--color-text-muted))] mt-0.5">
-                Based on current filters · {effectiveBills.length} records
-              </p>
+        <Suspense
+          fallback={
+            <div className="bg-[rgb(var(--color-surface))] border border-[rgb(var(--color-border))] rounded-xl p-5 shadow-sm flex items-center justify-center h-56 text-[13px] text-[rgb(var(--color-text-muted))]">
+              Loading chart…
             </div>
-          </div>
-          {chartData.labels.length === 0 ? (
-            <div className="flex items-center justify-center h-32 text-[rgb(var(--color-text-muted))] text-[13px]">
-              No data to display
-            </div>
-          ) : (
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-6 items-center">
-              <div className="md:col-span-2 h-56">
-                <Bar
-                  data={chartData}
-                  options={{
-                    responsive: true,
-                    maintainAspectRatio: false,
-                    plugins: {
-                      legend: { display: false },
-                      tooltip: {
-                        callbacks: {
-                          label: (ctx) =>
-                            ` Rs. ${Number(ctx.raw).toLocaleString()}`,
-                        },
-                      },
-                    },
-                    scales: {
-                      y: {
-                        ticks: {
-                          callback: (v) => `Rs. ${Number(v).toLocaleString()}`,
-                          font: { size: 10 },
-                        },
-                        grid: { color: "rgba(0,0,0,0.05)" },
-                      },
-                      x: {
-                        ticks: { font: { size: 10 } },
-                        grid: { display: false },
-                      },
-                    },
-                  }}
-                />
-              </div>
-              <div className="h-52 flex items-center justify-center">
-                <Doughnut
-                  data={chartData}
-                  options={{
-                    responsive: true,
-                    maintainAspectRatio: false,
-                    plugins: {
-                      legend: {
-                        position: "bottom",
-                        labels: {
-                          font: { size: 10 },
-                          padding: 10,
-                          boxWidth: 12,
-                        },
-                      },
-                      tooltip: {
-                        callbacks: {
-                          label: (ctx) =>
-                            ` Rs. ${Number(ctx.raw).toLocaleString()}`,
-                        },
-                      },
-                    },
-                  }}
-                />
-              </div>
-            </div>
-          )}
-        </div>
+          }
+        >
+          <ExpenseBreakdownChart
+            chartData={chartData}
+            recordCount={effectiveBills.length}
+          />
+        </Suspense>
       )}
 
       {/* Filters & Search */}
@@ -1503,7 +1429,10 @@ export default function AccountsPage() {
         onClose={() => handleBillModalChange(false)}
       >
         <ModalContent>
-          <form onSubmit={handleSaveBill}>
+          {/* flex flex-col flex-1 min-h-0 — without this the form breaks the
+              Header/Body/Footer flex-scroll chain; see the longer comment on
+              the identical fix in settings/packages.tsx. */}
+          <form className="flex flex-col flex-1 min-h-0" onSubmit={handleSaveBill}>
             <ModalHeader>
               <div>
                 <p className="text-[14px] font-bold text-text-main">

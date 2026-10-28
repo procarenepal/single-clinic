@@ -41,8 +41,23 @@ const PATIENTS_COLLECTION = "patients";
  */
 const PATIENT_MOBILE_KEYS_COLLECTION = "patientMobileKeys";
 
+/**
+ * Uniqueness keys for patient registration numbers, one document per
+ * clinic+regNumber — the same pattern as PATIENT_MOBILE_KEYS_COLLECTION,
+ * for the same reason. getNextRegistrationNumber() below is only ever a
+ * best-guess read of the current max, computed once when a form opens and
+ * potentially stale by the time it's actually saved (two receptionists
+ * opening "New Patient" close together, or one leaving the form open for a
+ * while) — this collection is what actually enforces uniqueness at write
+ * time, claimed in the same transaction as the patient document.
+ */
+const REG_NUMBER_KEYS_COLLECTION = "regNumberKeys";
+
 const mobileKeyId = (clinicId: string, mobile: string) =>
   `${clinicId}__${normalizeMobile(mobile)}`;
+
+const regNumberKeyId = (clinicId: string, regNumber: string) =>
+  `${clinicId}__${regNumber}`;
 
 /**
  * Strips country code (+977 / 977) and non-digit chars so that
@@ -168,39 +183,75 @@ export const patientService = {
         updatedAt: serverTimestamp(),
       };
 
-      // Claim the mobile number and create the patient in one transaction.
-      // The pre-submit "is this mobile taken" check is a read followed much
-      // later by a write, so two staff registering the same walk-in at once
-      // both passed it and both created a record.
+      // Claim the mobile number and/or registration number and create the
+      // patient in one transaction. The pre-submit "is this taken" checks
+      // (checkMobileExists, and regNumber's own getNextRegistrationNumber)
+      // are each a read followed much later by a write, so two staff
+      // registering different walk-ins at once could both pass them and
+      // both create a record with the same mobile or regNumber.
       const canEnforceUniqueMobile = Boolean(
         patientData.mobile && patientData.clinicId,
       );
+      const canEnforceUniqueRegNumber = Boolean(
+        patientData.regNumber && patientData.clinicId,
+      );
       let docRef;
 
-      if (canEnforceUniqueMobile) {
+      if (canEnforceUniqueMobile || canEnforceUniqueRegNumber) {
         const patientRef = doc(patientsRef);
-        const keyRef = doc(
-          db,
-          PATIENT_MOBILE_KEYS_COLLECTION,
-          mobileKeyId(patientData.clinicId!, patientData.mobile!),
-        );
+        const keyRef = canEnforceUniqueMobile
+          ? doc(
+            db,
+            PATIENT_MOBILE_KEYS_COLLECTION,
+            mobileKeyId(patientData.clinicId!, patientData.mobile!),
+          )
+          : null;
+        const regKeyRef = canEnforceUniqueRegNumber
+          ? doc(
+            db,
+            REG_NUMBER_KEYS_COLLECTION,
+            regNumberKeyId(patientData.clinicId!, String(patientData.regNumber)),
+          )
+          : null;
 
         await runTransaction(db, async (transaction) => {
-          const existingKey = await transaction.get(keyRef);
+          if (keyRef) {
+            const existingKey = await transaction.get(keyRef);
 
-          if (existingKey.exists()) {
-            throw new Error(
-              "A patient with this mobile number already exists. Search for them instead of registering again.",
-            );
+            if (existingKey.exists()) {
+              throw new Error(
+                "A patient with this mobile number already exists. Search for them instead of registering again.",
+              );
+            }
+          }
+
+          if (regKeyRef) {
+            const existingRegKey = await transaction.get(regKeyRef);
+
+            if (existingRegKey.exists()) {
+              throw new Error(
+                "REG_NUMBER_TAKEN: This registration number was just used by another registration. Please try saving again.",
+              );
+            }
           }
 
           transaction.set(patientRef, payload);
-          transaction.set(keyRef, {
-            patientId: patientRef.id,
-            clinicId: patientData.clinicId,
-            mobile: normalizeMobile(patientData.mobile!),
-            createdAt: serverTimestamp(),
-          });
+          if (keyRef) {
+            transaction.set(keyRef, {
+              patientId: patientRef.id,
+              clinicId: patientData.clinicId,
+              mobile: normalizeMobile(patientData.mobile!),
+              createdAt: serverTimestamp(),
+            });
+          }
+          if (regKeyRef) {
+            transaction.set(regKeyRef, {
+              patientId: patientRef.id,
+              clinicId: patientData.clinicId,
+              regNumber: String(patientData.regNumber),
+              createdAt: serverTimestamp(),
+            });
+          }
         });
 
         docRef = patientRef;
@@ -422,10 +473,64 @@ export const patientService = {
 
       const docRef = doc(db, PATIENTS_COLLECTION, id);
 
-      await updateDoc(docRef, {
-        ...cleanedUpdateData,
-        updatedAt: serverTimestamp(),
-      });
+      // createPatient() claims a patientMobileKeys doc so a second patient
+      // can never register with an already-taken mobile — but this is the
+      // only other place `mobile` ever changes, and it never touched that
+      // ledger at all, so an edited mobile had zero uniqueness protection:
+      // the old key stayed claimed forever (blocking reuse of a genuinely
+      // freed number) and the new one was never claimed (so a different
+      // new patient could freely register with the number this patient
+      // just moved to). Keep both in sync, in the same transaction as the
+      // patient write, whenever `mobile` is part of this update.
+      const oldMobile = existingPatient?.mobile;
+      const newMobile = (updateData as any).mobile as string | undefined;
+      const mobileIsChanging =
+        clinicId &&
+        Object.prototype.hasOwnProperty.call(updateData, "mobile") &&
+        normalizeMobile(newMobile || "") !== normalizeMobile(oldMobile || "");
+
+      if (mobileIsChanging) {
+        const oldKeyRef = oldMobile
+          ? doc(db, PATIENT_MOBILE_KEYS_COLLECTION, mobileKeyId(clinicId, oldMobile))
+          : null;
+        const newKeyRef = newMobile
+          ? doc(db, PATIENT_MOBILE_KEYS_COLLECTION, mobileKeyId(clinicId, newMobile))
+          : null;
+
+        await runTransaction(db, async (transaction) => {
+          if (newKeyRef) {
+            const existingNewKey = await transaction.get(newKeyRef);
+
+            if (existingNewKey.exists() && existingNewKey.data().patientId !== id) {
+              throw new Error(
+                "A patient with this mobile number already exists. Search for them instead.",
+              );
+            }
+          }
+
+          transaction.update(docRef, {
+            ...cleanedUpdateData,
+            updatedAt: serverTimestamp(),
+          });
+
+          if (newKeyRef) {
+            transaction.set(newKeyRef, {
+              patientId: id,
+              clinicId,
+              mobile: normalizeMobile(newMobile!),
+              createdAt: serverTimestamp(),
+            });
+          }
+          if (oldKeyRef) {
+            transaction.delete(oldKeyRef);
+          }
+        });
+      } else {
+        await updateDoc(docRef, {
+          ...cleanedUpdateData,
+          updatedAt: serverTimestamp(),
+        });
+      }
 
       // Invalidate cache to ensure updated patient appears correctly in search
       if (clinicId) {
@@ -509,6 +614,33 @@ export const patientService = {
       const docRef = doc(db, PATIENTS_COLLECTION, id);
 
       await deleteDoc(docRef); // Hard delete
+
+      // Free the mobile number for reuse — createPatient()/updatePatient()
+      // claim a patientMobileKeys doc specifically so a number can be
+      // reclaimed once genuinely freed (see that collection's own rule
+      // comment), but nothing released it on delete until now. Without
+      // this, deleting an erroneous duplicate registration (the one case
+      // this function is designed to allow — no wallet funds, nothing
+      // owed) permanently poisoned that mobile number clinic-wide: even
+      // the correct re-registration of the same real person would fail.
+      // Best-effort: a cleanup failure here must never undo the delete
+      // that already succeeded above.
+      if (existingPatient?.mobile && clinicId) {
+        try {
+          await deleteDoc(
+            doc(
+              db,
+              PATIENT_MOBILE_KEYS_COLLECTION,
+              mobileKeyId(clinicId, existingPatient.mobile),
+            ),
+          );
+        } catch (keyError) {
+          console.error(
+            "Error releasing mobile-number key for deleted patient:",
+            keyError,
+          );
+        }
+      }
 
       // Best-effort cleanup of this patient's follow-up records — a hard
       // patient delete previously left patientFollowups permanently

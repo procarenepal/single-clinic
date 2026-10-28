@@ -26,12 +26,29 @@ describe("canDoPharmacyAction", () => {
     expect(canDoPharmacyAction(null, "discount")).toBe(false);
   });
 
-  it("an explicitly empty list means no one, not 'use the default'", () => {
+  it("an explicitly empty list means no one else, not 'use the default'", () => {
+    expect(
+      canDoPharmacyAction("staff", "issueReturn", {
+        issueReturnRoles: [],
+      }),
+    ).toBe(false);
+  });
+
+  it("clinic-admin can never be configured out, even by an empty list", () => {
+    // Regression guard: Settings lets an admin uncheck every box for an
+    // action (by design, or by accident) and save. Without this, that
+    // empty list previously locked out every role INCLUDING clinic-admin,
+    // with no recourse short of editing the database directly.
     expect(
       canDoPharmacyAction("clinic-admin", "issueReturn", {
         issueReturnRoles: [],
       }),
-    ).toBe(false);
+    ).toBe(true);
+    expect(
+      canDoPharmacyAction("clinic-admin", "writeOffStock", {
+        writeOffStockRoles: [],
+      }),
+    ).toBe(true);
   });
 
   it("DEFAULT_PHARMACY_ROLES covers every action", () => {
@@ -42,8 +59,16 @@ describe("canDoPharmacyAction", () => {
         "editPrice",
         "issueReturn",
         "writeOffStock",
+        "manageSupplierLedger",
       ].sort(),
     );
+  });
+
+  it("manageSupplierLedger defaults to clinic-admin only", () => {
+    expect(
+      canDoPharmacyAction("clinic-admin", "manageSupplierLedger"),
+    ).toBe(true);
+    expect(canDoPharmacyAction("staff", "manageSupplierLedger")).toBe(false);
   });
 
   it("writeOffStock defaults to clinic-admin only", () => {

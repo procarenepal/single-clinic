@@ -293,11 +293,28 @@ export default function PurchaseRecordsTab({
             : "Purchase record updated successfully",
         });
       } else {
-        await medicineService.createSupplierPurchaseRecord(purchaseRecordData);
+        const result =
+          await medicineService.createSupplierPurchaseRecord(
+            purchaseRecordData,
+          );
+
         addToast({
           title: "Success",
           description: "Purchase record created successfully",
         });
+
+        // The purchase record itself is real either way — only the
+        // secondary supplier-ledger write failed (see
+        // createSupplierPurchaseRecord's own comment for why this
+        // doesn't roll back the purchase).
+        if (result.ledgerEntryFailed) {
+          addToast({
+            title: "Supplier Ledger Not Updated",
+            description:
+              "The purchase was recorded, but couldn't be added to the supplier's ledger. Add it manually from the Supplier Ledger tab.",
+            color: "warning",
+          });
+        }
       }
 
       await loadPurchaseRecords();

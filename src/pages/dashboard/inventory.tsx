@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { Card, CardBody, CardHeader } from "@heroui/card";
 import { Input, Textarea } from "@heroui/input";
 import { Button } from "@heroui/button";
@@ -90,6 +90,14 @@ export default function InventoryPage() {
   const [categories, setCategories] = useState<ItemCategory[]>([]);
   const [issuedItems, setIssuedItems] = useState<IssuedItem[]>([]);
   const [purchases, setPurchases] = useState<ItemPurchase[]>([]);
+  // Purchase Bills is the only tab whose data nothing else on the page reads
+  // (no stat card, no modal, no other tab), so it loads the first time that
+  // tab is selected instead of on mount. Starts true so the tab shows its
+  // spinner, not the empty state, during that first fetch.
+  const [purchasesLoading, setPurchasesLoading] = useState(true);
+  // Tabs whose lazy data has been fetched; a ref so re-selecting a tab never
+  // refetches and marking a tab loaded does not itself cause a render.
+  const loadedTabsRef = useRef<Set<string>>(new Set());
   const [loading, setLoading] = useState(true);
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedTab, setSelectedTab] = useState("items");
@@ -154,6 +162,16 @@ export default function InventoryPage() {
     description: "",
   });
 
+  // The item's quantity at the moment editItem() opened the form — null
+  // outside an edit. itemForm.quantity is otherwise seeded from this
+  // component's own cached (possibly stale) `items` list, so saving an
+  // edit where the user never touched Quantity must not write that cached
+  // number back and silently erase any Issue/Refill/Return that happened
+  // to this item while the form was open (see handleSaveItem).
+  const [editOriginalQuantity, setEditOriginalQuantity] = useState<
+    number | null
+  >(null);
+
   const [issueForm, setIssueForm] = useState({
     itemId: "",
     quantity: 1,
@@ -196,6 +214,17 @@ export default function InventoryPage() {
     loadInventoryData();
   }, [clinicId, branchId]);
 
+  // Lazy per-tab data: runs on mount as well as on tab change so an initial
+  // non-default tab still gets its data; the loaded set stops refetches.
+  useEffect(() => {
+    if (
+      selectedTab === "purchases" &&
+      !loadedTabsRef.current.has("purchases")
+    ) {
+      loadPurchasesTab();
+    }
+  }, [selectedTab, clinicId, branchId]);
+
   useEffect(() => {
     const handleBeforePrint = () => setIsPrinting(true);
     const handleAfterPrint = () => {
@@ -237,14 +266,19 @@ export default function InventoryPage() {
         issuedItemService.getIssuedItemsByClinic(clinicId),
         accountService.getVendorsByClinic(clinicId),
         hrService.getStaffByClinic(clinicId), // Fetch all clinic staff
-        itemService.getItemPurchasesByClinic(clinicId),
+        // Purchase bills load with their tab (see loadPurchasesTab). Once that
+        // tab has been opened, the post-write reloads that call this function
+        // keep it fresh exactly as they always did.
+        loadedTabsRef.current.has("purchases")
+          ? itemService.getItemPurchasesByClinic(clinicId)
+          : Promise.resolve(null),
       ]);
 
       setItems(itemsData.filter((i) => !i.isDisposed));
       setCategories(categoriesData);
       setIssuedItems(issuedItemsData);
       setVendors(vendorsData);
-      setPurchases(purchasesData);
+      if (purchasesData) setPurchases(purchasesData);
 
       // Map HR staff for selection
       const staffMembers = staffData
@@ -269,6 +303,32 @@ export default function InventoryPage() {
       });
     } finally {
       setLoading(false);
+    }
+  };
+
+  // First-activation loader for the Purchase Bills tab. Marked loaded up
+  // front so a re-render mid-fetch cannot start a second one; on failure it
+  // stays marked (one attempt + toast, like loadInventoryData) and the next
+  // post-write reload or page refresh retries.
+  const loadPurchasesTab = async () => {
+    if (!clinicId || !branchId) return;
+
+    loadedTabsRef.current.add("purchases");
+    try {
+      setPurchasesLoading(true);
+      const purchasesData =
+        await itemService.getItemPurchasesByClinic(clinicId);
+
+      setPurchases(purchasesData);
+    } catch (error) {
+      console.error("Error loading purchase bills:", error);
+      addToast({
+        title: "Error",
+        description: "Failed to load purchase bills",
+        color: "danger",
+      });
+    } finally {
+      setPurchasesLoading(false);
     }
   };
 
@@ -434,10 +494,10 @@ export default function InventoryPage() {
 
     setSaving(true);
     try {
-      const { id, ...formData } = itemForm;
-      const itemData = {
+      const { id, quantity, ...formData } = itemForm;
+      const parsedQuantity = parseInt(quantity.toString());
+      const itemData: Record<string, any> = {
         ...formData,
-        quantity: parseInt(itemForm.quantity.toString()),
         purchasePrice: parseFloat(itemForm.purchasePrice) || 0,
         salePrice: 0, // Assets aren't for sale, but the model requires this
         purchaseDate: parseLocalDate(itemForm.purchaseDate),
@@ -448,6 +508,15 @@ export default function InventoryPage() {
         createdBy: currentUser?.uid || "",
       };
 
+      // On create, quantity is the item's starting count. On edit, only
+      // write it when the user actually changed it from what editItem()
+      // showed them — otherwise this would overwrite whatever quantity
+      // Issue/Refill/Return has since moved it to with the stale number
+      // this form was opened with.
+      if (!isEditing || parsedQuantity !== editOriginalQuantity) {
+        itemData.quantity = parsedQuantity;
+      }
+
       if (isEditing && id) {
         await itemService.updateItem(id, itemData);
         addToast({
@@ -456,7 +525,10 @@ export default function InventoryPage() {
           color: "success",
         });
       } else {
-        const newItemId = await itemService.createItem(itemData);
+        // Always has quantity set (the `!isEditing ||` branch above), so
+        // this satisfies Item's required shape despite itemData's own
+        // looser type (which has to allow quantity being absent on edit).
+        const newItemId = await itemService.createItem(itemData as any);
 
         // Log the initial purchase bill if quantity > 0
         if (itemData.quantity > 0) {
@@ -653,7 +725,10 @@ export default function InventoryPage() {
         return;
       }
 
-      // Check if there's enough quantity available
+      // Fast, pre-transaction feedback from (possibly stale) cached state —
+      // itemService.issueStock below re-checks this against a fresh read
+      // and is the check that actually protects against a concurrent issue
+      // racing this one on the same item.
       if (selectedItem.quantity < issueForm.quantity) {
         addToast({
           title: "Error",
@@ -663,6 +738,11 @@ export default function InventoryPage() {
 
         return;
       }
+
+      // Deduct first, against a fresh re-read — if a concurrent issue
+      // already took the stock this form's stale snapshot thought was
+      // available, this throws before any issued-item log record exists.
+      await itemService.issueStock(selectedItem.id, issueForm.quantity);
 
       const issuedItemData = {
         itemId: issueForm.itemId,
@@ -685,14 +765,6 @@ export default function InventoryPage() {
       };
 
       await issuedItemService.issueItem(issuedItemData);
-
-      // Update the item quantity by reducing the issued quantity
-      const updatedItemData = {
-        ...selectedItem,
-        quantity: selectedItem.quantity - issueForm.quantity,
-      };
-
-      await itemService.updateItem(selectedItem.id, updatedItemData);
 
       addToast({
         title: "Success",
@@ -744,29 +816,19 @@ export default function InventoryPage() {
         return;
       }
 
-      const oldQty = selectedItem.quantity || 0;
-      const oldPrice = selectedItem.purchasePrice || 0;
       const newQty = refillForm.quantity;
-      const newPrice = refillForm.cost || oldPrice;
+      const newPrice = refillForm.cost || selectedItem.purchasePrice || 0;
 
-      // Calculate Weighted Average Cost (WAC)
-      const totalOldValue = oldQty * oldPrice;
-      const totalNewValue = newQty * newPrice;
-      const blendedPrice = Math.round(
-        (totalOldValue + totalNewValue) / (oldQty + newQty),
+      // Re-reads quantity AND purchasePrice fresh inside a transaction —
+      // the weighted-average-cost blend itself depends on the pre-refill
+      // quantity, so this must not be computed from this component's
+      // stale cached state (see itemService.refillStock).
+      await itemService.refillStock(
+        selectedItem.id,
+        newQty,
+        newPrice,
+        parseLocalDate(refillForm.purchaseDate),
       );
-
-      const updatedItemData = {
-        ...selectedItem,
-        quantity: oldQty + newQty,
-        purchasePrice: blendedPrice,
-        purchaseDate: refillForm.purchaseDate,
-      };
-
-      const { id, createdAt, updatedAt, ...itemUpdates } =
-        updatedItemData as any;
-
-      await itemService.updateItem(selectedItem.id, itemUpdates);
 
       // Create permanent purchase bill / refill log
       await itemService.createItemPurchase({
@@ -870,27 +932,14 @@ export default function InventoryPage() {
         );
       }
 
-      // Update master inventory stock
-      const selectedItem = items.find(
-        (item) => item.id === selectedIssuedItem.itemId,
+      // Update master inventory stock — re-reads quantity fresh inside a
+      // transaction rather than adding returnQty to this component's
+      // cached, possibly-stale snapshot (see itemService.returnStock).
+      await itemService.returnStock(
+        selectedIssuedItem.itemId,
+        returnQty,
+        returnForm.condition === "damaged",
       );
-
-      if (selectedItem) {
-        const updatedItemData = {
-          ...selectedItem,
-          quantity: selectedItem.quantity + returnQty,
-          // Update master condition if returned as damaged
-          condition:
-            returnForm.condition === "damaged"
-              ? "damaged"
-              : selectedItem.condition,
-        };
-
-        const { id, createdAt, updatedAt, ...itemUpdates } =
-          updatedItemData as any;
-
-        await itemService.updateItem(selectedItem.id, itemUpdates);
-      }
 
       addToast({
         title: "Success",
@@ -936,6 +985,7 @@ export default function InventoryPage() {
       condition: "new",
       itemType: "asset",
     });
+    setEditOriginalQuantity(null);
     setIsEditing(false);
   };
 
@@ -986,6 +1036,7 @@ export default function InventoryPage() {
       condition: item.condition || "new",
       itemType: item.itemType || "asset",
     });
+    setEditOriginalQuantity(item.quantity || 1);
     setIsEditing(true);
     itemModalState.open();
   };
@@ -1850,7 +1901,11 @@ export default function InventoryPage() {
                   </div>
                 </div>
 
-                {purchases.length > 0 ? (
+                {purchasesLoading ? (
+                  <div className="flex items-center justify-center py-16">
+                    <Spinner label="Loading purchase bills..." size="lg" />
+                  </div>
+                ) : purchases.length > 0 ? (
                   <div className="overflow-x-auto w-full max-w-[100vw] sm:max-w-none">
                     <table className="w-full min-w-[800px] border-collapse text-left">
                       <thead className="bg-[rgb(var(--color-surface-2))] border-b border-[rgb(var(--color-border))]">

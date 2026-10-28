@@ -515,39 +515,35 @@ export default function MedicinesTab({
         // Continue without stock data if there are permission issues
       }
 
-      // Fetch expiry dates from stock transactions for each medicine
+      // Fetch expiry dates from stock transactions — one clinic-scoped
+      // query, not one per medicine. This page used to fire a separate
+      // Firestore query PER medicine in the catalog (via
+      // getStockTransactions) just to find each one's latest batch
+      // expiry, on every single load/add/edit/delete, and
+      // getStockTransactions itself pulled back every transaction that
+      // medicine has ever had with no limit() applied, slicing to 50 only
+      // in memory — with ~100 SKUs, that's ~100 unbounded parallel scans
+      // per page view. One query over all of this clinic's
+      // stockTransactions, grouped by medicineId in memory below, reads
+      // the same data once.
       try {
-        await Promise.all(
-          data.map(async (medicine) => {
-            try {
-              // Get the latest stock transaction with expiry date
-              const transactions = await medicineService.getStockTransactions(
-                medicine.id,
-                50,
-              );
-              // Find the most recent transaction with an expiry date
-              const transactionWithExpiry = transactions
-                .filter((t) => t.expiryDate)
-                .sort((a, b) => {
-                  // Sort by createdAt descending to get the most recent
-                  const dateA = a.createdAt?.getTime() || 0;
-                  const dateB = b.createdAt?.getTime() || 0;
+        const allTransactions =
+          await medicineService.getStockTransactionsByClinic(clinicId);
+        // getStockTransactionsByClinic already returns these sorted by
+        // createdAt descending, so the first expiry-bearing transaction
+        // seen per medicineId is its most recent one.
+        const latestByMedicine = new Map<string, Date>();
 
-                  return dateB - dateA;
-                })[0];
+        for (const t of allTransactions) {
+          if (!t.expiryDate || latestByMedicine.has(t.medicineId)) continue;
+          latestByMedicine.set(t.medicineId, t.expiryDate);
+        }
 
-              if (transactionWithExpiry?.expiryDate) {
-                expiryMap[medicine.id] = transactionWithExpiry.expiryDate;
-              }
-            } catch (error) {
-              console.warn(
-                `Could not fetch transactions for medicine ${medicine.id}:`,
-                error,
-              );
-              // Continue without expiry date for this medicine
-            }
-          }),
-        );
+        data.forEach((medicine) => {
+          const expiry = latestByMedicine.get(medicine.id);
+
+          if (expiry) expiryMap[medicine.id] = expiry;
+        });
       } catch (expiryError) {
         console.warn(
           "Could not fetch expiry dates from transactions:",
@@ -958,7 +954,61 @@ export default function MedicinesTab({
         return;
       }
 
-      // Removed validation that blocks adding same medicine name to allow updating existing stocks via Add modal
+      // parseFloat("abc") is NaN, not an error — it used to be written
+      // straight into medicineData.price with no check, corrupting every
+      // later calculation that reads it (NaN propagates through all
+      // arithmetic). parseFloat("-50") is a valid (negative) number for
+      // the same reason, so this also catches a stray minus sign a plain
+      // "required" check can't.
+      const priceValue = parseFloat(row.price);
+
+      if (!Number.isFinite(priceValue) || priceValue < 0) {
+        addToast({
+          title: "Validation Error",
+          description: `MRP (Sale Price) must be a positive number${rowNum}`,
+          color: "danger",
+        });
+
+        return;
+      }
+      if (row.costPrice.trim()) {
+        const costValue = parseFloat(row.costPrice);
+
+        if (!Number.isFinite(costValue) || costValue < 0) {
+          addToast({
+            title: "Validation Error",
+            description: `Cost Price must be a positive number${rowNum}`,
+            color: "danger",
+          });
+
+          return;
+        }
+      }
+
+      // Removed validation that blocks adding same medicine name to allow
+      // updating existing stocks via Add modal — kept, but now surfaced:
+      // typing an existing medicine's name here is a deliberate shortcut
+      // to restock it (see the merge below), not a mistake to silently
+      // allow. Without a heads-up, staff adding a genuinely different,
+      // same-named product from another supplier could silently overwrite
+      // the existing one's brand/category/barcode with no warning.
+      if (!currentMedicine) {
+        const existingMatch = masterMedicines.find(
+          (m) => m.name.toLowerCase() === row.name.trim().toLowerCase(),
+        );
+
+        if (
+          existingMatch &&
+          !confirm(
+            `A medicine named "${existingMatch.name}" already exists${rowNum}.\n\n` +
+              `Continuing will UPDATE that existing medicine's details (brand, category, barcode, etc.) rather than create a new one — this is how restocking an existing medicine works here.\n\n` +
+              `If you meant to add a DIFFERENT product that happens to share this name, cancel and give it a distinct name instead.\n\n` +
+              `Continue and update "${existingMatch.name}"?`,
+          )
+        ) {
+          return;
+        }
+      }
     }
 
     console.log("Validation passed, starting save loop...");
@@ -1122,37 +1172,51 @@ export default function MedicinesTab({
             else paymentStatus = "pending";
           }
 
-          await medicineService.createSupplierPurchaseRecord({
-            supplierId: finalSupplierId,
-            supplierName: finalSupplierName || "Unknown Supplier",
-            purchaseDate: new Date(),
-            billNumber:
-              globalPurchaseDetails.billNumber || `AUTO-${Date.now()}`,
-            totalAmount: totalAmt,
-            paidAmount: paidAmt,
-            dueAmount: dueAmt,
-            paymentStatus: paymentStatus,
-            paymentDone: paidAmt >= totalAmt,
-            paymentMethod: globalPurchaseDetails.paymentMethod,
-            notes: `Purchase record for ${formDataList.length} medicines`,
-            items: formDataList.map((row) => ({
-              name: row.name,
-              qty: parseFloat(row.currentStock) || 0,
-              costPrice: parseFloat(row.costPrice) || 0,
-              vatPercentage: row.isVatApplied
-                ? parseFloat(row.vatPercentage)
-                : 0,
-              total:
-                (parseFloat(row.costPrice) || 0) *
-                (parseFloat(row.currentStock) || 0) *
-                (1 +
-                  (row.isVatApplied ? parseFloat(row.vatPercentage) : 0) / 100),
-            })),
-            clinicId,
-            branchId: branchScopeId || "",
-            createdBy: userData.id,
-          });
+          const purchaseRecordResult =
+            await medicineService.createSupplierPurchaseRecord({
+              supplierId: finalSupplierId,
+              supplierName: finalSupplierName || "Unknown Supplier",
+              purchaseDate: new Date(),
+              billNumber:
+                globalPurchaseDetails.billNumber || `AUTO-${Date.now()}`,
+              totalAmount: totalAmt,
+              paidAmount: paidAmt,
+              dueAmount: dueAmt,
+              paymentStatus: paymentStatus,
+              paymentDone: paidAmt >= totalAmt,
+              paymentMethod: globalPurchaseDetails.paymentMethod,
+              notes: `Purchase record for ${formDataList.length} medicines`,
+              items: formDataList.map((row) => ({
+                name: row.name,
+                qty: parseFloat(row.currentStock) || 0,
+                costPrice: parseFloat(row.costPrice) || 0,
+                vatPercentage: row.isVatApplied
+                  ? parseFloat(row.vatPercentage)
+                  : 0,
+                total:
+                  (parseFloat(row.costPrice) || 0) *
+                  (parseFloat(row.currentStock) || 0) *
+                  (1 +
+                    (row.isVatApplied ? parseFloat(row.vatPercentage) : 0) / 100),
+              })),
+              clinicId,
+              branchId: branchScopeId || "",
+              createdBy: userData.id,
+            });
+
           console.log("Purchase record created successfully");
+
+          // The purchase itself succeeded (stock already moved), but the
+          // matching supplier-ledger entry didn't — surface it instead of
+          // letting "Success" below imply everything, including the
+          // ledger, went through.
+          if (purchaseRecordResult.ledgerEntryFailed) {
+            addToast({
+              title: "Supplier Ledger Not Updated",
+              description: `The purchase was recorded, but couldn't be added to ${finalSupplierName || "the supplier"}'s ledger. Add it manually from the Supplier Ledger tab.`,
+              color: "warning",
+            });
+          }
         } catch (error) {
           console.error("Error creating purchase record:", error);
           // Don't fail the whole process if purchase record creation fails
@@ -1424,32 +1488,43 @@ export default function MedicinesTab({
               (s) => s.id === refillFormData.supplierId,
             );
 
-            await medicineService.createSupplierPurchaseRecord({
-              supplierId: refillFormData.supplierId,
-              supplierName: supplier?.name || "Unknown Supplier",
-              purchaseDate: new Date(),
-              billNumber:
-                refillFormData.invoiceNumber || `REFILL-${Date.now()}`,
-              totalAmount: totalCost,
-              paidAmount: totalCost,
-              dueAmount: 0,
-              paymentStatus: "paid",
-              paymentDone: true,
-              notes: `Stock refill for ${medicineForRefill.name}`,
-              items: [
-                {
-                  name: medicineForRefill.name,
-                  qty: regularQty + schemeQty,
-                  costPrice:
-                    (regularCost + schemeCost) / (regularQty + schemeQty || 1),
-                  vatPercentage: 0, // Not tracked in refill modal yet
-                  total: totalCost,
-                },
-              ],
-              clinicId,
-              branchId: branchScopeId || "",
-              createdBy: userData.id,
-            });
+            const purchaseRecordResult =
+              await medicineService.createSupplierPurchaseRecord({
+                supplierId: refillFormData.supplierId,
+                supplierName: supplier?.name || "Unknown Supplier",
+                purchaseDate: new Date(),
+                billNumber:
+                  refillFormData.invoiceNumber || `REFILL-${Date.now()}`,
+                totalAmount: totalCost,
+                paidAmount: totalCost,
+                dueAmount: 0,
+                paymentStatus: "paid",
+                paymentDone: true,
+                notes: `Stock refill for ${medicineForRefill.name}`,
+                items: [
+                  {
+                    name: medicineForRefill.name,
+                    qty: regularQty + schemeQty,
+                    costPrice:
+                      (regularCost + schemeCost) / (regularQty + schemeQty || 1),
+                    vatPercentage: 0, // Not tracked in refill modal yet
+                    total: totalCost,
+                  },
+                ],
+                clinicId,
+                branchId: branchScopeId || "",
+                createdBy: userData.id,
+              });
+
+            // See the matching comment at the other call site above — the
+            // refill/purchase itself went through either way.
+            if (purchaseRecordResult.ledgerEntryFailed) {
+              addToast({
+                title: "Supplier Ledger Not Updated",
+                description: `The refill was recorded, but couldn't be added to ${supplier?.name || "the supplier"}'s ledger. Add it manually from the Supplier Ledger tab.`,
+                color: "warning",
+              });
+            }
           }
         } catch (error) {
           console.error("Error creating purchase record for refill:", error);

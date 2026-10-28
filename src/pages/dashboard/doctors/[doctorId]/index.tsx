@@ -384,27 +384,23 @@ export default function DoctorProfilePage() {
       setAppointments(appointmentsData || []);
 
       if (appointmentsData && appointmentsData.length > 0) {
-        const uniquePatientIds = [
-          ...new Set(appointmentsData.map((apt) => apt.patientId)),
-        ];
-        const patientNamePromises = uniquePatientIds.map(async (patientId) => {
-          try {
-            const patient = await patientService.getPatientById(patientId);
+        // One cached, clinic-wide fetch + an in-memory lookup instead of
+        // one getDoc per unique patient this doctor has ever seen —
+        // dashboard-header.tsx's own search already relies on this same
+        // cache for the identical reason.
+        try {
+          const allPatients = await patientService.getPatients(clinicId);
+          const patientById = new Map(allPatients.map((p) => [p.id, p.name]));
+          const patientNamesMap: Record<string, string> = {};
 
-            return { patientId, name: patient?.name || "Unknown Patient" };
-          } catch {
-            return { patientId, name: "Unknown Patient" };
+          for (const apt of appointmentsData) {
+            patientNamesMap[apt.patientId] =
+              patientById.get(apt.patientId) || "Unknown Patient";
           }
-        });
-        const patientNameResults =
-          await Promise.allSettled(patientNamePromises);
-        const patientNamesMap: Record<string, string> = {};
-
-        patientNameResults.forEach((result) => {
-          if (result.status === "fulfilled")
-            patientNamesMap[result.value.patientId] = result.value.name;
-        });
-        setPatientNames(patientNamesMap);
+          setPatientNames(patientNamesMap);
+        } catch {
+          setPatientNames({});
+        }
 
         // Fetch appointment types for names
         if (clinicId) {

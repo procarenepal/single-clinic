@@ -4,7 +4,8 @@ exports.firestoreBackup = void 0;
 const scheduler_1 = require("firebase-functions/v2/scheduler");
 const params_1 = require("firebase-functions/params");
 const logger = require("firebase-functions/logger");
-const admin = require("firebase-admin");
+const app_1 = require("firebase-admin/app");
+const firestore_1 = require("firebase-admin/firestore");
 /**
  * Nightly Firestore export, for IRD's Electronic Invoice Procedure §6(ग)
  * and §8(घ): the database and its logs must be backed up and recoverable,
@@ -59,7 +60,7 @@ exports.firestoreBackup = (0, scheduler_1.onSchedule)({
     retryCount: 2,
 }, async () => {
     var _a;
-    const projectId = process.env.GCLOUD_PROJECT || admin.app().options.projectId;
+    const projectId = process.env.GCLOUD_PROJECT || (0, app_1.getApp)().options.projectId;
     if (!projectId) {
         logger.error("firestoreBackup: no project id resolvable; aborting");
         return;
@@ -68,7 +69,7 @@ exports.firestoreBackup = (0, scheduler_1.onSchedule)({
     const bucket = BACKUP_BUCKET.value().replace(/\/+$/, "");
     const outputUriPrefix = `${bucket}/${BACKUP_PREFIX}/${dateStamp}`;
     const databaseName = `projects/${projectId}/databases/(default)`;
-    const client = new admin.firestore.v1.FirestoreAdminClient();
+    const client = new firestore_1.v1.FirestoreAdminClient();
     try {
         const [operation] = await client.exportDocuments({
             name: databaseName,
@@ -86,25 +87,24 @@ exports.firestoreBackup = (0, scheduler_1.onSchedule)({
         // evidence §6(ग) asks for is "backups are taken", and a log entry
         // that lives with the data is harder to lose than a Cloud Logging
         // line with a 30-day default retention.
-        await admin.firestore().collection("backupRuns").doc(dateStamp).set({
+        await (0, firestore_1.getFirestore)().collection("backupRuns").doc(dateStamp).set({
             kind: "firestore-export",
             outputUriPrefix,
             operationName: (_a = operation.name) !== null && _a !== void 0 ? _a : null,
-            startedAt: admin.firestore.FieldValue.serverTimestamp(),
+            startedAt: firestore_1.FieldValue.serverTimestamp(),
             status: "started",
         }, { merge: true });
     }
     catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         logger.error("firestoreBackup: export failed", { outputUriPrefix, message });
-        await admin
-            .firestore()
+        await (0, firestore_1.getFirestore)()
             .collection("backupRuns")
             .doc(dateStamp)
             .set({
             kind: "firestore-export",
             outputUriPrefix,
-            failedAt: admin.firestore.FieldValue.serverTimestamp(),
+            failedAt: firestore_1.FieldValue.serverTimestamp(),
             status: "failed",
             error: message,
         }, { merge: true })

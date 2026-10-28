@@ -73,16 +73,41 @@ const isCreatedOnDate = (billingDate: Date | string, reportDate: Date): boolean 
  * correctly in pharmacy.tsx's getDailyReportSummary.
  */
 const netPurchaseAmount = (purchase: MedicinePurchase): number => {
-  const returnedAmount =
-    (purchase as any).totalReturnedAmount &&
-    (purchase as any).totalReturnedAmount > 0
-      ? (purchase as any).totalReturnedAmount
-      : ((purchase as any).returns ?? []).reduce(
-          (retSum: number, r: any) => retSum + Math.abs(r.totalAmount || 0),
-          0,
-        );
+  return Math.max(0, (purchase.netAmount || 0) - purchaseReturnedAmount(purchase));
+};
 
-  return Math.max(0, (purchase.netAmount || 0) - returnedAmount);
+/** The amount side of a purchase's returns — see netPurchaseAmount above. */
+const purchaseReturnedAmount = (purchase: MedicinePurchase): number => {
+  return (purchase as any).totalReturnedAmount &&
+    (purchase as any).totalReturnedAmount > 0
+    ? (purchase as any).totalReturnedAmount
+    : ((purchase as any).returns ?? []).reduce(
+        (retSum: number, r: any) => retSum + Math.abs(r.totalAmount || 0),
+        0,
+      );
+};
+
+/**
+ * Same netting as netPurchaseAmount, for item COUNT instead of revenue —
+ * a fully-returned sale's medicines shouldn't still count as "sold" in a
+ * daily items-moved total either.
+ */
+const netPurchaseItemCount = (purchase: MedicinePurchase): number => {
+  const purchasedQty = purchase.items.reduce(
+    (sum, item) => sum + item.quantity,
+    0,
+  );
+  const returnedQty = ((purchase as any).returns ?? []).reduce(
+    (sum: number, r: any) =>
+      sum +
+      (r.items ?? []).reduce(
+        (iSum: number, i: any) => iSum + (i.quantity || 0),
+        0,
+      ),
+    0,
+  );
+
+  return Math.max(0, purchasedQty - returnedQty);
 };
 
 /**
@@ -583,8 +608,7 @@ export const exportPharmacyDailyReportToExcel = (
       purchases.reduce((sum, p) => sum + netPurchaseAmount(p), 0),
     );
     const totalItems = purchases.reduce(
-      (sum, p) =>
-        sum + p.items.reduce((itemSum, item) => itemSum + item.quantity, 0),
+      (sum, p) => sum + netPurchaseItemCount(p),
       0,
     );
     const paidCount = purchases.filter(
@@ -620,7 +644,8 @@ export const exportPharmacyDailyReportToExcel = (
         "Total",
         "Discount",
         "Tax",
-        "Net Amount",
+        "Returned",
+        "Net Amount (after returns)",
         "Payment Status",
         "Payment Type",
       ]);
@@ -634,6 +659,7 @@ export const exportPharmacyDailyReportToExcel = (
         const hours = String(purchaseDate.getHours()).padStart(2, "0");
         const minutes = String(purchaseDate.getMinutes()).padStart(2, "0");
         const timeStr = formatTime(`${hours}:${minutes}`);
+        const returnedAmount = purchaseReturnedAmount(purchase);
 
         addRow([
           purchase.purchaseNo,
@@ -644,7 +670,12 @@ export const exportPharmacyDailyReportToExcel = (
           formatCurrency(purchase.total),
           formatCurrency(purchase.discount),
           formatCurrency(purchase.taxAmount),
-          formatCurrency(purchase.netAmount),
+          returnedAmount > 0 ? formatCurrency(returnedAmount) : "-",
+          // Netted, so this column always agrees with the "Total Sales
+          // Amount" summary line above on the same day's returns — the
+          // raw, un-netted purchase.netAmount used to be exported here,
+          // which could never reconcile with that summary total.
+          formatCurrency(netPurchaseAmount(purchase)),
           purchase.paymentStatus.charAt(0).toUpperCase() +
             purchase.paymentStatus.slice(1),
           purchase.paymentType || "N/A",
@@ -680,7 +711,10 @@ export const exportPharmacyDailyReportToExcel = (
     // Create worksheet from data
     const ws = XLSX.utils.aoa_to_sheet(data);
 
-    // Set column widths
+    // Set column widths. The daily-sales-records table (added by
+    // addRow above) is the widest row shape at 12 columns, now that
+    // "Returned" sits between Tax and Net Amount — pad to that width so
+    // the extra column isn't left at Excel's default.
     ws["!cols"] = [
       { wch: 20 }, // Column A
       { wch: 15 }, // Column B
@@ -690,9 +724,10 @@ export const exportPharmacyDailyReportToExcel = (
       { wch: 18 }, // Column F
       { wch: 15 }, // Column G
       { wch: 15 }, // Column H
-      { wch: 18 }, // Column I
-      { wch: 18 }, // Column J
+      { wch: 15 }, // Column I
+      { wch: 20 }, // Column J
       { wch: 18 }, // Column K
+      { wch: 18 }, // Column L
     ];
 
     // Add worksheet to workbook
@@ -755,8 +790,7 @@ export const exportPharmacyDailyReportToPDF = (
       purchases.reduce((sum, p) => sum + netPurchaseAmount(p), 0),
     );
     const totalItems = purchases.reduce(
-      (sum, p) =>
-        sum + p.items.reduce((itemSum, item) => itemSum + item.quantity, 0),
+      (sum, p) => sum + netPurchaseItemCount(p),
       0,
     );
     const paidCount = purchases.filter(
@@ -817,6 +851,7 @@ export const exportPharmacyDailyReportToPDF = (
         const hours = String(purchaseDate.getHours()).padStart(2, "0");
         const minutes = String(purchaseDate.getMinutes()).padStart(2, "0");
         const timeStr = formatTime(`${hours}:${minutes}`);
+        const returnedAmount = purchaseReturnedAmount(purchase);
 
         return [
           purchase.purchaseNo,
@@ -827,7 +862,10 @@ export const exportPharmacyDailyReportToPDF = (
           formatCurrency(purchase.total),
           formatCurrency(purchase.discount),
           formatCurrency(purchase.taxAmount),
-          formatCurrency(purchase.netAmount),
+          returnedAmount > 0 ? formatCurrency(returnedAmount) : "-",
+          // Netted - see the matching comment in the Excel export above
+          // for why this must not be the raw purchase.netAmount.
+          formatCurrency(netPurchaseAmount(purchase)),
           purchase.paymentStatus.charAt(0).toUpperCase() +
             purchase.paymentStatus.slice(1),
           purchase.paymentType || "N/A",
@@ -846,6 +884,7 @@ export const exportPharmacyDailyReportToPDF = (
             "Total",
             "Discount",
             "Tax",
+            "Returned",
             "Net Amount",
             "Payment Status",
             "Payment Type",

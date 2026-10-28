@@ -16,7 +16,8 @@ export type PharmacyAction =
   | "deactivateMedicine"
   | "issueReturn"
   | "discount"
-  | "writeOffStock";
+  | "writeOffStock"
+  | "manageSupplierLedger";
 
 export const DEFAULT_PHARMACY_ROLES: Record<PharmacyAction, UserRole[]> = {
   editPrice: ["clinic-admin"],
@@ -24,6 +25,12 @@ export const DEFAULT_PHARMACY_ROLES: Record<PharmacyAction, UserRole[]> = {
   issueReturn: ["clinic-admin", "staff"],
   discount: ["clinic-admin"],
   writeOffStock: ["clinic-admin"],
+  // Recording a supplier purchase/payment or editing a ledger entry moves
+  // money the clinic owes a real supplier - same sensitivity class as
+  // writeOffStock/discount, not issueReturn. Previously this had NO gate
+  // at all (not even "staff"), in the UI or in Firestore - any login that
+  // could open Pharmacy could alter what's owed to a supplier.
+  manageSupplierLedger: ["clinic-admin"],
 };
 
 const ROLE_LIST_FIELD: Record<PharmacyAction, keyof PharmacySettings> = {
@@ -32,6 +39,7 @@ const ROLE_LIST_FIELD: Record<PharmacyAction, keyof PharmacySettings> = {
   issueReturn: "issueReturnRoles",
   discount: "discountRoles",
   writeOffStock: "writeOffStockRoles",
+  manageSupplierLedger: "manageSupplierLedgerRoles",
 };
 
 function roleListFor(
@@ -49,6 +57,15 @@ export function canDoPharmacyAction(
   settings?: Partial<PharmacySettings> | null,
 ): boolean {
   if (!role) return false;
+  // clinic-admin can never be configured out of a pharmacy action. Without
+  // this, unchecking every box for an action in Settings (including by
+  // accident) saves an empty role list, and roleListFor()'s Array.isArray
+  // check treats that as "explicitly nobody" rather than falling back to
+  // DEFAULT_PHARMACY_ROLES - locking out every role, including the admin
+  // who would otherwise fix it, with no recourse short of editing the
+  // database directly. Admin is the root of trust for this whole
+  // permission model; it must always retain access to it.
+  if (role === "clinic-admin") return true;
 
   return roleListFor(action, settings).includes(role as UserRole);
 }

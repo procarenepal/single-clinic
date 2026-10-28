@@ -1,7 +1,8 @@
 import { onSchedule } from "firebase-functions/v2/scheduler";
 import { defineString } from "firebase-functions/params";
 import * as logger from "firebase-functions/logger";
-import * as admin from "firebase-admin";
+import { getApp } from "firebase-admin/app";
+import { getFirestore, FieldValue, v1 } from "firebase-admin/firestore";
 
 /**
  * Nightly Firestore export, for IRD's Electronic Invoice Procedure §6(ग)
@@ -64,7 +65,7 @@ export const firestoreBackup = onSchedule(
   },
   async () => {
     const projectId =
-      process.env.GCLOUD_PROJECT || admin.app().options.projectId;
+      process.env.GCLOUD_PROJECT || getApp().options.projectId;
 
     if (!projectId) {
       logger.error("firestoreBackup: no project id resolvable; aborting");
@@ -76,7 +77,7 @@ export const firestoreBackup = onSchedule(
     const outputUriPrefix = `${bucket}/${BACKUP_PREFIX}/${dateStamp}`;
     const databaseName = `projects/${projectId}/databases/(default)`;
 
-    const client = new admin.firestore.v1.FirestoreAdminClient();
+    const client = new v1.FirestoreAdminClient();
 
     try {
       const [operation] = await client.exportDocuments({
@@ -97,12 +98,12 @@ export const firestoreBackup = onSchedule(
       // evidence §6(ग) asks for is "backups are taken", and a log entry
       // that lives with the data is harder to lose than a Cloud Logging
       // line with a 30-day default retention.
-      await admin.firestore().collection("backupRuns").doc(dateStamp).set(
+      await getFirestore().collection("backupRuns").doc(dateStamp).set(
         {
           kind: "firestore-export",
           outputUriPrefix,
           operationName: operation.name ?? null,
-          startedAt: admin.firestore.FieldValue.serverTimestamp(),
+          startedAt: FieldValue.serverTimestamp(),
           status: "started",
         },
         { merge: true },
@@ -112,15 +113,14 @@ export const firestoreBackup = onSchedule(
 
       logger.error("firestoreBackup: export failed", { outputUriPrefix, message });
 
-      await admin
-        .firestore()
+      await getFirestore()
         .collection("backupRuns")
         .doc(dateStamp)
         .set(
           {
             kind: "firestore-export",
             outputUriPrefix,
-            failedAt: admin.firestore.FieldValue.serverTimestamp(),
+            failedAt: FieldValue.serverTimestamp(),
             status: "failed",
             error: message,
           },

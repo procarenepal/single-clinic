@@ -3,6 +3,7 @@ import { collection, getDocs, writeBatch } from "firebase/firestore";
 
 import { db } from "@/config/firebase";
 import { useAuthContext } from "@/context/AuthContext";
+import { cacheService } from "@/services/cacheService";
 import { Button } from "@/components/ui/button";
 
 export default function DatabaseCleaner() {
@@ -72,6 +73,10 @@ export default function DatabaseCleaner() {
         }
       }
 
+      // The list caches persist in localStorage, so they survive the page
+      // refresh this tool asks for — without this, the just-wiped
+      // medicines/patients/etc. resurface from cache for up to 3 minutes.
+      cacheService.clearAll();
       setMessage("Database cleared successfully! Please refresh the page.");
     } catch (error) {
       console.error("Error clearing database:", error);

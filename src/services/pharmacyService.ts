@@ -2268,21 +2268,20 @@ export const pharmacyService = {
         );
       }
 
+      // `key` is intentionally immutable once set at creation — it's the
+      // value actually stored on every sale (paymentType) and on
+      // PharmacySettings.defaultPaymentMethod, neither of which is a live
+      // join back to this document. Regenerating it here used to mean:
+      // renaming "Cash" to "Cash Payment" silently changed its key, which
+      // left defaultPaymentMethod pointing at a key that no longer
+      // existed (blocking the next settings save entirely, since "the
+      // default payment method must be enabled" could never pass again)
+      // and broke looking up the payment method label on every past sale
+      // that stored the old key. `id` is the stable identifier this
+      // function already looks entries up by — `key` just never needs to
+      // move once a sale has been able to reference it.
       const updatedPaymentMethods = currentSettings.enabledPaymentMethods.map(
-        (pm) => {
-          if (pm.id === paymentMethodId) {
-            const updatedMethod = { ...pm, ...updates };
-
-            // If name is being updated, regenerate key
-            if (updates.name && updates.name !== pm.name) {
-              updatedMethod.key = this.generatePaymentMethodKey(updates.name);
-            }
-
-            return updatedMethod;
-          }
-
-          return pm;
-        },
+        (pm) => (pm.id === paymentMethodId ? { ...pm, ...updates, key: pm.key } : pm),
       );
 
       const updatedSettings: Omit<

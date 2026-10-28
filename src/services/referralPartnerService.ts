@@ -255,29 +255,4 @@ export const referralPartnerService = {
       return [];
     }
   },
-
-  /**
-   * Get all pathology invoices referred by a specific partner
-   */
-  async getPathologyInvoicesByReferral(
-    clinicId: string,
-    partnerId: string,
-  ): Promise<any[]> {
-    try {
-      const billingRef = collection(db, "pathologyBilling");
-      // We need to find invoices where this partner is in the referringDoctors array
-      // Firestore array-contains-any or simple array-contains?
-      // In pathology billing, referringDoctors is an array of objects.
-      // Firestore cannot query array of objects directly with where.
-      // Wait, I should check how referringDoctors are stored.
-
-      // Actually, we have the 'referralCommissions' which explicitly link partner to billing.
-      // So we can fetch billing records by billingIds from commissions.
-      return []; // Placeholder - I'll use commissions instead
-    } catch (error) {
-      console.error("Error getting pathology invoices by referral:", error);
-
-      return [];
-    }
-  },
 };

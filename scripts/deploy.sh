@@ -92,6 +92,9 @@ cmd_build() {
   # `npm run dev` before).
   trap 'rm -f .env.production.local' EXIT
 
+  echo "==> Type-checking (vite build only strips TypeScript syntax — it does not check it)"
+  npx tsc --noEmit
+
   npx vite build --mode production
 
   echo "==> Verifying the API URL is baked in, and no localhost leaked through"
@@ -258,13 +261,26 @@ cmd_backend_upload() {
 # One asset's content-type check, run in parallel by cmd_verify_live below.
 # A plain function (not an inline string handed to `bash -c`) so the xargs
 # call site stays simple and the quoting can't go subtly wrong.
+#
+# A 20-way parallel probe occasionally drops a connection on this server
+# (curl exits non-zero, %{content_type} comes back empty) — that is curl
+# failing to connect, not nginx serving the wrong file, but an empty string
+# fails the *javascript* match just like a real text/html mismatch would.
+# Retry serially a few times before concluding the asset is actually bad.
 _deploy_check_asset_content_type() {
-  local path="$1" name ct
+  local path="$1" name url ct rc attempt
   name="$(basename "$path")"
-  ct="$(curl -s -o /dev/null -w "%{content_type}" "${SITE_URL}/assets/${name}")"
+  url="${SITE_URL}/assets/${name}"
+  rc=1
+  for attempt in 1 2 3; do
+    ct="$(curl -s -o /dev/null -w "%{content_type}" "$url")"
+    rc=$?
+    [ $rc -eq 0 ] && [ -n "$ct" ] && break
+    sleep 0.5
+  done
   case "$ct" in
     *javascript*) ;;
-    *) echo "BAD: $name served as '$ct'" ;;
+    *) echo "BAD: $name served as '$ct' (curl exit $rc after $attempt attempt(s))" ;;
   esac
 }
 export -f _deploy_check_asset_content_type

@@ -1,13 +1,10 @@
 import {
   collection,
-  addDoc,
   getDocs,
   doc,
-  updateDoc,
   query,
   where,
   Timestamp,
-  getDoc,
   increment,
   runTransaction,
 } from "firebase/firestore";
@@ -130,6 +127,11 @@ export async function createCommissionGrouped(
   billing: AppointmentBilling,
   defaultCommissionPercent: number,
   createdBy: string,
+  // Set to "referral" when this call is a referral bonus rather than a
+  // treating commission — see commissionDocId's doc comment. Omitted (the
+  // overwhelmingly common, treating-commission case) preserves the
+  // original id shape exactly.
+  idKind?: string,
 ): Promise<string[]> {
   try {
     const groups: Record<string, { name: string; items: typeof billing.items }> = {};
@@ -210,7 +212,7 @@ export async function createCommissionGrouped(
       // below, which Firestore's optimistic concurrency control makes
       // race-proof: two concurrent calls for the same billing+clinician can
       // no longer both see "nothing yet" and both write.
-      const docId = commissionDocId(billing.id, entityId);
+      const docId = commissionDocId(billing.id, entityId, idKind);
       const docRef = doc(db, config.collectionName, docId);
       const entityRef = doc(db, config.entityCollection, entityId);
       let created = false;
@@ -276,6 +278,7 @@ export async function createCommissionFromItems(
   billing: AppointmentBilling,
   commissionPercent: number,
   createdBy: string,
+  idKind?: string,
 ): Promise<string | null> {
   try {
     const totalItemAmounts = (billing.subtotal || 1) - (billing.itemDiscountAmount || 0);
@@ -313,7 +316,7 @@ export async function createCommissionFromItems(
       createdBy,
     };
 
-    const docId = commissionDocId(billing.id, entityId);
+    const docId = commissionDocId(billing.id, entityId, idKind);
     const docRef = doc(db, config.collectionName, docId);
     const entityRef = doc(db, config.entityCollection, entityId);
     let created = false;
@@ -553,7 +556,18 @@ export async function payCommission(
   }
 }
 
-/** Set a commission's status, reverting the clinician's balances if cancelling. */
+/**
+ * Set a commission's status, reverting the clinician's balances if
+ * cancelling. The counter adjustment, the status update, and (if anything
+ * had been paid out) the clawback record are all one Firestore transaction
+ * — previously three separate writes, so a failure partway through (e.g.
+ * the clawback `addDoc`, which used to be wrapped in its own try/catch and
+ * swallowed) could leave the clinician's counter permanently decremented
+ * with no corresponding record change, or a cancelled commission with no
+ * clawback ever recorded for money already paid out. Atomicity means a
+ * failure now rolls back everything, leaving nothing to reconcile by hand,
+ * instead of silently diverging; the caller can simply retry.
+ */
 export async function updateCommissionStatus(
   config: ClinicianCommissionConfig,
   commissionId: string,
@@ -561,34 +575,71 @@ export async function updateCommissionStatus(
 ): Promise<void> {
   try {
     const docRef = doc(db, config.collectionName, commissionId);
-    const commissionDoc = await getDoc(docRef);
+    let committed: { data: Record<string, any>; cancelling: boolean } | null =
+      null;
 
-    if (!commissionDoc.exists()) {
-      throw new Error("Commission not found");
-    }
+    await runTransaction(db, async (transaction) => {
+      const commissionDoc = await transaction.get(docRef);
 
-    const data = commissionDoc.data();
-    const cancelling = status === "cancelled" && data.status !== "cancelled";
+      if (!commissionDoc.exists()) {
+        throw new Error("Commission not found");
+      }
 
-    if (cancelling) {
-      const delta = cancellationCounterDeltas(data);
-      const entityRef = doc(db, config.entityCollection, data[config.idField]);
+      const data = commissionDoc.data();
+      const cancelling = status === "cancelled" && data.status !== "cancelled";
 
-      // Balance drops by the WHOLE amount: the unpaid part is no longer
-      // owed, and the paid part is now owed back (carried by the clawback
-      // below). Dropping it only by the unpaid part left a paid-then-
-      // cancelled commission looking square.
-      await updateDoc(entityRef, {
-        totalCommissionEarned: increment(delta.earned),
-        totalCommissionBalance: increment(delta.balance),
-        updatedAt: Timestamp.now(),
+      if (cancelling) {
+        const delta = cancellationCounterDeltas(data);
+        const entityRef = doc(db, config.entityCollection, data[config.idField]);
+
+        // Balance drops by the WHOLE amount: the unpaid part is no longer
+        // owed, and the paid part is now owed back (carried by the clawback
+        // below). Dropping it only by the unpaid part left a paid-then-
+        // cancelled commission looking square.
+        transaction.update(entityRef, {
+          totalCommissionEarned: increment(delta.earned),
+          totalCommissionBalance: increment(delta.balance),
+          updatedAt: Timestamp.now(),
+        });
+      }
+
+      transaction.update(docRef, {
+        status,
+        updatedAt: Timestamp.fromDate(new Date()),
       });
-    }
 
-    await updateDoc(docRef, {
-      status,
-      updatedAt: Timestamp.fromDate(new Date()),
+      // Money that already left the clinic is owed back. Record that as a
+      // negative pending commission naming this one, so the next payout
+      // nets it.
+      if (cancelling) {
+        const now = new Date();
+        const clawback = buildClawbackRecord(
+          data,
+          commissionId,
+          auth.currentUser?.uid || "system",
+          now,
+        );
+
+        if (clawback) {
+          const clawbackRef = doc(collection(db, config.collectionName));
+
+          transaction.set(clawbackRef, {
+            ...clawback,
+            createdAt: Timestamp.fromDate(now),
+            updatedAt: Timestamp.fromDate(now),
+          });
+        }
+      }
+
+      committed = { data, cancelling };
     });
+
+    if (!committed) return;
+
+    const { data, cancelling } = committed as {
+      data: Record<string, any>;
+      cancelling: boolean;
+    };
 
     if (cancelling) {
       await auditLogService.logCommissionEvent({
@@ -604,42 +655,19 @@ export async function updateCommissionStatus(
         billingId: data.billingId,
       });
     }
-
-    // Money that already left the clinic is owed back. Record that as a
-    // negative pending commission naming this one, so the next payout nets
-    // it. Written last, after the cancel is durable; a failure here is
-    // loud, not fatal.
-    if (cancelling) {
-      try {
-        const now = new Date();
-        const clawback = buildClawbackRecord(
-          data,
-          commissionId,
-          auth.currentUser?.uid || "system",
-          now,
-        );
-
-        if (clawback) {
-          await addDoc(collection(db, config.collectionName), {
-            ...clawback,
-            createdAt: Timestamp.fromDate(now),
-            updatedAt: Timestamp.fromDate(now),
-          });
-        }
-      } catch (clawbackError) {
-        console.error(
-          `${config.entityType} commission ${commissionId} cancelled but its paid-out NPR ${data.paidAmount} could not be recorded as owed back:`,
-          clawbackError,
-        );
-      }
-    }
   } catch (error) {
     console.error(`Error updating ${config.entityType} commission status:`, error);
     throw error;
   }
 }
 
-/** Proportionally reduce a still-pending commission (e.g. a partial package refund), never clawing back an already-paid portion. */
+/**
+ * Proportionally reduce a still-pending commission (e.g. a partial package
+ * refund), never clawing back an already-paid portion. One transaction for
+ * the counter adjustment, the record update, and any clawback — see
+ * updateCommissionStatus's doc comment for why this used to be three
+ * separate writes and the correctness gap that closes.
+ */
 export async function reduceCommissionAmount(
   config: ClinicianCommissionConfig,
   commissionId: string,
@@ -648,36 +676,69 @@ export async function reduceCommissionAmount(
   if (reduceByAmount <= 0) return;
   try {
     const docRef = doc(db, config.collectionName, commissionId);
-    const commissionDoc = await getDoc(docRef);
+    let committed: { data: Record<string, any> } | null = null;
 
-    if (!commissionDoc.exists()) {
-      throw new Error("Commission not found");
-    }
+    await runTransaction(db, async (transaction) => {
+      const commissionDoc = await transaction.get(docRef);
 
-    const data = commissionDoc.data();
+      if (!commissionDoc.exists()) {
+        throw new Error("Commission not found");
+      }
 
-    if (data.status === "cancelled") return;
+      const data = commissionDoc.data();
 
-    const plan = partialReversalPlan(data, reduceByAmount);
+      if (data.status === "cancelled") return;
 
-    if (!plan) return;
+      const plan = partialReversalPlan(data, reduceByAmount);
 
-    const entityRef = doc(db, config.entityCollection, data[config.idField]);
+      if (!plan) return;
 
-    await updateDoc(entityRef, {
-      totalCommissionEarned: increment(plan.earnedDelta),
-      totalCommissionBalance: increment(plan.balanceDelta),
-      updatedAt: Timestamp.now(),
+      const entityRef = doc(db, config.entityCollection, data[config.idField]);
+
+      transaction.update(entityRef, {
+        totalCommissionEarned: increment(plan.earnedDelta),
+        totalCommissionBalance: increment(plan.balanceDelta),
+        updatedAt: Timestamp.now(),
+      });
+
+      // The paid share of the reversed part moves onto the clawback below,
+      // so a later full cancel cannot claw it back a second time.
+      transaction.update(docRef, {
+        commissionAmount: plan.newCommissionAmount,
+        paidAmount: plan.newPaidAmount,
+        status: plan.newStatus,
+        updatedAt: Timestamp.fromDate(new Date()),
+      });
+
+      // The reversed share that had already been paid out is owed back.
+      if (plan.overpaid > 0) {
+        const now = new Date();
+        const clawback = buildClawbackRecord(
+          data,
+          commissionId,
+          auth.currentUser?.uid || "system",
+          now,
+          "Invoice partially reversed after this commission was paid out",
+          plan.overpaid,
+        );
+
+        if (clawback) {
+          const clawbackRef = doc(collection(db, config.collectionName));
+
+          transaction.set(clawbackRef, {
+            ...clawback,
+            createdAt: Timestamp.fromDate(now),
+            updatedAt: Timestamp.fromDate(now),
+          });
+        }
+      }
+
+      committed = { data };
     });
 
-    // The paid share of the reversed part moves onto the clawback below,
-    // so a later full cancel cannot claw it back a second time.
-    await updateDoc(docRef, {
-      commissionAmount: plan.newCommissionAmount,
-      paidAmount: plan.newPaidAmount,
-      status: plan.newStatus,
-      updatedAt: Timestamp.fromDate(new Date()),
-    });
+    if (!committed) return;
+
+    const { data } = committed as { data: Record<string, any> };
 
     await auditLogService.logCommissionEvent({
       performedBy: auth.currentUser?.uid || "system",
@@ -691,37 +752,6 @@ export async function reduceCommissionAmount(
       amount: reduceByAmount,
       billingId: data.billingId,
     });
-
-    // The reversed share that had already been paid out is owed back.
-    if (plan.overpaid > 0) {
-      try {
-        const now = new Date();
-        const clawback = buildClawbackRecord(
-          data,
-          commissionId,
-          auth.currentUser?.uid || "system",
-          now,
-          "Invoice partially reversed after this commission was paid out",
-          plan.overpaid,
-        );
-
-        if (clawback) {
-          await addDoc(collection(db, config.collectionName), {
-            ...clawback,
-            createdAt: Timestamp.fromDate(now),
-            updatedAt: Timestamp.fromDate(now),
-          });
-        }
-      } catch (clawbackError) {
-        console.error(
-          config.entityType +
-            " commission " +
-            commissionId +
-            " partially reversed but its paid-out share could not be recorded as owed back:",
-          clawbackError,
-        );
-      }
-    }
   } catch (error) {
     console.error(`Error reducing ${config.entityType} commission amount:`, error);
     throw error;

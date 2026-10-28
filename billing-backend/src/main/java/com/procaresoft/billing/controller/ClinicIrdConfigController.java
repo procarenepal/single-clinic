@@ -2,6 +2,7 @@ package com.procaresoft.billing.controller;
 
 import com.procaresoft.billing.dto.ClinicIrdConfigRequestDto;
 import com.procaresoft.billing.dto.ClinicIrdConfigResponseDto;
+import com.procaresoft.billing.service.CallerAuthorizationService;
 import com.procaresoft.billing.service.ClinicIrdConfigService;
 import com.procaresoft.billing.service.AuditLogService;
 import jakarta.servlet.http.HttpServletRequest;
@@ -34,15 +35,35 @@ public class ClinicIrdConfigController {
         return clinicId;
     }
 
+    /**
+     * Unlike an ordinary billing write, this endpoint can rewrite the
+     * clinic's government tax-filing credentials and the URL every future
+     * invoice sync POSTs them to — a stricter gate than requireLedgerWrite,
+     * matching BillingController's requireLedgerAdmin for comparable
+     * IRD-state changes (cancel, retry-sync).
+     */
+    private void requireLedgerAdmin(HttpServletRequest httpRequest) {
+        CallerAuthorizationService.Caller caller =
+                (CallerAuthorizationService.Caller) httpRequest.getAttribute("caller");
+
+        if (caller == null || !caller.admin()) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN,
+                    "Only a clinic administrator can view or change IRD configuration");
+        }
+    }
+
     @GetMapping
     public ResponseEntity<ClinicIrdConfigResponseDto> getConfig(HttpServletRequest httpRequest) {
-        return ResponseEntity.ok(clinicIrdConfigService.getConfigView(requireClinicId(httpRequest)));
+        String clinicId = requireClinicId(httpRequest);
+        requireLedgerAdmin(httpRequest);
+        return ResponseEntity.ok(clinicIrdConfigService.getConfigView(clinicId));
     }
 
     @PutMapping
     public ResponseEntity<ClinicIrdConfigResponseDto> upsertConfig(
             @Valid @RequestBody ClinicIrdConfigRequestDto request, HttpServletRequest httpRequest) {
         String clinicId = requireClinicId(httpRequest);
+        requireLedgerAdmin(httpRequest);
         ClinicIrdConfigResponseDto result = clinicIrdConfigService.upsert(clinicId, request);
 
         // Never log credential values — only that a config change happened.

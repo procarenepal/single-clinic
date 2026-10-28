@@ -6,6 +6,7 @@ import {
   ShieldIcon,
   MoreVerticalIcon,
   SearchIcon,
+  Trash2Icon,
 } from "lucide-react";
 
 import { Role, UserRole, Doctor, Expert } from "../../types/models";
@@ -13,6 +14,13 @@ import { rbacService } from "../../services/rbacService";
 import { userService } from "../../services/userService";
 import { doctorService } from "../../services/doctorService";
 import { expertService } from "../../services/expertService";
+import { specialityService } from "../../services/specialityService";
+import {
+  missingClinicalFields,
+  detectEmailCollision,
+  emailCollisionMessage,
+  normalizeEmail,
+} from "../../services/core/staffCreationCore";
 import { useAuthContext } from "../../context/AuthContext";
 
 import {
@@ -72,6 +80,15 @@ export const UserManagement: React.FC<UserManagementProps> = ({ clinicId }) => {
     onOpen: onRoleModalOpen,
     onClose: onRoleModalClose,
   } = useDisclosure();
+  const {
+    isOpen: isDeleteModalOpen,
+    onOpen: onDeleteModalOpen,
+    onClose: onDeleteModalClose,
+  } = useDisclosure();
+  const [userPendingDelete, setUserPendingDelete] = useState<any | null>(
+    null,
+  );
+  const [isDeletingUser, setIsDeletingUser] = useState(false);
 
   const [modalMode, setModalMode] = useState<"create" | "edit">("create");
 
@@ -80,11 +97,35 @@ export const UserManagement: React.FC<UserManagementProps> = ({ clinicId }) => {
     displayName: "",
     selectedRoles: [] as string[],
     linkedProfileId: "", // New field for doctor/expert selection
+    // Only used when no existing doctor/expert is selected above - creates
+    // a brand-new clinical profile alongside the login instead of leaving
+    // the new user with a "Doctor"/"Expert" RBAC role but no entry in the
+    // Doctors/Experts list (which is what every scheduling/billing screen
+    // actually reads, not the RBAC role).
+    phone: "",
+    speciality: "",
+    licenseNumber: "",
+    practitionerType: "",
+    defaultCommission: "",
+    consultationCharge: "",
   });
+  const [specialities, setSpecialities] = useState<
+    Array<{ key: string; label: string }>
+  >([]);
 
   useEffect(() => {
     loadData();
   }, [clinicId, userData]);
+
+  useEffect(() => {
+    if (!clinicId) return;
+    specialityService
+      .getActiveSpecialitiesForDropdown(clinicId)
+      .then((data: Array<{ key: string; label: string }>) =>
+        setSpecialities(data),
+      )
+      .catch((error) => console.error("Error loading specialities:", error));
+  }, [clinicId]);
 
   const loadData = async () => {
     try {
@@ -125,6 +166,12 @@ export const UserManagement: React.FC<UserManagementProps> = ({ clinicId }) => {
       displayName: "",
       selectedRoles: [],
       linkedProfileId: "",
+      phone: "",
+      speciality: "",
+      licenseNumber: "",
+      practitionerType: "",
+      defaultCommission: "",
+      consultationCharge: "",
     });
     onOpen();
   };
@@ -137,6 +184,12 @@ export const UserManagement: React.FC<UserManagementProps> = ({ clinicId }) => {
       displayName: user.displayName,
       selectedRoles: user.roles.map((role: Role) => role.id),
       linkedProfileId: "",
+      phone: "",
+      speciality: "",
+      licenseNumber: "",
+      practitionerType: "",
+      defaultCommission: "",
+      consultationCharge: "",
     });
     onOpen();
   };
@@ -334,6 +387,122 @@ export const UserManagement: React.FC<UserManagementProps> = ({ clinicId }) => {
         if (isRoleLinkedToExpert()) baseRole = "expert";
         else if (isRoleLinkedToDoctor()) baseRole = "doctor";
 
+        // A Doctor/Expert-linked role with no existing profile selected
+        // above means this is a brand-new clinician — create their clinical
+        // profile now (what the Doctors/Experts list, scheduling and
+        // billing actually read) rather than leaving them with RBAC
+        // dashboard access but invisible everywhere else. Mirrors the
+        // create-then-login order and validation Staff Management uses for
+        // the same reason: a login failure afterward still leaves a usable
+        // profile behind.
+        let effectiveLinkedProfileId = formData.linkedProfileId;
+
+        if (
+          (baseRole === "doctor" || baseRole === "expert") &&
+          !formData.linkedProfileId
+        ) {
+          const missing = missingClinicalFields({
+            phone: formData.phone,
+            speciality: formData.speciality,
+            licenseNumber: formData.licenseNumber,
+            practitionerType: formData.practitionerType,
+          });
+
+          if (missing.length > 0) {
+            addToast({
+              title: "Missing clinical profile details",
+              description:
+                missing.length === 1 &&
+                missing[0] === "speciality" &&
+                specialities.length === 0
+                  ? "No specialities are configured yet — add one in Settings > Doctor Speciality first."
+                  : `Please fill in all required ${baseRole} fields (phone, speciality, license number, type).`,
+              color: "danger",
+            });
+            setIsSubmitting(false);
+
+            return;
+          }
+
+          const normalizedNewEmail = normalizeEmail(formData.email);
+          const [existingDoctor, existingExpert] = await Promise.all([
+            baseRole === "doctor"
+              ? doctorService.getDoctorByEmail(normalizedNewEmail, clinicId)
+              : Promise.resolve(null),
+            baseRole === "expert"
+              ? expertService.getExpertByEmail(normalizedNewEmail, clinicId)
+              : Promise.resolve(null),
+          ]);
+          const collision = detectEmailCollision(
+            false,
+            !!existingDoctor || !!existingExpert,
+          );
+
+          if (collision) {
+            addToast({
+              title: "Email already in use",
+              description: emailCollisionMessage(collision),
+              color: "danger",
+            });
+            setIsSubmitting(false);
+
+            return;
+          }
+
+          const branchIdForProfile =
+            (userData && userData.branchId) || clinicId;
+
+          try {
+            if (baseRole === "doctor") {
+              effectiveLinkedProfileId = await doctorService.createDoctor({
+                name: formData.displayName,
+                doctorType: formData.practitionerType as
+                  | "regular"
+                  | "visiting",
+                defaultCommission: parseFloat(formData.defaultCommission) || 0,
+                speciality: formData.speciality,
+                phone: formData.phone,
+                email: normalizedNewEmail,
+                nmcNumber: formData.licenseNumber,
+                consultationCharge:
+                  parseFloat(formData.consultationCharge) || 0,
+                clinicId,
+                branchId: branchIdForProfile,
+                createdBy: currentUser!.uid,
+              });
+            } else {
+              effectiveLinkedProfileId = await expertService.createExpert({
+                name: formData.displayName,
+                expertType: formData.practitionerType as
+                  | "regular"
+                  | "visiting",
+                defaultCommission: parseFloat(formData.defaultCommission) || 0,
+                speciality: formData.speciality,
+                phone: formData.phone,
+                email: normalizedNewEmail,
+                licenseNumber: formData.licenseNumber,
+                clinicId,
+                branchId: branchIdForProfile,
+                createdBy: currentUser!.uid,
+              });
+            }
+          } catch (profileError) {
+            const errorMessage =
+              profileError instanceof Error
+                ? profileError.message
+                : `Failed to create ${baseRole} profile`;
+
+            addToast({
+              title: "Profile creation failed",
+              description: errorMessage,
+              color: "danger",
+            });
+            setIsSubmitting(false);
+
+            return;
+          }
+        }
+
         const newUserData: any = {
           displayName: formData.displayName,
           clinicId,
@@ -428,15 +597,18 @@ export const UserManagement: React.FC<UserManagementProps> = ({ clinicId }) => {
           return;
         }
 
-        // Sync doctor/expert profile email if linked
-        if (formData.linkedProfileId) {
+        // Sync doctor/expert profile email if linked to an EXISTING profile
+        // (a freshly-created one above already has the right email set at
+        // creation time, so re-syncing it here would be a harmless no-op -
+        // skip it rather than do the extra write).
+        if (formData.linkedProfileId && effectiveLinkedProfileId) {
           try {
             if (isRoleLinkedToExpert()) {
-              await expertService.updateExpert(formData.linkedProfileId, {
+              await expertService.updateExpert(effectiveLinkedProfileId, {
                 email: formData.email,
               });
             } else if (isRoleLinkedToDoctor()) {
-              await doctorService.updateDoctor(formData.linkedProfileId, {
+              await doctorService.updateDoctor(effectiveLinkedProfileId, {
                 email: formData.email,
               });
             }
@@ -664,6 +836,37 @@ export const UserManagement: React.FC<UserManagementProps> = ({ clinicId }) => {
     }
   };
 
+  const handleRequestDeleteUser = (user: any) => {
+    setUserPendingDelete(user);
+    onDeleteModalOpen();
+  };
+
+  const handleConfirmDeleteUser = async () => {
+    if (!userPendingDelete) return;
+    setIsDeletingUser(true);
+    try {
+      await userService.deleteUserAccount(userPendingDelete.id);
+      addToast({
+        title: "User deleted",
+        description: `${userPendingDelete.displayName || userPendingDelete.email} has been permanently removed.`,
+        color: "success",
+      });
+      onDeleteModalClose();
+      setUserPendingDelete(null);
+      await loadData();
+    } catch (error) {
+      console.error("Error deleting user:", error);
+      addToast({
+        title: "Failed to delete user",
+        description:
+          error instanceof Error ? error.message : "Failed to delete user",
+        color: "danger",
+      });
+    } finally {
+      setIsDeletingUser(false);
+    }
+  };
+
   const getUserRoleChips = (userRoles: Role[]) => {
     return (
       <div className="flex flex-wrap gap-1">
@@ -825,6 +1028,17 @@ export const UserManagement: React.FC<UserManagementProps> = ({ clinicId }) => {
                         >
                           {user.isActive ? "Deactivate" : "Activate"}
                         </DropdownItem>
+                        {user.id !== currentUser?.uid && (
+                          <DropdownItem
+                            key="delete"
+                            className="text-danger"
+                            color="danger"
+                            startContent={<Trash2Icon size={14} />}
+                            onPress={() => handleRequestDeleteUser(user)}
+                          >
+                            Delete User
+                          </DropdownItem>
+                        )}
                       </DropdownMenu>
                     </Dropdown>
                   </TableCell>
@@ -951,6 +1165,131 @@ export const UserManagement: React.FC<UserManagementProps> = ({ clinicId }) => {
                 </div>
               )}
 
+            {/* Create a brand-new clinical profile when no existing
+                doctor/expert was selected above - without this, the person
+                gets a "Doctor"/"Expert" RBAC role and dashboard access but
+                never appears in the Doctors/Experts list, since scheduling
+                and billing read that collection, not RBAC roles. */}
+            {modalMode === "create" &&
+              (isRoleLinkedToDoctor() || isRoleLinkedToExpert()) &&
+              !formData.linkedProfileId && (
+                <div className="space-y-4">
+                  <div className="bg-purple-50 p-3 rounded-lg border border-purple-200">
+                    <p className="text-sm text-purple-800">
+                      No existing {isRoleLinkedToExpert() ? "expert" : "doctor"}{" "}
+                      selected above — fill these in to create a new{" "}
+                      {isRoleLinkedToExpert() ? "expert" : "doctor"} profile
+                      along with the login, so they also appear in the{" "}
+                      {isRoleLinkedToExpert() ? "Experts" : "Doctors"} list.
+                    </p>
+                  </div>
+
+                  <Input
+                    isRequired
+                    label="Phone"
+                    placeholder="Enter phone number"
+                    value={formData.phone}
+                    onChange={(e) =>
+                      setFormData((prev) => ({
+                        ...prev,
+                        phone: e.target.value,
+                      }))
+                    }
+                  />
+
+                  <Select
+                    isRequired
+                    isDisabled={specialities.length === 0}
+                    label="Speciality"
+                    placeholder={
+                      specialities.length === 0
+                        ? "No specialities configured yet"
+                        : "Select speciality"
+                    }
+                    selectedKeys={
+                      formData.speciality ? [formData.speciality] : []
+                    }
+                    onSelectionChange={(keys) => {
+                      const speciality = Array.from(keys)[0] as string;
+
+                      setFormData((prev) => ({ ...prev, speciality }));
+                    }}
+                  >
+                    {specialities.map((s) => (
+                      <SelectItem key={s.key}>{s.label}</SelectItem>
+                    ))}
+                  </Select>
+
+                  <Input
+                    isRequired
+                    label={
+                      isRoleLinkedToExpert()
+                        ? "License Number"
+                        : "NMC Number (License)"
+                    }
+                    placeholder="Enter license #"
+                    value={formData.licenseNumber}
+                    onChange={(e) =>
+                      setFormData((prev) => ({
+                        ...prev,
+                        licenseNumber: e.target.value,
+                      }))
+                    }
+                  />
+
+                  <Select
+                    isRequired
+                    label={`${isRoleLinkedToExpert() ? "Expert" : "Doctor"} Type`}
+                    placeholder="Select type"
+                    selectedKeys={
+                      formData.practitionerType
+                        ? [formData.practitionerType]
+                        : []
+                    }
+                    onSelectionChange={(keys) => {
+                      const practitionerType = Array.from(keys)[0] as string;
+
+                      setFormData((prev) => ({ ...prev, practitionerType }));
+                    }}
+                  >
+                    <SelectItem key="regular">Regular</SelectItem>
+                    <SelectItem key="visiting">Visiting</SelectItem>
+                  </Select>
+
+                  <Input
+                    label="Default Commission (%)"
+                    max="100"
+                    min="0"
+                    placeholder="Enter %"
+                    step="0.01"
+                    type="number"
+                    value={formData.defaultCommission}
+                    onChange={(e) =>
+                      setFormData((prev) => ({
+                        ...prev,
+                        defaultCommission: e.target.value,
+                      }))
+                    }
+                  />
+
+                  {!isRoleLinkedToExpert() && (
+                    <Input
+                      label="Consultation Charge (NPR)"
+                      min="0"
+                      placeholder="Enter charge amount (e.g. 500)"
+                      type="number"
+                      value={formData.consultationCharge}
+                      onChange={(e) =>
+                        setFormData((prev) => ({
+                          ...prev,
+                          consultationCharge: e.target.value,
+                        }))
+                      }
+                    />
+                  )}
+                </div>
+              )}
+
             <Divider />
 
             <Input
@@ -1064,6 +1403,43 @@ export const UserManagement: React.FC<UserManagementProps> = ({ clinicId }) => {
               onPress={handleUpdateRoles}
             >
               Update Roles
+            </Button>
+          </ModalFooter>
+        </ModalContent>
+      </Modal>
+
+      {/* Delete User Confirmation Modal */}
+      <Modal isOpen={isDeleteModalOpen} size="md" onClose={onDeleteModalClose}>
+        <ModalContent>
+          <ModalHeader>Delete User</ModalHeader>
+          <ModalBody>
+            <div className="bg-danger-50 p-3 rounded-lg border border-danger-200">
+              <p className="text-sm text-danger-800">
+                This permanently deletes{" "}
+                <strong>
+                  {userPendingDelete?.displayName || userPendingDelete?.email}
+                </strong>
+                's login — their account, email, and role assignments. This
+                cannot be undone; they would need to be created again from
+                scratch to regain access.
+              </p>
+            </div>
+            <p className="text-sm text-default-500 mt-3">
+              This does not delete their clinical profile (if they're a
+              doctor or expert) — appointment, billing, and commission
+              history tied to that profile is kept.
+            </p>
+          </ModalBody>
+          <ModalFooter>
+            <Button variant="light" onPress={onDeleteModalClose}>
+              Cancel
+            </Button>
+            <Button
+              color="danger"
+              isLoading={isDeletingUser}
+              onPress={handleConfirmDeleteUser}
+            >
+              Delete Permanently
             </Button>
           </ModalFooter>
         </ModalContent>

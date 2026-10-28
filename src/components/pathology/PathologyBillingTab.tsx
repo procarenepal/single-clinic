@@ -48,6 +48,7 @@ import { useModalState } from "@/hooks/useModalState";
 import { usePaymentIdempotencyKey } from "@/hooks/usePaymentIdempotencyKey";
 import { addToast } from "@/components/ui/toast";
 import { ReasonConfirmModal } from "@/components/ui/ReasonConfirmModal";
+import { ItemizedCreditNoteModal } from "@/components/billing/ItemizedCreditNoteModal";
 import { IrdSyncBadge } from "@/components/billing/IrdSyncBadge";
 import { AgingTag } from "@/components/billing/AgingTag";
 import { pathologyBillingService } from "@/services/pathologyBillingService";
@@ -88,6 +89,7 @@ import { patientService } from "@/services/patientService";
 import { Patient } from "@/types/models";
 import { calculateTaxBreakdown } from "@/utils/taxEngine";
 import { parseLocalDate, formatLocalDate } from "@/utils/localDate";
+import type { ItemSelectionEntry } from "@/services/core/billingLifecycleCore";
 
 // ── Flat inline patient search (mirrors SearchSelect in appointments-billing) ─
 function PatientSearchBox({
@@ -377,11 +379,18 @@ export default function PathologyBillingTab({
   // Form states
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
-  const [reasonModal, setReasonModal] = useState<
-    "cancel" | "creditNote" | null
-  >(null);
+  const [reasonModal, setReasonModal] = useState<"cancel" | null>(null);
   const [reasonModalBilling, setReasonModalBilling] =
     useState<PathologyBilling | null>(null);
+  // Same itemized Credit Note modal the dedicated Pathology Billing detail
+  // page already uses (src/pages/dashboard/pathology-billing/[id].tsx) —
+  // consolidated here instead of this tab's own free-text-reason-only
+  // ReasonConfirmModal flow, which had no way to capture how a refund was
+  // actually given back. Selecting every item at full quantity reproduces
+  // the old always-100% reversal exactly (see pathologyBillingService
+  // .issueItemizedCreditNote's invoiceRatio, which resolves to 1 in that case).
+  const [isCreditNoteModalOpen, setIsCreditNoteModalOpen] = useState(false);
+  const [creditNoteSubmitting, setCreditNoteSubmitting] = useState(false);
   const [selectedBilling, setSelectedBilling] =
     useState<PathologyBilling | null>(null);
   const [editingInvoiceId, setEditingInvoiceId] = useState<string | null>(null);
@@ -1282,7 +1291,7 @@ export default function PathologyBillingTab({
     onInitialEditInvoiceConsumed?.();
   }, [initialEditInvoiceId, billings]);
 
-  const handleCancelInvoice = async (reason: string) => {
+  const handleCancelInvoice = async (reason: string, refundMethod?: string) => {
     if (!reasonModalBilling) return;
 
     setSubmitting(true);
@@ -1290,6 +1299,7 @@ export default function PathologyBillingTab({
       await pathologyBillingService.cancelBilling(
         reasonModalBilling.id!,
         reason,
+        refundMethod,
       );
 
       const updatedBillings = await pathologyBillingService.getBillingByClinic(
@@ -1298,6 +1308,7 @@ export default function PathologyBillingTab({
 
       setBillings(updatedBillings);
       setReasonModal(null);
+      setReasonModalBilling(null);
       addToast({
         title: "Success",
         description: "Invoice cancelled successfully.",
@@ -1314,15 +1325,21 @@ export default function PathologyBillingTab({
     }
   };
 
-  const handleIssueCreditNote = async (reason: string) => {
+  const handleIssueItemizedCreditNote = async (
+    selection: ItemSelectionEntry[],
+    reason: string,
+    refundMethod?: string,
+  ) => {
     if (!reasonModalBilling) return;
 
-    setSubmitting(true);
+    setCreditNoteSubmitting(true);
     try {
-      await pathologyBillingService.issueCreditNote(
+      await pathologyBillingService.issueItemizedCreditNote(
         reasonModalBilling.id,
+        selection,
         reason,
         currentUser?.uid || "unknown",
+        refundMethod,
       );
 
       // Refresh billings
@@ -1330,7 +1347,8 @@ export default function PathologyBillingTab({
         await pathologyBillingService.getBillingByClinic(clinicId);
 
       setBillings(updatedBillings);
-      setReasonModal(null);
+      setIsCreditNoteModalOpen(false);
+      setReasonModalBilling(null);
 
       addToast({
         title: "Success",
@@ -1344,7 +1362,7 @@ export default function PathologyBillingTab({
         color: "danger",
       });
     } finally {
-      setSubmitting(false);
+      setCreditNoteSubmitting(false);
     }
   };
 
@@ -2958,7 +2976,7 @@ export default function PathologyBillingTab({
                                       break;
                                     case "creditNote":
                                       setReasonModalBilling(billing);
-                                      setReasonModal("creditNote");
+                                      setIsCreditNoteModalOpen(true);
                                       break;
                                   }
                                 }}
@@ -3458,25 +3476,33 @@ export default function PathologyBillingTab({
 
       <ReasonConfirmModal
         confirmColor="danger"
-        confirmText={
-          reasonModal === "cancel" ? "Cancel Invoice" : "Issue Credit Note"
-        }
-        description={
-          reasonModal === "cancel"
-            ? "This action cannot be undone."
-            : "This will reverse the invoice and create a new negative invoice."
-        }
-        isOpen={reasonModal !== null}
+        confirmText="Cancel Invoice"
+        description="This action cannot be undone."
+        isOpen={reasonModal === "cancel"}
         isSubmitting={submitting}
-        title={reasonModal === "cancel" ? "Cancel Invoice" : "Issue Credit Note"}
+        refundablePaidAmount={reasonModalBilling?.paidAmount}
+        title="Cancel Invoice"
         onClose={() => {
           setReasonModal(null);
           setReasonModalBilling(null);
         }}
-        onConfirm={(reason) =>
-          reasonModal === "cancel"
-            ? handleCancelInvoice(reason)
-            : handleIssueCreditNote(reason)
+        onConfirm={(reason, refundMethod) =>
+          handleCancelInvoice(reason, refundMethod)
+        }
+      />
+
+      <ItemizedCreditNoteModal
+        breakdownFn={calculateTaxBreakdown}
+        invoice={reasonModalBilling}
+        isOpen={isCreditNoteModalOpen}
+        isSubmitting={creditNoteSubmitting}
+        itemNameField="testName"
+        onClose={() => {
+          setIsCreditNoteModalOpen(false);
+          setReasonModalBilling(null);
+        }}
+        onConfirm={(selection, reason, refundMethod) =>
+          handleIssueItemizedCreditNote(selection, reason, refundMethod)
         }
       />
 

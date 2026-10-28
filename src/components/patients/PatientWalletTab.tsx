@@ -6,6 +6,8 @@ import {
   IoArrowForwardOutline,
   IoCashOutline,
   IoCheckmarkCircleOutline,
+  IoCalendarOutline,
+  IoPrintOutline,
 } from "react-icons/io5";
 import { Link } from "react-router-dom";
 import { doc, getDoc } from "firebase/firestore";
@@ -15,10 +17,15 @@ import { walletService } from "@/services/walletService";
 import { patientPackageService } from "@/services/patientPackageService";
 import { doctorService } from "@/services/doctorService";
 import { expertService } from "@/services/expertService";
+import { clinicService } from "@/services/clinicService";
 import { useAuthContext } from "@/context/AuthContext";
 import { Button } from "@/components/ui/button";
 import { addToast } from "@/components/ui/toast";
 import { db } from "@/config/firebase";
+import { REFUND_METHOD_OPTIONS } from "@/components/billing/ItemizedCreditNoteModal";
+import { printHtmlViaIframe } from "@/utils/printHtmlViaIframe";
+import { generateNextVisitSlipHTML } from "@/utils/nextVisitSlipPrinting";
+import ScheduleNextVisitModal from "@/components/packages/ScheduleNextVisitModal";
 
 export default function PatientWalletTab({ patient }: { patient: Patient }) {
   const { clinicId, currentUser } = useAuthContext();
@@ -39,6 +46,7 @@ export default function PatientWalletTab({ patient }: { patient: Patient }) {
   const [refundPkg, setRefundPkg] = useState<PatientPackage | null>(null);
   const [refundAmount, setRefundAmount] = useState("");
   const [refundReason, setRefundReason] = useState("");
+  const [refundMethod, setRefundMethod] = useState("cash");
   const [refundSubmitting, setRefundSubmitting] = useState(false);
   const [loadingSuggestedAmount, setLoadingSuggestedAmount] = useState(false);
 
@@ -58,6 +66,18 @@ export default function PatientWalletTab({ patient }: { patient: Patient }) {
   >([]);
   const [logClinicianKey, setLogClinicianKey] = useState("");
   const [logSubmitting, setLogSubmitting] = useState(false);
+  // Optional — set alongside Log Session, or left blank and set later from
+  // the Session Checklist's "Schedule Next Visit" action.
+  const [logNextVisitDate, setLogNextVisitDate] = useState("");
+
+  // "Schedule Next Visit" — set/edit when the package's next pending
+  // session is expected, independent of logging a session (works for the
+  // normal front-office checkout flow too, where staff didn't use Log
+  // Session at all). The modal itself is ScheduleNextVisitModal, shared
+  // with front-office-desk.tsx's post-checkout toast action.
+  const [nextVisitPkg, setNextVisitPkg] = useState<PatientPackage | null>(
+    null,
+  );
 
   useEffect(() => {
     loadTransactions();
@@ -115,6 +135,25 @@ export default function PatientWalletTab({ patient }: { patient: Patient }) {
         currentUser.uid,
       );
 
+      // Best-effort, same reasoning as the commission step inside
+      // logStandaloneSession itself — the session is already recorded and
+      // must not be rolled back just because this optional follow-up write
+      // failed.
+      if (logNextVisitDate) {
+        try {
+          await patientPackageService.setNextVisitDate(
+            logSessionPkg.id,
+            new Date(logNextVisitDate),
+            currentUser.uid,
+          );
+        } catch (nextVisitError) {
+          console.error(
+            "Error setting next visit date after logging session:",
+            nextVisitError,
+          );
+        }
+      }
+
       addToast({
         title: "Session Logged",
         description: `1 session of ${logSessionPkg.packageName} recorded for ${clinician.name}.`,
@@ -122,6 +161,7 @@ export default function PatientWalletTab({ patient }: { patient: Patient }) {
       });
       setLogSessionPkg(null);
       setLogClinicianKey("");
+      setLogNextVisitDate("");
       loadPackages();
       loadTransactions();
     } catch (error) {
@@ -133,6 +173,52 @@ export default function PatientWalletTab({ patient }: { patient: Patient }) {
       });
     } finally {
       setLogSubmitting(false);
+    }
+  };
+
+  const handlePrintNextVisitSlip = async (pkg: PatientPackage) => {
+    if (!pkg.nextVisitDate) return;
+    try {
+      const resolvedClinicId = clinicId || pkg.clinicId;
+      const [clinic, layoutConfig] = await Promise.all([
+        clinicService.getClinicById(resolvedClinicId),
+        clinicService.getPrintLayoutConfig(resolvedClinicId),
+      ]);
+      const nextSessionNumber = pkg.usedSessions + 1;
+      const lastCompleted = [...(pkg.sessions || [])]
+        .reverse()
+        .find((s) => s.status === "completed");
+
+      const html = generateNextVisitSlipHTML(
+        {
+          slipNo: pkg.id.slice(0, 8).toUpperCase(),
+          issuedAt: new Date(),
+          patient: {
+            name: patient.name,
+            regNumber: patient.regNumber,
+            mobile: patient.mobile,
+          },
+          packageName: pkg.packageName,
+          completedSessionNumber: pkg.usedSessions > 0 ? pkg.usedSessions : undefined,
+          nextSessionNumber,
+          totalSessions: pkg.totalSessions,
+          nextVisitDate: new Date(pkg.nextVisitDate),
+          performedBy: lastCompleted?.clinicianName,
+          issuedBy: currentUser?.displayName || undefined,
+        },
+        clinic,
+        layoutConfig,
+      );
+
+      printHtmlViaIframe(html);
+    } catch (error) {
+      console.error("Error printing next visit slip:", error);
+      addToast({
+        title: "Could Not Print Slip",
+        description:
+          error instanceof Error ? error.message : "Failed to print the next visit slip.",
+        color: "danger",
+      });
     }
   };
 
@@ -157,6 +243,7 @@ export default function PatientWalletTab({ patient }: { patient: Patient }) {
     setRefundPkg(pkg);
     setRefundReason("");
     setRefundAmount("");
+    setRefundMethod("cash");
     setLoadingSuggestedAmount(true);
     try {
       const pkgSnap = await getDoc(doc(db, "treatmentPackages", pkg.packageId));
@@ -207,19 +294,46 @@ export default function PatientWalletTab({ patient }: { patient: Patient }) {
 
     try {
       setRefundSubmitting(true);
-      await patientPackageService.refundUnusedSessions(
-        refundPkg.id,
-        amountNum,
-        refundReason.trim(),
-        currentUser.uid,
-      );
+      const { walletAdjustmentFailed } =
+        await patientPackageService.refundUnusedSessions(
+          refundPkg.id,
+          amountNum,
+          refundReason.trim(),
+          currentUser.uid,
+          refundMethod,
+        );
+
+      const methodLabel =
+        REFUND_METHOD_OPTIONS.find((o) => o.key === refundMethod)?.label ||
+        refundMethod;
 
       addToast({
         title: "Refund Processed",
-        description: `NPR ${amountNum.toLocaleString()} refunded to wallet.`,
+        description:
+          refundMethod === "wallet"
+            ? `Package closed — NPR ${amountNum.toLocaleString()} stays as wallet credit (already there from the original purchase).`
+            : `NPR ${amountNum.toLocaleString()} refunded (${methodLabel}) — matching wallet credit removed.`,
         color: "success",
       });
-      setCurrentBalance((prev) => prev + amountNum);
+
+      // The full package value was credited to the wallet at purchase, so
+      // the unused portion being refunded is already sitting in the
+      // balance — "wallet" method is a no-op here (nothing to add); any
+      // other method needs that matching credit removed, which the
+      // service already did server-side (unless walletAdjustmentFailed).
+      if (refundMethod !== "wallet" && !walletAdjustmentFailed) {
+        setCurrentBalance((prev) => prev - amountNum);
+      }
+
+      if (walletAdjustmentFailed) {
+        addToast({
+          title: "Wallet Balance Not Fully Corrected",
+          description: `Could not remove the matching NPR ${amountNum.toLocaleString()} wallet credit — the patient's balance may be too low (they may have already spent some of it elsewhere). Please review their wallet manually.`,
+          color: "warning",
+          duration: 10000,
+        });
+      }
+
       setRefundPkg(null);
       loadTransactions();
       loadPackages();
@@ -399,6 +513,7 @@ export default function PatientWalletTab({ patient }: { patient: Patient }) {
                         onClick={() => {
                           setLogSessionPkg(pkg);
                           setLogClinicianKey("");
+                          setLogNextVisitDate("");
                         }}
                       >
                         Log Session
@@ -470,49 +585,100 @@ export default function PatientWalletTab({ patient }: { patient: Patient }) {
                         Session Checklist
                       </span>
                       <div className="space-y-1.5 max-h-32 overflow-y-auto pr-1 custom-scrollbar">
-                        {pkg.sessions.map((session, idx) => (
-                          <div
-                            key={idx}
-                            className="flex justify-between items-center text-[11px] bg-surface/80 rounded px-2.5 py-1.5 border border-border-base/30"
-                          >
-                            <div className="flex items-center gap-2">
-                              <span className="text-text-main font-semibold">
-                                Ticket #{session.sessionNumber}
-                              </span>
-                              <span
-                                className={`text-[9px] uppercase px-1.5 py-0.5 rounded border ${
-                                  session.status === "completed"
-                                    ? "bg-primary/10 text-primary border-primary/20"
-                                    : session.status === "in-progress"
-                                      ? "bg-orange-50 text-orange-600 border-orange-200"
-                                      : "bg-surface text-text-muted border-border-base"
-                                }`}
-                              >
-                                {session.status}
-                              </span>
-                            </div>
-                            {session.status === "completed" &&
-                              session.consumedAt && (
-                                <span className="text-text-muted flex items-center gap-1.5">
-                                  <IoTimeOutline className="w-3 h-3" />
-                                  {new Date(
-                                    session.consumedAt,
-                                  ).toLocaleDateString()}
-                                  {session.clinicianName && (
-                                    <>
-                                      <span className="w-1 h-1 rounded-full bg-border-base mx-0.5" />
-                                      {session.clinicianName}
-                                    </>
+                        {pkg.sessions.map((session, idx) => {
+                          const isNextUp =
+                            session.status === "pending" &&
+                            idx === pkg.usedSessions;
+
+                          return (
+                            <div
+                              key={idx}
+                              className={`rounded px-2.5 py-1.5 border text-[11px] ${
+                                isNextUp
+                                  ? "bg-primary/5 border-primary/30"
+                                  : "bg-surface/80 border-border-base/30"
+                              }`}
+                            >
+                              <div className="flex justify-between items-center">
+                                <div className="flex items-center gap-2">
+                                  <span className="text-text-main font-semibold">
+                                    Ticket #{session.sessionNumber}
+                                  </span>
+                                  <span
+                                    className={`text-[9px] uppercase px-1.5 py-0.5 rounded border ${
+                                      session.status === "completed"
+                                        ? "bg-primary/10 text-primary border-primary/20"
+                                        : session.status === "in-progress"
+                                          ? "bg-orange-50 text-orange-600 border-orange-200"
+                                          : "bg-surface text-text-muted border-border-base"
+                                    }`}
+                                  >
+                                    {session.status}
+                                  </span>
+                                </div>
+                                {session.status === "completed" &&
+                                  session.consumedAt && (
+                                    <span className="text-text-muted flex items-center gap-1.5">
+                                      <IoTimeOutline className="w-3 h-3" />
+                                      {new Date(
+                                        session.consumedAt,
+                                      ).toLocaleDateString()}
+                                      {session.clinicianName && (
+                                        <>
+                                          <span className="w-1 h-1 rounded-full bg-border-base mx-0.5" />
+                                          {session.clinicianName}
+                                        </>
+                                      )}
+                                    </span>
                                   )}
-                                </span>
+                                {session.status === "in-progress" && (
+                                  <span className="text-orange-500 flex items-center gap-1.5 italic">
+                                    Currently with Doctor/Expert
+                                  </span>
+                                )}
+                              </div>
+                              {isNextUp && (
+                                <div className="flex justify-between items-center mt-1.5 pt-1.5 border-t border-primary/20">
+                                  {pkg.nextVisitDate ? (
+                                    <span className="text-primary font-semibold flex items-center gap-1.5">
+                                      <IoCalendarOutline className="w-3 h-3" />
+                                      Next visit:{" "}
+                                      {new Date(
+                                        pkg.nextVisitDate,
+                                      ).toLocaleDateString()}
+                                    </span>
+                                  ) : (
+                                    <span className="text-text-muted italic">
+                                      No next visit date set
+                                    </span>
+                                  )}
+                                  <div className="flex items-center gap-2">
+                                    <button
+                                      className="text-primary font-semibold underline-offset-2 hover:underline"
+                                      type="button"
+                                      onClick={() => setNextVisitPkg(pkg)}
+                                    >
+                                      {pkg.nextVisitDate ? "Edit" : "Schedule"}
+                                    </button>
+                                    {pkg.nextVisitDate && (
+                                      <button
+                                        className="text-primary flex items-center gap-1 font-semibold underline-offset-2 hover:underline"
+                                        title="Print next visit slip"
+                                        type="button"
+                                        onClick={() =>
+                                          handlePrintNextVisitSlip(pkg)
+                                        }
+                                      >
+                                        <IoPrintOutline className="w-3 h-3" />
+                                        Print
+                                      </button>
+                                    )}
+                                  </div>
+                                </div>
                               )}
-                            {session.status === "in-progress" && (
-                              <span className="text-orange-500 flex items-center gap-1.5 italic">
-                                Currently with Doctor/Expert
-                              </span>
-                            )}
-                          </div>
-                        ))}
+                            </div>
+                          );
+                        })}
                       </div>
                     </div>
                   ) : (
@@ -806,6 +972,26 @@ export default function PatientWalletTab({ patient }: { patient: Patient }) {
                   </optgroup>
                 </select>
               </div>
+              {logSessionPkg.usedSessions + 1 < logSessionPkg.totalSessions && (
+                <div>
+                  <label className="text-[12px] font-medium text-text-muted mb-1 block">
+                    Next Visit Date (optional)
+                  </label>
+                  <input
+                    className="w-full px-3 py-2 text-[13px] border border-border-base rounded focus:outline-none focus:border-primary bg-white"
+                    min={new Date().toISOString().slice(0, 10)}
+                    type="date"
+                    value={logNextVisitDate}
+                    onChange={(e) => setLogNextVisitDate(e.target.value)}
+                  />
+                  <p className="text-[10.5px] text-text-muted mt-1">
+                    When the patient should come back for session{" "}
+                    {logSessionPkg.usedSessions + 2} of{" "}
+                    {logSessionPkg.totalSessions}. Can also be set later from
+                    the Session Checklist.
+                  </p>
+                </div>
+              )}
               <div className="flex justify-end gap-2 pt-2">
                 <Button
                   color="default"
@@ -827,6 +1013,21 @@ export default function PatientWalletTab({ patient }: { patient: Patient }) {
             </form>
           </div>
         </div>
+      )}
+
+      {/* Schedule Next Visit Modal */}
+      {nextVisitPkg && (
+        <ScheduleNextVisitModal
+          clinicId={clinicId}
+          patient={{
+            name: patient.name,
+            regNumber: patient.regNumber,
+            mobile: patient.mobile,
+          }}
+          pkg={nextVisitPkg}
+          onClose={() => setNextVisitPkg(null)}
+          onScheduled={loadPackages}
+        />
       )}
 
       {/* Refund Unused Sessions Modal */}
@@ -869,6 +1070,27 @@ export default function PatientWalletTab({ patient }: { patient: Patient }) {
                 <p className="text-[11px] text-text-muted mt-1">
                   Suggested amount based on unused sessions — editable for a
                   partial/negotiated refund.
+                </p>
+              </div>
+              <div>
+                <label className="text-[12px] font-medium text-text-muted mb-1 block">
+                  Refund Method <span className="text-red-500">*</span>
+                </label>
+                <select
+                  className="w-full h-9 px-3 text-[13px] border border-border-base rounded focus:outline-none focus:border-primary bg-surface"
+                  value={refundMethod}
+                  onChange={(e) => setRefundMethod(e.target.value)}
+                >
+                  {REFUND_METHOD_OPTIONS.map((opt) => (
+                    <option key={opt.key} value={opt.key}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+                <p className="text-[11px] text-text-muted mt-1">
+                  How the amount is actually being given back. Choose
+                  "Wallet credit" to leave it as spendable credit at this
+                  clinic instead of handing back cash/card.
                 </p>
               </div>
               <div>

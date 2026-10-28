@@ -1,10 +1,11 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.smsQuotaReset = exports.smsScheduler = exports.smsTester = exports.irdProxy = exports.setUserAccountDisabled = exports.firestoreBackup = void 0;
+exports.smsQuotaReset = exports.smsScheduler = exports.smsTester = exports.irdProxy = exports.deleteUserAccount = exports.setUserAccountDisabled = exports.firestoreBackup = void 0;
 const https_1 = require("firebase-functions/v2/https");
 const scheduler_1 = require("firebase-functions/v2/scheduler");
 const logger = require("firebase-functions/logger");
-const admin = require("firebase-admin");
+const auth_1 = require("firebase-admin/auth");
+const firestore_1 = require("firebase-admin/firestore");
 const axios_1 = require("axios");
 const smsService_1 = require("./smsService");
 // ==========================================
@@ -25,9 +26,12 @@ var firestoreBackup_1 = require("./firestoreBackup");
 Object.defineProperty(exports, "firestoreBackup", { enumerable: true, get: function () { return firestoreBackup_1.firestoreBackup; } });
 // Disables/revokes a deactivated staff login's Firebase Auth account —
 // the server-side enforcement point Staff & User Management's "Deactivate"
-// action didn't have. See userAccountControl.ts.
+// action didn't have. Permanently deletes a login (Auth account + Firestore
+// user doc + role assignments) for the "Delete" action. See
+// userAccountControl.ts.
 var userAccountControl_1 = require("./userAccountControl");
 Object.defineProperty(exports, "setUserAccountDisabled", { enumerable: true, get: function () { return userAccountControl_1.setUserAccountDisabled; } });
+Object.defineProperty(exports, "deleteUserAccount", { enumerable: true, get: function () { return userAccountControl_1.deleteUserAccount; } });
 const ALLOWED_IRD_HOSTS = ["https://cbapi.ird.gov.np"];
 exports.irdProxy = (0, https_1.onRequest)({ cors: true }, async (req, res) => {
     try {
@@ -44,7 +48,7 @@ exports.irdProxy = (0, https_1.onRequest)({ cors: true }, async (req, res) => {
             return;
         }
         try {
-            await admin.auth().verifyIdToken(authHeader.substring(7));
+            await (0, auth_1.getAuth)().verifyIdToken(authHeader.substring(7));
         }
         catch (authErr) {
             res
@@ -298,7 +302,7 @@ exports.smsQuotaReset = (0, scheduler_1.onSchedule)({ schedule: "0 0 * * *", tim
                 batch.update(doc.ref, {
                     currentDailySMS: 0,
                     lastResetDate: today,
-                    updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+                    updatedAt: firestore_1.FieldValue.serverTimestamp(),
                 });
             }
             await batch.commit();

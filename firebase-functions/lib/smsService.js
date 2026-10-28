@@ -1,10 +1,11 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.SMSService = exports.db = void 0;
-const admin = require("firebase-admin");
+const app_1 = require("firebase-admin/app");
+const firestore_1 = require("firebase-admin/firestore");
 const axios_1 = require("axios");
-admin.initializeApp();
-exports.db = admin.firestore();
+(0, app_1.initializeApp)();
+exports.db = (0, firestore_1.getFirestore)();
 class SMSService {
     constructor() {
         this.apiKey = process.env.SMS_API_KEY || "";

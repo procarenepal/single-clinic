@@ -33,7 +33,13 @@ export default function ForgotPasswordPage() {
             setErrorMessage("Invalid email address format.");
             break;
           case "auth/user-not-found":
-            setErrorMessage("No active account found with this email address.");
+            // Showing the same "Check Your Inbox" success state regardless
+            // of whether the account exists, matching Firebase's own
+            // email-enumeration-protection behavior — a distinct "no
+            // account found" message let anyone outside the clinic probe
+            // candidate addresses and learn which ones are real staff
+            // logins, one guess at a time.
+            setIsSubmitted(true);
             break;
           case "auth/too-many-requests":
             setErrorMessage(

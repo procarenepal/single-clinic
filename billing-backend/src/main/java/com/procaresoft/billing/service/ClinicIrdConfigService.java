@@ -5,8 +5,10 @@ import com.procaresoft.billing.dto.ClinicIrdConfigResponseDto;
 import com.procaresoft.billing.model.ClinicIrdConfig;
 import com.procaresoft.billing.repository.ClinicIrdConfigRepository;
 import lombok.RequiredArgsConstructor;
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.server.ResponseStatusException;
 
 import java.util.Optional;
 
@@ -56,7 +58,21 @@ public class ClinicIrdConfigService {
             config.setIrdApiPassword(request.getIrdApiPassword());
         }
 
-        repository.save(config);
+        try {
+            repository.save(config);
+        } catch (org.springframework.dao.DataIntegrityViolationException e) {
+            // Same read-then-write race InvoiceCreationService guards
+            // against above — only matters the very first time a clinic
+            // saves IRD config (once the row exists, findByClinicId above
+            // finds it and this becomes an UPDATE, not an INSERT). Two
+            // concurrent first-saves (a double-submit on this form) could
+            // both see Optional.empty() and both attempt to INSERT, but
+            // only one can win the clinic_id unique constraint. A clean
+            // 409 instead of an opaque 500 — the client's retry re-reads
+            // the now-existing row and updates it instead.
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "This clinic's IRD config was already created by a concurrent request — please retry.");
+        }
         return getConfigView(clinicId);
     }
 }

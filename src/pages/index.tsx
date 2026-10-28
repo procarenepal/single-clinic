@@ -30,12 +30,22 @@ import {
 import BeforeAfterGallery from "@/components/BeforeAfterGallery";
 import MeetTheTeam from "@/components/MeetTheTeam";
 import { resolveHomepageIcon } from "@/utils/homepageIcons";
+import {
+  EYEBROW,
+  HERO_HEADING,
+  SECTION_HEADING,
+  SMALL_SERIF_HEADING,
+  CTA_HEADING,
+  BODY_LARGE,
+  BODY,
+  TEXT,
+  TEXT_MUTED,
+  PRIMARY,
+} from "@/components/landing/typography";
 
 // Shared brand gradient used for icon badges throughout the landing page.
 const BRAND_GRADIENT =
   "linear-gradient(135deg, rgb(var(--color-primary)) 0%, color-mix(in srgb, rgb(var(--color-primary)) 70%, #a78bfa) 100%)";
-// Editorial display serif for headlines — loaded in index.html, scoped to this page only.
-const SERIF = { fontFamily: "'Fraunces', serif" };
 
 /** A link whose target comes from editable content: a site path, an https:// URL or a #anchor. */
 function SmartLink({
@@ -93,12 +103,7 @@ function Eyebrow({
         className="w-1.5 h-1.5 rounded-full flex-shrink-0"
         style={{ background: "rgb(var(--color-primary))" }}
       />
-      <span
-        className="text-xs font-bold uppercase tracking-widest"
-        style={{ color: "rgb(var(--color-primary))" }}
-      >
-        {children}
-      </span>
+      <span className={`${EYEBROW} ${PRIMARY}`}>{children}</span>
     </div>
   );
 }
@@ -212,31 +217,15 @@ export default function IndexPage() {
               <Eyebrow>{content.hero.eyebrow}</Eyebrow>
             </div>
 
-            <h1
-              className="text-4xl sm:text-5xl lg:text-6xl mb-6 leading-[1.08] tracking-tight"
-              style={{
-                ...SERIF,
-                fontWeight: 600,
-                color: "rgb(var(--color-text))",
-              }}
-            >
+            <h1 className={`${HERO_HEADING} mb-6 ${TEXT}`}>
               {heroTitleLead}
               {heroTitleLead && " "}
-              <span
-                style={{
-                  fontStyle: "italic",
-                  fontWeight: 500,
-                  color: "rgb(var(--color-primary))",
-                }}
-              >
+              <span className={`italic font-medium ${PRIMARY}`}>
                 {heroTitleAccent}
               </span>
             </h1>
 
-            <p
-              className="text-base lg:text-lg leading-relaxed mb-8"
-              style={{ color: "rgb(var(--color-text-muted))" }}
-            >
+            <p className={`${BODY_LARGE} mb-8 ${TEXT_MUTED}`}>
               {content.hero.subtitle}
             </p>
 
@@ -522,20 +511,10 @@ export default function IndexPage() {
                   <div className="flex justify-center lg:justify-start">
                     <Eyebrow plain>{content.servicesSection.eyebrow}</Eyebrow>
                   </div>
-                  <h2
-                    className="text-3xl sm:text-4xl lg:text-[2.6rem] mb-3 leading-tight tracking-tight"
-                    style={{
-                      ...SERIF,
-                      fontWeight: 600,
-                      color: "rgb(var(--color-text))",
-                    }}
-                  >
+                  <h2 className={`${SECTION_HEADING} mb-3 ${TEXT}`}>
                     {content.servicesSection.title}
                   </h2>
-                  <p
-                    className="text-sm sm:text-base leading-relaxed"
-                    style={{ color: "rgb(var(--color-text-muted))" }}
-                  >
+                  <p className={`${BODY} ${TEXT_MUTED}`}>
                     {content.servicesSection.subtitle}
                   </p>
                 </div>
@@ -689,29 +668,15 @@ export default function IndexPage() {
                 <div className="flex justify-center lg:justify-start">
                   <Eyebrow plain>{content.whyChoose.eyebrow}</Eyebrow>
                 </div>
-                <h2
-                  className="text-3xl sm:text-4xl leading-[1.1] tracking-tight mb-4"
-                  style={{
-                    ...SERIF,
-                    fontWeight: 600,
-                    color: "rgb(var(--color-text))",
-                  }}
-                >
+                <h2 className={`${SECTION_HEADING} mb-4 ${TEXT}`}>
                   {content.whyChoose.title}
                   <br />
-                  <span
-                    style={{
-                      fontStyle: "italic",
-                      fontWeight: 500,
-                      color: "rgb(var(--color-primary))",
-                    }}
-                  >
+                  <span className={`italic font-medium ${PRIMARY}`}>
                     {content.whyChoose.accent}
                   </span>
                 </h2>
                 <p
-                  className="text-sm leading-relaxed mb-6 max-w-sm mx-auto lg:mx-0"
-                  style={{ color: "rgb(var(--color-text-muted))" }}
+                  className={`${BODY} mb-6 max-w-sm mx-auto lg:mx-0 ${TEXT_MUTED}`}
                 >
                   {content.whyChoose.description}
                 </p>
@@ -832,10 +797,7 @@ export default function IndexPage() {
                     >
                       {content.promo.badge}
                     </span>
-                    <h2
-                      className="text-lg sm:text-2xl lg:text-4xl mb-2 sm:mb-4 leading-tight"
-                      style={{ ...SERIF, fontWeight: 600 }}
-                    >
+                    <h2 className="font-serif font-semibold text-lg sm:text-2xl lg:text-4xl mb-2 sm:mb-4 leading-tight">
                       {content.promo.title}
                     </h2>
                     <p className="text-xs sm:text-sm text-white/80 mb-4 sm:mb-7 leading-relaxed hidden sm:block">
@@ -877,20 +839,10 @@ export default function IndexPage() {
                 <div className="flex justify-center lg:justify-start">
                   <Eyebrow>{content.processSection.eyebrow}</Eyebrow>
                 </div>
-                <h2
-                  className="text-3xl sm:text-4xl lg:text-5xl mb-4 leading-tight tracking-tight"
-                  style={{
-                    ...SERIF,
-                    fontWeight: 600,
-                    color: "rgb(var(--color-text))",
-                  }}
-                >
+                <h2 className={`${SECTION_HEADING} mb-4 ${TEXT}`}>
                   {content.processSection.title}
                 </h2>
-                <p
-                  className="text-sm sm:text-base"
-                  style={{ color: "rgb(var(--color-text-muted))" }}
-                >
+                <p className={`${BODY} ${TEXT_MUTED}`}>
                   {content.processSection.subtitle}
                 </p>
               </Reveal>
@@ -904,12 +856,7 @@ export default function IndexPage() {
                   >
                     <span
                       aria-hidden="true"
-                      className="absolute -top-4 -left-1 text-[100px] leading-none select-none pointer-events-none opacity-[0.05]"
-                      style={{
-                        ...SERIF,
-                        fontWeight: 700,
-                        color: "rgb(var(--color-text))",
-                      }}
+                      className={`absolute -top-4 -left-1 font-serif font-bold text-[100px] leading-none select-none pointer-events-none opacity-[0.05] ${TEXT}`}
                     >
                       {item.step}
                     </span>
@@ -951,22 +898,10 @@ export default function IndexPage() {
                       />
                     </div>
 
-                    <h4
-                      className="text-lg mb-2"
-                      style={{
-                        ...SERIF,
-                        fontWeight: 600,
-                        color: "rgb(var(--color-text))",
-                      }}
-                    >
+                    <h4 className={`${SMALL_SERIF_HEADING} mb-2 ${TEXT}`}>
                       {item.title}
                     </h4>
-                    <p
-                      className="text-sm leading-relaxed"
-                      style={{ color: "rgb(var(--color-text-muted))" }}
-                    >
-                      {item.desc}
-                    </p>
+                    <p className={`${BODY} ${TEXT_MUTED}`}>{item.desc}</p>
                   </Reveal>
                 ))}
               </div>
@@ -1045,20 +980,10 @@ export default function IndexPage() {
                 <div className="flex justify-center lg:justify-start">
                   <Eyebrow>{content.precisionSection.eyebrow}</Eyebrow>
                 </div>
-                <h2
-                  className="text-3xl sm:text-4xl lg:text-5xl mb-5 tracking-tight leading-[1.1]"
-                  style={{
-                    ...SERIF,
-                    fontWeight: 600,
-                    color: "rgb(var(--color-text))",
-                  }}
-                >
+                <h2 className={`${SECTION_HEADING} mb-5 ${TEXT}`}>
                   {content.precisionSection.title}
                 </h2>
-                <p
-                  className="text-sm sm:text-base leading-relaxed mb-5 lg:mb-10"
-                  style={{ color: "rgb(var(--color-text-muted))" }}
-                >
+                <p className={`${BODY} mb-5 lg:mb-10 ${TEXT_MUTED}`}>
                   {content.precisionSection.description}
                 </p>
 
@@ -1125,20 +1050,10 @@ export default function IndexPage() {
                 <div className="flex justify-center lg:justify-start">
                   <Eyebrow>{content.testimonialsSection.eyebrow}</Eyebrow>
                 </div>
-                <h2
-                  className="text-3xl sm:text-4xl lg:text-5xl mb-3 leading-tight tracking-tight"
-                  style={{
-                    ...SERIF,
-                    fontWeight: 600,
-                    color: "rgb(var(--color-text))",
-                  }}
-                >
+                <h2 className={`${SECTION_HEADING} mb-3 ${TEXT}`}>
                   {content.testimonialsSection.title}
                 </h2>
-                <p
-                  className="text-sm sm:text-base"
-                  style={{ color: "rgb(var(--color-text-muted))" }}
-                >
+                <p className={`${BODY} ${TEXT_MUTED}`}>
                   {content.testimonialsSection.subtitle}
                 </p>
               </Reveal>
@@ -1163,11 +1078,7 @@ export default function IndexPage() {
                         {/* Decorative quote mark */}
                         <span
                           aria-hidden="true"
-                          className="absolute top-0 right-4 sm:right-6 text-[100px] sm:text-[140px] leading-none select-none pointer-events-none"
-                          style={{
-                            ...SERIF,
-                            color: "rgba(var(--color-primary),0.06)",
-                          }}
+                          className="absolute top-0 right-4 sm:right-6 font-serif text-[100px] sm:text-[140px] leading-none select-none pointer-events-none text-[rgba(var(--color-primary),0.06)]"
                         >
                           "
                         </span>
@@ -1184,13 +1095,7 @@ export default function IndexPage() {
                           </div>
 
                           <p
-                            className="text-base sm:text-lg lg:text-2xl leading-relaxed mb-5 sm:mb-8"
-                            style={{
-                              ...SERIF,
-                              fontStyle: "italic",
-                              fontWeight: 500,
-                              color: "rgb(var(--color-text))",
-                            }}
+                            className={`font-serif italic font-medium text-base sm:text-lg lg:text-2xl leading-relaxed mb-5 sm:mb-8 ${TEXT}`}
                           >
                             "{t.text}"
                           </p>
@@ -1268,14 +1173,7 @@ export default function IndexPage() {
                 <div className="flex justify-center lg:justify-start">
                   <Eyebrow>{content.contact.eyebrow}</Eyebrow>
                 </div>
-                <h2
-                  className="text-3xl sm:text-4xl lg:text-5xl mb-8 lg:mb-10 tracking-tight leading-tight"
-                  style={{
-                    ...SERIF,
-                    fontWeight: 600,
-                    color: "rgb(var(--color-text))",
-                  }}
-                >
+                <h2 className={`${SECTION_HEADING} mb-8 lg:mb-10 ${TEXT}`}>
                   {content.contact.title}
                 </h2>
 
@@ -1435,10 +1333,7 @@ export default function IndexPage() {
                   <p className="text-xs font-bold uppercase tracking-widest mb-3 sm:mb-5 opacity-75">
                     {content.cta.eyebrow}
                   </p>
-                  <h2
-                    className="text-3xl sm:text-4xl lg:text-6xl mb-3 sm:mb-6 tracking-tight leading-[1.05]"
-                    style={{ ...SERIF, fontWeight: 600 }}
-                  >
+                  <h2 className={`${CTA_HEADING} mb-3 sm:mb-6`}>
                     {content.cta.title}
                   </h2>
                   <p className="text-sm sm:text-base text-white/90 mb-5 sm:mb-10 leading-relaxed">

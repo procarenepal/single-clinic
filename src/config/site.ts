@@ -3,7 +3,7 @@ export type SiteConfig = typeof siteConfig;
 export const siteConfig = {
   name: "HSC Laser Hospital",
   description:
-    "Kathmandu's premier destination for advanced laser therapies, authentic Korean aesthetic excellence, and specialized dermatological care.",
+    "Hair & Skin Care Laser Hospital — dermatology, laser hair reduction, and aesthetic treatments in Itahari, Nepal.",
   navItems: [
     {
       label: "Home",
@@ -41,7 +41,7 @@ export const siteConfig = {
     login: "/login",
     support: "/support",
     contact: "/contact",
-    phone: "+977 986-0577865",
-    email: "procarenepal@gmail.com",
+    phone: "+977 970-6127862",
+    email: "hsclaserhospitals@gmail.com",
   },
 };

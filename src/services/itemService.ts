@@ -9,6 +9,7 @@ import {
   where,
   orderBy,
   Timestamp,
+  runTransaction,
 } from "firebase/firestore";
 
 import { db } from "../config/firebase";
@@ -168,6 +169,117 @@ export const itemService = {
       console.error("Error updating item:", error);
       throw error;
     }
+  },
+
+  /**
+   * Issue stock out of a general-inventory item. Re-reads the item's
+   * quantity fresh inside a transaction and re-validates availability
+   * there — not against whatever quantity the caller's own (possibly
+   * stale, one-shot-fetched) component state last saw — so two issues
+   * racing on the same item can't both pass an availability check against
+   * the same stale number and together issue more than was ever in stock.
+   */
+  async issueStock(id: string, issuedQty: number): Promise<{ newQuantity: number }> {
+    return runTransaction(db, async (transaction) => {
+      const ref = doc(db, ITEMS_COLLECTION, id);
+      const snap = await transaction.get(ref);
+
+      if (!snap.exists()) {
+        throw new Error("Item not found");
+      }
+
+      const current = snap.data().quantity || 0;
+
+      if (current < issuedQty) {
+        throw new Error(
+          `Insufficient quantity. Available: ${current}, Requested: ${issuedQty}`,
+        );
+      }
+
+      const newQuantity = current - issuedQty;
+
+      transaction.update(ref, { quantity: newQuantity, updatedAt: Timestamp.now() });
+
+      return { newQuantity };
+    });
+  },
+
+  /**
+   * Add stock to a general-inventory item (a refill/purchase), blending
+   * the new unit price into a weighted-average purchasePrice. Re-reads
+   * quantity AND purchasePrice fresh inside the transaction — the
+   * weighted-average math itself depends on the pre-refill quantity, so a
+   * stale read would silently compute the wrong blended price as well as
+   * the wrong new total, not just lose a concurrent change.
+   */
+  async refillStock(
+    id: string,
+    addedQty: number,
+    addedUnitPrice: number,
+    purchaseDate: Date,
+  ): Promise<{ newQuantity: number; blendedPrice: number }> {
+    return runTransaction(db, async (transaction) => {
+      const ref = doc(db, ITEMS_COLLECTION, id);
+      const snap = await transaction.get(ref);
+
+      if (!snap.exists()) {
+        throw new Error("Item not found");
+      }
+
+      const data = snap.data();
+      const oldQty = data.quantity || 0;
+      const oldPrice = data.purchasePrice || 0;
+      const newQuantity = oldQty + addedQty;
+      const blendedPrice = Math.round(
+        (oldQty * oldPrice + addedQty * addedUnitPrice) / (newQuantity || 1),
+      );
+
+      transaction.update(ref, {
+        quantity: newQuantity,
+        purchasePrice: blendedPrice,
+        purchaseDate: Timestamp.fromDate(purchaseDate),
+        updatedAt: Timestamp.now(),
+      });
+
+      return { newQuantity, blendedPrice };
+    });
+  },
+
+  /**
+   * Return previously-issued stock back onto a general-inventory item.
+   * Re-reads quantity fresh — see issueStock for why. `markDamaged` only
+   * ever moves condition toward "damaged"; it never writes condition back
+   * to its prior value, since that value wasn't re-read here and may have
+   * changed independently.
+   */
+  async returnStock(
+    id: string,
+    returnedQty: number,
+    markDamaged: boolean,
+  ): Promise<{ newQuantity: number }> {
+    return runTransaction(db, async (transaction) => {
+      const ref = doc(db, ITEMS_COLLECTION, id);
+      const snap = await transaction.get(ref);
+
+      if (!snap.exists()) {
+        throw new Error("Item not found");
+      }
+
+      const current = snap.data().quantity || 0;
+      const newQuantity = current + returnedQty;
+      const updates: Record<string, any> = {
+        quantity: newQuantity,
+        updatedAt: Timestamp.now(),
+      };
+
+      if (markDamaged) {
+        updates.condition = "damaged";
+      }
+
+      transaction.update(ref, updates);
+
+      return { newQuantity };
+    });
   },
 
   /**

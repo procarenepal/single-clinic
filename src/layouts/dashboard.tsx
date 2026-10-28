@@ -18,6 +18,7 @@ import { useAuthContext } from "@/context/AuthContext";
 import { useNavigation } from "@/hooks/useNavigation";
 import { useTheme } from "@/context/ThemeContext";
 import { DashboardHeader } from "@/components/dashboard-header";
+import { Breadcrumbs } from "@/components/Breadcrumbs";
 import { NavItem } from "@/services/navigationService";
 import { prefetchChunks } from "@/utils/prefetchRoutes";
 // Custom UI components — no HeroUI
@@ -65,9 +66,35 @@ export default function DashboardLayout({ children }: DashboardLayoutProps) {
     return () => unsubscribe();
   }, [clinicId]);
 
-  // Listen to pending web appointments for notification badge
+  // Listen to pending web appointments for notification badge.
+  //
+  // The badge counts website bookings still awaiting confirmation (status
+  // "scheduled"), which are only actionable around the present: a request for
+  // a date more than a week gone can no longer be confirmed, while the
+  // trailing week keeps an after-hours / weekend / holiday booking visible on
+  // the next working day. So the listener is bounded to
+  // [today − 7 days, today + 2 years). The forward edge exists only because
+  // the service's range needs a finite end; two years is past any real
+  // booking horizon yet still surfaces a typo'd year. Unbounded, this
+  // session-long listener streamed every appointment the clinic has ever
+  // created and re-delivered all of it to every open tab on any single
+  // appointment write. The bounded query uses the existing
+  // (clinicId, appointmentDate DESC) composite index — the same shape the
+  // front-office desk already runs. The window is anchored at subscribe
+  // time; a session left open past midnight drifts a day at either edge,
+  // which is harmless here.
   useEffect(() => {
     if (!clinicId && !userData?.role?.includes("owner")) return;
+
+    const todayStart = new Date();
+
+    todayStart.setHours(0, 0, 0, 0);
+    const start = new Date(todayStart);
+
+    start.setDate(start.getDate() - 7);
+    const end = new Date(todayStart);
+
+    end.setFullYear(end.getFullYear() + 2);
 
     const unsubscribe = appointmentService.subscribeToClinicAppointments(
       clinicId,
@@ -82,7 +109,8 @@ export default function DashboardLayout({ children }: DashboardLayoutProps) {
       },
       (error) => {
         console.error("Error listening to pending appointments:", error);
-      }
+      },
+      { start, end },
     );
 
     return () => unsubscribe();
@@ -349,7 +377,7 @@ export default function DashboardLayout({ children }: DashboardLayoutProps) {
   };
 
   return (
-    <div className="flex flex-col h-screen bg-bg print:!h-auto print:!bg-white print:!block print:!w-full print:!max-w-none">
+    <div className="dashboard-shell flex flex-col h-screen bg-bg print:!h-auto print:!bg-white print:!block print:!w-full print:!max-w-none">
       {/* ── Top header ──────────────────────────────────────────────────── */}
       <div className="print:hidden">
         <DashboardHeader
@@ -483,6 +511,7 @@ export default function DashboardLayout({ children }: DashboardLayoutProps) {
               initial={{ opacity: 0, y: 10 }}
               transition={{ duration: 0.4, ease: "easeOut" }}
             >
+              {!loading && <Breadcrumbs navItems={navItems} />}
               {children}
             </motion.div>
           </div>

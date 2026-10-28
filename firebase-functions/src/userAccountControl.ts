@@ -1,6 +1,7 @@
 import { onRequest } from "firebase-functions/v2/https";
 import * as logger from "firebase-functions/logger";
-import * as admin from "firebase-admin";
+import { getAuth } from "firebase-admin/auth";
+import { getFirestore } from "firebase-admin/firestore";
 
 /**
  * Deactivating a staff/doctor/expert login (userService.deactivateUser,
@@ -54,7 +55,7 @@ export const setUserAccountDisabled = onRequest(
       let callerUid: string;
 
       try {
-        const decoded = await admin.auth().verifyIdToken(authHeader.substring(7));
+        const decoded = await getAuth().verifyIdToken(authHeader.substring(7));
 
         callerUid = decoded.uid;
       } catch {
@@ -89,7 +90,7 @@ export const setUserAccountDisabled = onRequest(
         return;
       }
 
-      const db = admin.firestore();
+      const db = getFirestore();
       const [callerSnap, targetSnap] = await Promise.all([
         db.collection("users").doc(callerUid).get(),
         db.collection("users").doc(userId).get(),
@@ -122,10 +123,10 @@ export const setUserAccountDisabled = onRequest(
         return;
       }
 
-      await admin.auth().updateUser(userId, { disabled });
+      await getAuth().updateUser(userId, { disabled });
 
       if (disabled) {
-        await admin.auth().revokeRefreshTokens(userId);
+        await getAuth().revokeRefreshTokens(userId);
       }
 
       logger.info("setUserAccountDisabled: updated", {
@@ -139,6 +140,146 @@ export const setUserAccountDisabled = onRequest(
       const message = error instanceof Error ? error.message : String(error);
 
       logger.error("setUserAccountDisabled: failed", { message });
+      res.status(500).json({ success: false, message });
+    }
+  },
+);
+
+/**
+ * Permanently deletes a staff/doctor/expert LOGIN — the Firebase Auth
+ * account, their `users/{uid}` Firestore doc, and their
+ * `user_role_assignments` rows. Deliberately does NOT touch the separate
+ * `doctors`/`experts` clinical profile (see userService's
+ * syncClinicalProfileActiveStatus doc comment on why those are independent
+ * records): a clinical profile's appointment/commission/visit history
+ * needs to survive the person's login being removed, same as it already
+ * survives deactivation.
+ *
+ * Done server-side in one call via the Admin SDK rather than split across
+ * client Firestore writes + this function, so there's no window where the
+ * Auth account is gone but the Firestore doc lingers (or vice versa) from
+ * a partial client-side failure.
+ */
+export const deleteUserAccount = onRequest(
+  { cors: true },
+  async (req, res) => {
+    try {
+      if (req.method !== "POST") {
+        res.status(405).json({ success: false, message: "Method not allowed" });
+
+        return;
+      }
+
+      const authHeader = req.headers.authorization || "";
+
+      if (!authHeader.startsWith("Bearer ")) {
+        res.status(401).json({
+          success: false,
+          message: "Missing or invalid Authorization header",
+        });
+
+        return;
+      }
+
+      let callerUid: string;
+
+      try {
+        const decoded = await getAuth().verifyIdToken(authHeader.substring(7));
+
+        callerUid = decoded.uid;
+      } catch {
+        res.status(401).json({ success: false, message: "Invalid or expired token" });
+
+        return;
+      }
+
+      const { userId } = req.body || {};
+
+      if (!userId || typeof userId !== "string") {
+        res.status(400).json({
+          success: false,
+          message: "Missing or invalid userId",
+        });
+
+        return;
+      }
+
+      if (userId === callerUid) {
+        // Deleting your own account through this path could lock the
+        // clinic out with nobody left able to administer it.
+        res.status(400).json({
+          success: false,
+          message: "You cannot delete your own account",
+        });
+
+        return;
+      }
+
+      const db = getFirestore();
+      const [callerSnap, targetSnap] = await Promise.all([
+        db.collection("users").doc(callerUid).get(),
+        db.collection("users").doc(userId).get(),
+      ]);
+
+      if (!callerSnap.exists) {
+        res.status(403).json({ success: false, message: "Caller has no user record" });
+
+        return;
+      }
+      if (!targetSnap.exists) {
+        res.status(404).json({ success: false, message: "Target user not found" });
+
+        return;
+      }
+
+      const callerData = callerSnap.data()!;
+      const targetData = targetSnap.data()!;
+      const callerIsAdmin =
+        callerData.role === "clinic-admin" ||
+        callerData.role === "clinic-super-admin" ||
+        callerData.role === "super-admin";
+
+      if (!callerIsAdmin || callerData.clinicId !== targetData.clinicId) {
+        res.status(403).json({
+          success: false,
+          message: "Not authorised to delete this account",
+        });
+
+        return;
+      }
+
+      // Auth account first - if this throws, nothing else has happened yet
+      // and the user record is still intact to retry against.
+      try {
+        await getAuth().deleteUser(userId);
+      } catch (authError: any) {
+        // Already gone from Auth (e.g. a retry after a prior partial
+        // failure) - fine, continue to clean up the Firestore side.
+        if (authError?.code !== "auth/user-not-found") throw authError;
+      }
+
+      const assignmentsSnap = await db
+        .collection("user_role_assignments")
+        .where("userId", "==", userId)
+        .get();
+
+      const batch = db.batch();
+
+      assignmentsSnap.docs.forEach((d) => batch.delete(d.ref));
+      batch.delete(db.collection("users").doc(userId));
+      await batch.commit();
+
+      logger.info("deleteUserAccount: deleted", {
+        userId,
+        callerUid,
+        assignmentsRemoved: assignmentsSnap.size,
+      });
+
+      res.json({ success: true });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+
+      logger.error("deleteUserAccount: failed", { message });
       res.status(500).json({ success: false, message });
     }
   },

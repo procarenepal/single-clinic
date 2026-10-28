@@ -10,6 +10,7 @@ import {
   addDoc,
   serverTimestamp,
   runTransaction,
+  writeBatch,
   QueryDocumentSnapshot,
 } from "firebase/firestore";
 
@@ -26,7 +27,13 @@ import {
   SupplierPurchaseRecord,
 } from "../types/models";
 import { parseLocalDate } from "../utils/localDate";
+import { cacheService } from "./cacheService";
 import { resolveClinicId } from "./currentClinic";
+import {
+  sortLedgerEntriesChronologically,
+  computeRunningBalances,
+  sumSupplierBalance,
+} from "./core/supplierLedgerCore";
 
 const MEDICINES_COLLECTION = "medicines";
 const MEDICINE_BRANDS_COLLECTION = "medicineBrands";
@@ -43,6 +50,73 @@ const PURCHASE_RECORDS_COLLECTION = "supplier_purchase_records";
 const SUPPLIER_PAYMENTS_COLLECTION = "supplier_payments";
 const SUPPLIER_LEDGER_ENTRIES_COLLECTION = "supplier_ledger_entries";
 
+// ============= CATALOGUE LIST CACHE =============
+// Brands, categories, suppliers and medicine definitions are catalogue data
+// another user rarely changes under you, so each clinic list is cached via
+// cacheService (default LIST_TTL) and invalidated by every write path below.
+// Stock, stock transactions, purchase records, payments and ledger entries
+// are transactional and deliberately stay live (getStockByMedicineIds keeps
+// its own short-lived cache untouched).
+const MEDICINE_BRANDS_ENTITY = "medicine_brands";
+const MEDICINE_CATEGORIES_ENTITY = "medicine_categories";
+const SUPPLIERS_ENTITY = "suppliers";
+
+// isActive is part of a medicine list's identity — undefined / true / false
+// are three different Firestore queries — so it is encoded in the entity key
+// and every medicine write invalidates all three variants.
+const medicinesEntity = (isActive?: boolean): string =>
+  `medicines:${typeof isActive === "boolean" ? isActive : "all"}`;
+const ALL_MEDICINES_ENTITIES = [
+  medicinesEntity(undefined),
+  medicinesEntity(true),
+  medicinesEntity(false),
+];
+
+/**
+ * cacheService persists lists to localStorage as JSON, so on a cold page load
+ * a hit returns ISO strings where the getter produced Dates. Rebuild exactly
+ * the fields the getter converts via .toDate() so a hit has the same shape as
+ * a fresh fetch (fields the fetch left undefined stay undefined).
+ */
+const reviveDates = <T>(item: T, fields: (keyof T)[]): T => {
+  const revived: any = { ...item };
+
+  for (const field of fields) {
+    revived[field] = revived[field] ? new Date(revived[field]) : undefined;
+  }
+
+  return revived as T;
+};
+
+const reviveBrand = (b: MedicineBrand): MedicineBrand =>
+  reviveDates(b, ["createdAt", "updatedAt"]);
+const reviveCategory = (c: MedicineCategory): MedicineCategory =>
+  reviveDates(c, ["createdAt", "updatedAt"]);
+const reviveSupplier = (s: Supplier): Supplier =>
+  reviveDates(s, ["createdAt", "updatedAt"]);
+const reviveMedicine = (m: Medicine): Medicine =>
+  reviveDates(m, ["createdAt", "updatedAt", "expiryDate"]);
+
+/**
+ * Drop one cached catalogue list after a write. Update/delete paths only
+ * receive a document id, so they fall back to the signed-in clinic — this is
+ * a single-clinic deployment, so that is the clinic the record belongs to.
+ */
+const invalidateCatalogueList = (
+  entity: string,
+  clinicId?: string | null,
+): void => {
+  const resolved = resolveClinicId(clinicId);
+
+  if (resolved) cacheService.invalidateClinicList(entity, resolved);
+};
+
+const invalidateMedicineLists = (clinicId?: string | null): void => {
+  for (const entity of ALL_MEDICINES_ENTITIES) {
+    invalidateCatalogueList(entity, clinicId);
+  }
+};
+
 export const medicineService = {
   // ============= MEDICINE BRANDS =============
   async createMedicineBrand(
@@ -56,6 +130,8 @@ export const medicineService = {
         updatedAt: serverTimestamp(),
       });
 
+      invalidateCatalogueList(MEDICINE_BRANDS_ENTITY, brandData.clinicId);
+
       return docRef.id;
     } catch (error) {
       console.error("Error creating medicine brand:", error);
@@ -67,6 +143,17 @@ export const medicineService = {
     clinicId: string,
   ): Promise<MedicineBrand[]> {
     try {
+      const cached = cacheService.getClinicList<MedicineBrand>(
+        MEDICINE_BRANDS_ENTITY,
+        clinicId,
+        reviveBrand,
+      );
+
+      // An empty array is deliberately NOT treated as a cache hit — see
+      // patientService.getPatientsByClinic for the rationale (a transient
+      // empty read must not be frozen for the TTL).
+      if (cached && cached.length > 0) return cached;
+
       const constraints: any[] = [where("clinicId", "==", clinicId)];
 
       const q = query(
@@ -83,7 +170,11 @@ export const medicineService = {
       })) as MedicineBrand[];
 
       // Sort in memory by name
-      return brands.sort((a, b) => a.name.localeCompare(b.name));
+      const sortedBrands = brands.sort((a, b) => a.name.localeCompare(b.name));
+
+      cacheService.setClinicList(MEDICINE_BRANDS_ENTITY, clinicId, sortedBrands);
+
+      return sortedBrands;
     } catch (error) {
       console.error("Error fetching medicine brands:", error);
       throw error;
@@ -101,6 +192,8 @@ export const medicineService = {
         ...updateData,
         updatedAt: serverTimestamp(),
       });
+
+      invalidateCatalogueList(MEDICINE_BRANDS_ENTITY, updateData.clinicId);
     } catch (error) {
       console.error("Error updating medicine brand:", error);
       throw error;
@@ -112,6 +205,8 @@ export const medicineService = {
       const docRef = doc(db, MEDICINE_BRANDS_COLLECTION, id);
 
       await deleteDoc(docRef);
+
+      invalidateCatalogueList(MEDICINE_BRANDS_ENTITY);
     } catch (error) {
       console.error("Error deleting medicine brand:", error);
       throw error;
@@ -130,6 +225,11 @@ export const medicineService = {
         updatedAt: serverTimestamp(),
       });
 
+      invalidateCatalogueList(
+        MEDICINE_CATEGORIES_ENTITY,
+        categoryData.clinicId,
+      );
+
       return docRef.id;
     } catch (error) {
       console.error("Error creating medicine category:", error);
@@ -141,6 +241,17 @@ export const medicineService = {
     clinicId: string,
   ): Promise<MedicineCategory[]> {
     try {
+      const cached = cacheService.getClinicList<MedicineCategory>(
+        MEDICINE_CATEGORIES_ENTITY,
+        clinicId,
+        reviveCategory,
+      );
+
+      // An empty array is deliberately NOT treated as a cache hit — see
+      // patientService.getPatientsByClinic for the rationale (a transient
+      // empty read must not be frozen for the TTL).
+      if (cached && cached.length > 0) return cached;
+
       const constraints: any[] = [where("clinicId", "==", clinicId)];
 
       const q = query(
@@ -157,7 +268,17 @@ export const medicineService = {
       })) as MedicineCategory[];
 
       // Sort in memory by name
-      return categories.sort((a, b) => a.name.localeCompare(b.name));
+      const sortedCategories = categories.sort((a, b) =>
+        a.name.localeCompare(b.name),
+      );
+
+      cacheService.setClinicList(
+        MEDICINE_CATEGORIES_ENTITY,
+        clinicId,
+        sortedCategories,
+      );
+
+      return sortedCategories;
     } catch (error) {
       console.error("Error fetching medicine categories:", error);
       throw error;
@@ -175,6 +296,8 @@ export const medicineService = {
         ...updateData,
         updatedAt: serverTimestamp(),
       });
+
+      invalidateCatalogueList(MEDICINE_CATEGORIES_ENTITY, updateData.clinicId);
     } catch (error) {
       console.error("Error updating medicine category:", error);
       throw error;
@@ -186,6 +309,8 @@ export const medicineService = {
       const docRef = doc(db, MEDICINE_CATEGORIES_COLLECTION, id);
 
       await deleteDoc(docRef);
+
+      invalidateCatalogueList(MEDICINE_CATEGORIES_ENTITY);
     } catch (error) {
       console.error("Error deleting medicine category:", error);
       throw error;
@@ -204,12 +329,8 @@ export const medicineService = {
         updatedAt: serverTimestamp(),
       });
 
-      // Clear cache on mutation
-      if (typeof window !== "undefined") {
-        Object.keys(sessionStorage).forEach(key => {
-          if (key.startsWith("cache_medicines_")) sessionStorage.removeItem(key);
-        });
-      }
+      // Clear cached medicine lists on mutation (all isActive variants)
+      invalidateMedicineLists(medicineData.clinicId);
 
       return docRef.id;
     } catch (error) {
@@ -223,30 +344,26 @@ export const medicineService = {
     isActive?: boolean,
   ): Promise<Medicine[]> {
     try {
-      const cacheKey = `cache_medicines_${clinicId}_${isActive}`;
-      if (typeof window !== "undefined") {
-        const cached = sessionStorage.getItem(cacheKey);
-        if (cached) {
-          const { data, timestamp } = JSON.parse(cached);
-          // 5-minute cache for medicine definitions (they rarely change)
-          if (Date.now() - timestamp < 5 * 60 * 1000) {
-            // Restore dates
-            return data.map((m: any) => ({
-              ...m,
-              createdAt: m.createdAt ? new Date(m.createdAt) : undefined,
-              updatedAt: m.updatedAt ? new Date(m.updatedAt) : undefined,
-              expiryDate: m.expiryDate ? new Date(m.expiryDate) : undefined,
-            }));
-          }
-        }
-      }
-
       // Always clinic-scoped — an unscoped read on this collection is
       // rejected for every non-admin caller, so making the filter optional
       // meant "omit it and get permission-denied", never "get everything".
-      const constraints: any[] = [
-        where("clinicId", "==", resolveClinicId(clinicId)),
-      ];
+      const resolvedClinicId = resolveClinicId(clinicId);
+      const entity = medicinesEntity(isActive);
+
+      if (resolvedClinicId) {
+        const cached = cacheService.getClinicList<Medicine>(
+          entity,
+          resolvedClinicId,
+          reviveMedicine,
+        );
+
+        // An empty array is deliberately NOT treated as a cache hit — see
+        // patientService.getPatientsByClinic for the rationale (a transient
+        // empty read must not be frozen for the TTL).
+        if (cached && cached.length > 0) return cached;
+      }
+
+      const constraints: any[] = [where("clinicId", "==", resolvedClinicId)];
       if (typeof isActive === "boolean") {
         constraints.push(where("isActive", "==", isActive));
       }
@@ -268,11 +385,8 @@ export const medicineService = {
 
       const sortedMedicines = medicines.sort((a, b) => a.name.localeCompare(b.name));
 
-      if (typeof window !== "undefined") {
-        sessionStorage.setItem(cacheKey, JSON.stringify({
-          data: sortedMedicines,
-          timestamp: Date.now()
-        }));
+      if (resolvedClinicId) {
+        cacheService.setClinicList(entity, resolvedClinicId, sortedMedicines);
       }
 
       return sortedMedicines;
@@ -420,18 +534,13 @@ export const medicineService = {
         updatedAt: serverTimestamp(),
       });
 
-      // Clear cache on mutation — createMedicine/deleteMedicine already did
-      // this; updateMedicine was missing it, so an edit (e.g. toggling
-      // Apply VAT) saved correctly to Firestore but the next
-      // getMedicinesByClinic() call kept serving the stale pre-edit
-      // sessionStorage cache, making the edit look like it "didn't stick"
-      // in the list and in the Edit modal's own pre-fill.
-      if (typeof window !== "undefined") {
-        Object.keys(sessionStorage).forEach((key) => {
-          if (key.startsWith("cache_medicines_"))
-            sessionStorage.removeItem(key);
-        });
-      }
+      // Clear cached medicine lists on mutation — createMedicine/deleteMedicine
+      // already did this; updateMedicine was once missing it, so an edit
+      // (e.g. toggling Apply VAT) saved correctly to Firestore but the next
+      // getMedicinesByClinic() call kept serving the stale pre-edit cached
+      // list, making the edit look like it "didn't stick" in the list and in
+      // the Edit modal's own pre-fill.
+      invalidateMedicineLists(updateData.clinicId);
     } catch (error) {
       console.error("Error updating medicine:", error);
       throw error;
@@ -443,12 +552,8 @@ export const medicineService = {
       const docRef = doc(db, MEDICINES_COLLECTION, id);
       await deleteDoc(docRef);
 
-      // Clear cache on mutation
-      if (typeof window !== "undefined") {
-        Object.keys(sessionStorage).forEach(key => {
-          if (key.startsWith("cache_medicines_")) sessionStorage.removeItem(key);
-        });
-      }
+      // Clear cached medicine lists on mutation (all isActive variants)
+      invalidateMedicineLists();
     } catch (error) {
       console.error("Error deleting medicine:", error);
       throw error;
@@ -1486,6 +1591,8 @@ export const medicineService = {
         updatedAt: serverTimestamp(),
       });
 
+      invalidateCatalogueList(SUPPLIERS_ENTITY, supplierData.clinicId);
+
       return docRef.id;
     } catch (error) {
       console.error("Error creating supplier:", error);
@@ -1497,6 +1604,17 @@ export const medicineService = {
     clinicId: string,
   ): Promise<Supplier[]> {
     try {
+      const cached = cacheService.getClinicList<Supplier>(
+        SUPPLIERS_ENTITY,
+        clinicId,
+        reviveSupplier,
+      );
+
+      // An empty array is deliberately NOT treated as a cache hit — see
+      // patientService.getPatientsByClinic for the rationale (a transient
+      // empty read must not be frozen for the TTL).
+      if (cached && cached.length > 0) return cached;
+
       const constraints: any[] = [where("clinicId", "==", clinicId)];
 
       const q = query(collection(db, SUPPLIERS_COLLECTION), ...constraints);
@@ -1514,9 +1632,13 @@ export const medicineService = {
       });
 
       // Sort by name in memory
-      return suppliers.sort((a, b) =>
+      const sortedSuppliers = suppliers.sort((a, b) =>
         (a.name || "").localeCompare(b.name || ""),
       );
+
+      cacheService.setClinicList(SUPPLIERS_ENTITY, clinicId, sortedSuppliers);
+
+      return sortedSuppliers;
     } catch (error) {
       console.error("Error fetching suppliers:", error);
       throw error;
@@ -1534,6 +1656,8 @@ export const medicineService = {
         ...this.stripUndefined(updateData),
         updatedAt: serverTimestamp(),
       });
+
+      invalidateCatalogueList(SUPPLIERS_ENTITY, updateData.clinicId);
     } catch (error) {
       console.error("Error updating supplier:", error);
       throw error;
@@ -1545,6 +1669,8 @@ export const medicineService = {
       const docRef = doc(db, SUPPLIERS_COLLECTION, id);
 
       await deleteDoc(docRef);
+
+      invalidateCatalogueList(SUPPLIERS_ENTITY);
     } catch (error) {
       console.error("Error deleting supplier:", error);
       throw error;
@@ -1552,9 +1678,19 @@ export const medicineService = {
   },
 
   // ============= SUPPLIER PURCHASE RECORDS =============
+  /**
+   * Returns ledgerEntryFailed: true when the purchase record itself saved
+   * but the matching supplier-ledger entry didn't. This intentionally
+   * still does NOT throw in that case — the purchase (and the stock it
+   * already moved) is real and shouldn't be rolled back over a secondary
+   * bookkeeping write — but the caller gets to know a purchase can now
+   * exist with no matching ledger entry, which used to be swallowed with
+   * only a console.error, telling the user nothing while the supplier's
+   * ledger silently fell out of sync with what was actually purchased.
+   */
   async createSupplierPurchaseRecord(
     recordData: Omit<SupplierPurchaseRecord, "id" | "createdAt" | "updatedAt">,
-  ): Promise<string> {
+  ): Promise<{ id: string; ledgerEntryFailed?: boolean }> {
     try {
       const recordsRef = collection(db, PURCHASE_RECORDS_COLLECTION);
       const docRef = await addDoc(recordsRef, {
@@ -1586,10 +1722,14 @@ export const medicineService = {
           "Error creating ledger entry for purchase record:",
           ledgerError,
         );
-        // Don't throw - purchase record is created, ledger entry failure is logged
+
+        // Don't throw - the purchase record is created and real; only the
+        // secondary ledger write failed. The caller decides how to warn
+        // the user (see ledgerEntryFailed above).
+        return { id: docRef.id, ledgerEntryFailed: true };
       }
 
-      return docRef.id;
+      return { id: docRef.id };
     } catch (error) {
       console.error("Error creating purchase record:", error);
       throw error;
@@ -1953,13 +2093,11 @@ export const medicineService = {
         } as SupplierLedgerEntry;
       });
 
-      // Sort in memory by createdAt to avoid composite index requirement
-      return entries.sort((a, b) => {
-        const timeA = a.createdAt?.getTime() || 0;
-        const timeB = b.createdAt?.getTime() || 0;
-
-        return timeA - timeB;
-      });
+      // Sorted by when the transaction actually happened, not when it was
+      // typed into the system — a bill entered today for a purchase dated
+      // last week must land in last week's position, not at the end.
+      // (In-memory sort, same as before, to avoid a composite index.)
+      return sortLedgerEntriesChronologically(entries);
     } catch (error) {
       console.error("Error loading supplier ledger entries:", error);
       throw error;
@@ -1978,34 +2116,35 @@ export const medicineService = {
       );
       const snapshot = await getDocs(q);
 
-      const balances: Record<string, { balance: number; createdAt: Date }> = {};
+      // A supplier's balance is a SUM of every entry's debit minus
+      // credit — never a cached pointer to "whichever entry was created
+      // last", which is what this used to trust verbatim. A sum can't be
+      // corrupted by entries existing in the wrong order, and two
+      // entries created seconds apart by different staff can't cause one
+      // to be lost from the total, because each is counted independently
+      // rather than computed from what the other one left behind. See
+      // supplierLedgerCore.ts for the full reasoning.
+      const entriesBySupplier: Record<
+        string,
+        Array<{ debitAmount: number; creditAmount: number }>
+      > = {};
 
       snapshot.docs.forEach((docSnap) => {
         const data = docSnap.data() as any;
         const supplierId = data.supplierId as string;
 
         if (!supplierId) return;
-        const createdAt = data.createdAt?.toDate
-          ? data.createdAt.toDate()
-          : new Date(0);
-        const balanceAmount =
-          typeof data.balanceAmount === "number" ? data.balanceAmount : 0;
-
-        if (
-          !balances[supplierId] ||
-          balances[supplierId].createdAt < createdAt
-        ) {
-          balances[supplierId] = {
-            balance: balanceAmount,
-            createdAt,
-          };
-        }
+        (entriesBySupplier[supplierId] ||= []).push({
+          debitAmount: typeof data.debitAmount === "number" ? data.debitAmount : 0,
+          creditAmount:
+            typeof data.creditAmount === "number" ? data.creditAmount : 0,
+        });
       });
 
       const result: Record<string, number> = {};
 
-      Object.keys(balances).forEach((supplierId) => {
-        result[supplierId] = balances[supplierId].balance;
+      Object.keys(entriesBySupplier).forEach((supplierId) => {
+        result[supplierId] = sumSupplierBalance(entriesBySupplier[supplierId]);
       });
 
       return result;
@@ -2025,16 +2164,59 @@ export const medicineService = {
         clinicId,
       );
 
-      if (entries.length === 0) {
-        return 0;
-      }
-
-      // Return the balance from the last entry (most recent)
-      return entries[entries.length - 1].balanceAmount;
+      // A pure sum, same as getSupplierLedgerBalances — see its comment.
+      return sumSupplierBalance(entries);
     } catch (error) {
       console.error("Error calculating supplier balance:", error);
       throw error;
     }
+  },
+
+  /**
+   * Recompute every ledger entry's own `balanceAmount` snapshot (the
+   * running total shown per-row, and what "Pay Bill" pre-fills) from a
+   * fresh chronological walk of ALL of this supplier's entries, and write
+   * back only the ones whose stored value is now wrong — in one atomic
+   * batch, so a resequence either fully lands or doesn't happen at all.
+   *
+   * This replaces three separate hand-rolled "walk forward from here"
+   * loops that used to live in create/update/delete, each of which
+   * assumed entries were already in the right order (they weren't,
+   * see getSupplierLedgerEntries) and each of which left every entry
+   * AFTER the touched one permanently wrong if a backdated entry was
+   * ever inserted before them. Recomputing from scratch every time is
+   * simpler and self-healing: whatever mistakes a past write made, the
+   * very next write (create, update, or delete) fully corrects them.
+   */
+  async resequenceSupplierLedgerBalances(
+    supplierId: string,
+    clinicId: string,
+    branchId?: string,
+  ): Promise<void> {
+    const entries = await this.getSupplierLedgerEntries(
+      supplierId,
+      clinicId,
+      branchId,
+    );
+    const correct = computeRunningBalances(entries);
+    const toUpdate = entries.filter(
+      (entry) => entry.balanceAmount !== (correct.get(entry.id) ?? 0),
+    );
+
+    // Constructed lazily - a brand-new supplier (or one whose entries are
+    // already correct) never touches writeBatch/Firestore at all here.
+    if (toUpdate.length === 0) return;
+
+    const batch = writeBatch(db);
+
+    for (const entry of toUpdate) {
+      batch.update(doc(db, SUPPLIER_LEDGER_ENTRIES_COLLECTION, entry.id), {
+        balanceAmount: correct.get(entry.id) ?? 0,
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    await batch.commit();
   },
 
   async createSupplierLedgerEntry(
@@ -2044,27 +2226,17 @@ export const medicineService = {
     >,
   ): Promise<string> {
     try {
-      // Get all existing entries for this supplier to calculate running balance
-      const existingEntries = await this.getSupplierLedgerEntries(
-        entryData.supplierId,
-        entryData.clinicId,
-        entryData.branchId,
-      );
-
-      // Calculate previous balance (from last entry, or 0 if no entries)
-      const previousBalance =
-        existingEntries.length > 0
-          ? existingEntries[existingEntries.length - 1].balanceAmount
-          : 0;
-
-      // Calculate new balance: previousBalance + debitAmount - creditAmount
-      const balanceAmount =
-        previousBalance + entryData.debitAmount - entryData.creditAmount;
-
       const entriesRef = collection(db, SUPPLIER_LEDGER_ENTRIES_COLLECTION);
       const payload: Record<string, any> = {
         ...entryData,
-        balanceAmount,
+        // Placeholder: this entry's own delta. resequenceSupplierLedgerBalances
+        // below immediately corrects it (and every other entry whose stored
+        // snapshot is now stale) from a fresh chronological walk — this
+        // entry might be backdated before entries that already exist, so
+        // "previous entry's balance + this delta" can't be trusted here.
+        balanceAmount:
+          Math.round((entryData.debitAmount - entryData.creditAmount) * 100) /
+          100,
         transactionDate:
           entryData.transactionDate instanceof Date
             ? entryData.transactionDate
@@ -2085,6 +2257,12 @@ export const medicineService = {
       }
 
       const docRef = await addDoc(entriesRef, payload);
+
+      await this.resequenceSupplierLedgerBalances(
+        entryData.supplierId,
+        entryData.clinicId,
+        entryData.branchId,
+      );
 
       return docRef.id;
     } catch (error) {
@@ -2111,97 +2289,44 @@ export const medicineService = {
       const clinicId = entryData.clinicId;
       const branchId = entryData.branchId;
 
-      // If balance-affecting fields are updated, recalculate all subsequent balances
+      const docRef = doc(db, SUPPLIER_LEDGER_ENTRIES_COLLECTION, id);
+      const payload: Record<string, any> = {
+        ...updateData,
+        updatedAt: serverTimestamp(),
+      };
+
+      if (payload.transactionDate) {
+        payload.transactionDate =
+          payload.transactionDate instanceof Date
+            ? payload.transactionDate
+            : parseLocalDate(payload.transactionDate);
+      }
+      if (payload.billNumber === undefined) {
+        delete payload.billNumber;
+      }
+      if (payload.notes === undefined) {
+        delete payload.notes;
+      }
+      if (payload.referenceNumber === undefined) {
+        delete payload.referenceNumber;
+      }
+
+      await updateDoc(docRef, payload);
+
+      // Any edit that can change this entry's position in the
+      // chronological order (its own amounts or its transaction date)
+      // needs every entry's snapshot re-walked, not just the ones that
+      // happened to come after it in the OLD (possibly wrong) order.
       if (
         updateData.debitAmount !== undefined ||
         updateData.creditAmount !== undefined ||
         updateData.transactionDate
       ) {
-        // Get all entries for this supplier
-        const allEntries = await this.getSupplierLedgerEntries(
+        await this.resequenceSupplierLedgerBalances(
           supplierId,
           clinicId,
           branchId,
         );
-
-        // Find the index of the entry being updated
-        const entryIndex = allEntries.findIndex((e) => e.id === id);
-
-        if (entryIndex === -1) {
-          throw new Error("Entry not found in supplier ledger");
-        }
-
-        // Recalculate balance for this entry
-        const previousBalance =
-          entryIndex > 0 ? allEntries[entryIndex - 1].balanceAmount : 0;
-        const debitAmount =
-          updateData.debitAmount !== undefined
-            ? updateData.debitAmount
-            : entryData.debitAmount;
-        const creditAmount =
-          updateData.creditAmount !== undefined
-            ? updateData.creditAmount
-            : entryData.creditAmount;
-        const newBalance = previousBalance + debitAmount - creditAmount;
-
-        // Update this entry
-        const docRef = doc(db, SUPPLIER_LEDGER_ENTRIES_COLLECTION, id);
-        const payload: Record<string, any> = {
-          ...updateData,
-          balanceAmount: newBalance,
-          updatedAt: serverTimestamp(),
-        };
-
-        if (payload.transactionDate) {
-          payload.transactionDate =
-            payload.transactionDate instanceof Date
-              ? payload.transactionDate
-              : parseLocalDate(payload.transactionDate);
-        }
-
-        await updateDoc(docRef, payload);
-
-        // Recalculate balances for all subsequent entries
-        let runningBalance = newBalance;
-
-        for (let i = entryIndex + 1; i < allEntries.length; i++) {
-          const subsequentEntry = allEntries[i];
-
-          runningBalance =
-            runningBalance +
-            subsequentEntry.debitAmount -
-            subsequentEntry.creditAmount;
-
-          const subsequentDocRef = doc(
-            db,
-            SUPPLIER_LEDGER_ENTRIES_COLLECTION,
-            subsequentEntry.id,
-          );
-
-          await updateDoc(subsequentDocRef, {
-            balanceAmount: runningBalance,
-            updatedAt: serverTimestamp(),
-          });
-        }
-      } else {
-        // Simple update without balance recalculation
-        const docRef = doc(db, SUPPLIER_LEDGER_ENTRIES_COLLECTION, id);
-        const payload: Record<string, any> = {
-          ...updateData,
-          updatedAt: serverTimestamp(),
-        };
-
-        if (payload.billNumber === undefined) {
-          delete payload.billNumber;
-        }
-        if (payload.notes === undefined) {
-          delete payload.notes;
-        }
-        if (payload.referenceNumber === undefined) {
-          delete payload.referenceNumber;
-        }
-
-        await updateDoc(docRef, payload);
       }
     } catch (error) {
       console.error("Error updating supplier ledger entry:", error);
@@ -2224,44 +2349,13 @@ export const medicineService = {
       const clinicId = entryData.clinicId;
       const branchId = entryData.branchId;
 
-      // Delete the entry
       await deleteDoc(doc(db, SUPPLIER_LEDGER_ENTRIES_COLLECTION, id));
 
-      // Recalculate balances for all subsequent entries
-      const allEntries = await this.getSupplierLedgerEntries(
+      await this.resequenceSupplierLedgerBalances(
         supplierId,
         clinicId,
         branchId,
       );
-      const deletedEntryIndex = allEntries.findIndex((e) => e.id === id);
-
-      if (deletedEntryIndex !== -1) {
-        // Recalculate from the entry before the deleted one
-        const previousBalance =
-          deletedEntryIndex > 0
-            ? allEntries[deletedEntryIndex - 1].balanceAmount
-            : 0;
-
-        let runningBalance = previousBalance;
-
-        for (let i = deletedEntryIndex; i < allEntries.length; i++) {
-          const entry = allEntries[i];
-
-          runningBalance =
-            runningBalance + entry.debitAmount - entry.creditAmount;
-
-          const entryDocRef = doc(
-            db,
-            SUPPLIER_LEDGER_ENTRIES_COLLECTION,
-            entry.id,
-          );
-
-          await updateDoc(entryDocRef, {
-            balanceAmount: runningBalance,
-            updatedAt: serverTimestamp(),
-          });
-        }
-      }
     } catch (error) {
       console.error("Error deleting supplier ledger entry:", error);
       throw error;

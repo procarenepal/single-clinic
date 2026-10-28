@@ -10,6 +10,7 @@ import {
   splitRevenueByLineKind,
   type CashCollectionSummary,
   type RevenueByKind,
+  type CashRefundEvent,
 } from "@/services/core/cashLedgerCore";
 
 export interface DailyBillingSummary {
@@ -52,6 +53,25 @@ export interface DailyBillingSummary {
    * of it as clinical and left pharmacy/pathology at zero.
    */
   revenueByKind?: RevenueByKind;
+  /**
+   * How a refund/credit-note's reversed amount was actually given back —
+   * set on a pharmacy-return row (MedicinePurchaseReturn.refundMethod) or an
+   * appointment/pathology credit-note row (billingLifecycleCore's
+   * creditNoteDocumentTail). getDailyReportData reads this to decide
+   * whether it subtracts from today's Cash Collection — only a real-money
+   * method does (see cashLedgerCore's NON_MONETARY_REFUND_METHODS).
+   */
+  refundMethod?: string;
+  /**
+   * For an appointment/pathology credit-note row only: the estimated
+   * non-wallet amount actually being refunded, capped at what was paid by
+   * a means other than the wallet (see buildItemizedCreditNoteSkeleton) —
+   * deliberately NOT the same as Math.abs(totalAmount), which is the full
+   * accounting reversal and can exceed what was ever collected. Pharmacy
+   * returns have no equivalent field; getDailyReportData falls back to
+   * Math.abs(totalAmount) for those, as it always has.
+   */
+  refundedAmount?: number;
 }
 
 export interface DailyReportData {
@@ -193,6 +213,22 @@ export const dailyReportService = {
          * invoice happens to live in.
          */
         lineItems?: Array<{ amount?: number; lineKind?: string | null }>,
+        /**
+         * Both credit-note skeleton builders (billingLifecycleCore.ts) write
+         * `paymentHistory: []` unconditionally and `paymentStatus: "paid"` —
+         * meaningful facts about a credit note (no payment was ever made
+         * against THIS document), not missing legacy data. The "no
+         * paymentHistory" fallback below exists for pre-paymentHistory
+         * invoices and must not fire for a credit note, or every credit
+         * note reports its full (negative) amount as cash collected today
+         * even when the original invoice was never actually paid (a credit
+         * note only requires IRD sync, not a paid balance).
+         */
+        isCreditNote?: boolean,
+        /** See DailyBillingSummary.refundMethod. */
+        refundMethod?: string,
+        /** See DailyBillingSummary.refundedAmount. */
+        refundedAmount?: number,
       ) => {
         // A cancelled invoice never counts as revenue — matches how the
         // Reports > Pathology tab already excludes cancelled invoices;
@@ -230,8 +266,11 @@ export const dailyReportService = {
               paymentsToday.push({ amount: p.amount, method: p.method });
             }
           });
-        } else {
-          // Fallback if no paymentHistory but it was paid/created today
+        } else if (!isCreditNote) {
+          // Fallback if no paymentHistory but it was paid/created today —
+          // legacy pre-paymentHistory invoices only. A credit note's empty
+          // paymentHistory means no payment was ever made against it, so it
+          // must not fall into this branch (see the isCreditNote param doc).
           const cTime = createdDate ? createdDate.getTime() : 0;
 
           if (
@@ -264,6 +303,8 @@ export const dailyReportService = {
             doctorName,
             isCreatedToday,
             paymentsToday,
+            refundMethod,
+            refundedAmount,
             // Pharmacy and pathology module invoices are wholly their own
             // kind; an appointment invoice is split by its lines, because
             // the billing counter can put all three on one bill.
@@ -277,6 +318,62 @@ export const dailyReportService = {
                 },
           });
         }
+      };
+
+      // A cancelled invoice's own revenue is correctly never counted —
+      // processInvoice's `status === "cancelled"` guard skips it entirely.
+      // But cancelBilling allows cancelling an already-PAID invoice (it only
+      // blocks on irdSynced, not payment state), and when staff records how
+      // that payment was given back, today's Cash Collection needs to see
+      // it — the same gap credit notes had before refundMethod tracking.
+      // This pushes that refund as its OWN row, dated on the cancellation
+      // (cancelledAt), NOT the original invoice date — same reasoning as a
+      // pharmacy return's own-date entry below. totalAmount is deliberately
+      // 0 here (NOT -refundedAmount): unlike a credit note, which reverses
+      // revenue that WAS counted, a cancelled invoice's revenue was never
+      // counted in the first place, so this row must have zero revenue
+      // impact — only refundedAmount (read by cashRefunds below) carries
+      // the actual amount. The refunded figure is embedded in the label
+      // instead, since the Amount column would otherwise show a confusing
+      // "NPR 0.00" for a row that's entirely about money leaving the drawer.
+      const pushCancelRefundRow = (
+        billing: any,
+        type: "appointment" | "pathology",
+        doctorLabel: string,
+      ) => {
+        if (
+          billing.status !== "cancelled" ||
+          !billing.refundMethod ||
+          !(billing.refundedAmount > 0)
+        ) {
+          return;
+        }
+
+        processInvoice(
+          `${billing.id}_cancel_refund`,
+          type,
+          `${billing.invoiceNumber} (Cancelled — Refunded ${billing.refundedAmount.toLocaleString()})`,
+          billing.patientName,
+          0,
+          0,
+          // "paid", not "cancelled" — matches the convention pharmacy-
+          // return/credit-note rows already use for a synthetic refund
+          // row, so the Finance card's Total/Paid/Partial/Unpaid counts
+          // stay internally consistent (a "cancelled" status here would
+          // inflate Total without landing in any of the other three
+          // buckets).
+          "paid",
+          doctorLabel,
+          billing.cancelledAt ? new Date(billing.cancelledAt) : null,
+          undefined,
+          undefined,
+          billing.patientId,
+          billing.doctorId,
+          undefined,
+          true,
+          billing.refundMethod,
+          billing.refundedAmount,
+        );
       };
 
       allAppointmentBilling.forEach((billing) => {
@@ -295,7 +392,11 @@ export const dailyReportService = {
           billing.patientId,
           billing.doctorId,
           (billing as any).items,
+          (billing as any).isCreditNote,
+          (billing as any).refundMethod,
+          (billing as any).refundedAmount,
         );
+        pushCancelRefundRow(billing, "appointment", billing.doctorName || "");
       });
 
       allPurchases.forEach((purchase) => {
@@ -304,33 +405,55 @@ export const dailyReportService = {
             ? 0
             : (purchase as any).balanceAmount || purchase.netAmount || 0;
 
-        // Net out returns — a returned sale shouldn't overstate revenue.
-        const returnedAmount =
-          (purchase as any).totalReturnedAmount &&
-          (purchase as any).totalReturnedAmount > 0
-            ? (purchase as any).totalReturnedAmount
-            : ((purchase as any).returns ?? []).reduce(
-                (retSum: number, r: any) =>
-                  retSum + Math.abs(r.totalAmount || 0),
-                0,
-              );
-        const netAmount = Math.max(
-          0,
-          (purchase.netAmount || 0) - returnedAmount,
-        );
-
+        // The sale itself — its gross amount, NOT netted against any
+        // return. A return is its own separately-dated entry below, on the
+        // day it actually happened — matching how appointment/pathology
+        // credit notes already work (each is its own document, picked up
+        // on its own issue date), and keeping this report's revenue
+        // attribution consistent across all three modules. Netting a
+        // return back into the ORIGINAL sale's day (the old behavior)
+        // meant a day's report could silently read differently tomorrow
+        // than it did when first viewed/printed/reconciled today.
         processInvoice(
           purchase.id,
           "pharmacy",
           purchase.purchaseNo,
           purchase.patientName || "Walk-in Customer",
-          netAmount,
+          purchase.netAmount || 0,
           bal,
           purchase.paymentStatus || "unpaid",
           "Pharmacy Counter",
           purchase.purchaseDate ? new Date(purchase.purchaseDate) : null,
           purchase.paymentHistory,
         );
+
+        ((purchase as any).returns ?? []).forEach((ret: any) => {
+          processInvoice(
+            `${purchase.id}_return_${ret.id}`,
+            "pharmacy",
+            `${purchase.purchaseNo} (Return)`,
+            purchase.patientName || "Walk-in Customer",
+            ret.totalAmount || 0, // already negative — see MedicinePurchaseReturn
+            0,
+            "paid",
+            "Pharmacy Counter",
+            ret.createdAt ? new Date(ret.createdAt) : null,
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            // Same reasoning as a credit note's isCreditNote flag: a return
+            // has no paymentHistory of its own, and must not be assumed to
+            // be cash collected/paid out today just because it's dated
+            // today and marked "paid".
+            true,
+            // How this refund was actually given back — getDailyReportData
+            // reads this to decide whether it subtracts from today's Cash
+            // Collection (only "cash" does; see cashLedgerCore.ts).
+            ret.refundMethod,
+          );
+        });
       });
 
       allPathologyBilling.forEach((billing) => {
@@ -347,7 +470,13 @@ export const dailyReportService = {
           billing.paymentHistory,
           (billing as any).status,
           billing.patientId,
+          undefined,
+          undefined,
+          (billing as any).isCreditNote,
+          (billing as any).refundMethod,
+          (billing as any).refundedAmount,
         );
+        pushCancelRefundRow(billing, "pathology", "Pathology Lab");
       });
 
       return summaries.sort((a, b) => b.date.getTime() - a.date.getTime());
@@ -424,6 +553,27 @@ export const dailyReportService = {
           referenceType: t.referenceType,
         }));
 
+      // A refund-bearing row dated today (a pharmacy return, an
+      // appointment/pathology credit note, or a cancelled-and-refunded
+      // invoice — each its own row, see getDailyBilling) with a real
+      // refundMethod is money that physically left the drawer today.
+      // summariseCashCollections only subtracts a real-money method (an
+      // "adjustment"/"other"/"wallet" one didn't move real money) — see
+      // cashLedgerCore.ts. Not conditioned on totalAmount < 0: a cancel
+      // row's totalAmount is deliberately 0 (its revenue was never
+      // counted, so it must have no revenue impact), with refundedAmount
+      // carrying the actual figure instead — refundMethod's mere presence
+      // is what marks a row as a refund event, not the sign of totalAmount.
+      const cashRefunds: CashRefundEvent[] = billing
+        .filter((b) => b.isCreatedToday && b.refundMethod)
+        .map((b) => ({
+          amount:
+            b.refundedAmount !== undefined
+              ? b.refundedAmount
+              : Math.abs(b.totalAmount),
+          method: b.refundMethod,
+        }));
+
       const cash = summariseCashCollections({
         walletDeposits: deposits,
         invoicePayments: billing.flatMap((b) =>
@@ -433,6 +583,7 @@ export const dailyReportService = {
             invoiceId: b.id,
           })),
         ),
+        cashRefunds,
       });
 
       return {

@@ -120,6 +120,68 @@ export function cancellationCounterDeltas(original: {
   return { earned: -amount, balance: -amount };
 }
 
+/**
+ * How much of ONE clinician's own items (grouped by `groupField`, e.g.
+ * `"doctorId"`) are covered by an itemized credit-note selection — the
+ * clinician's own exact ratio, not an invoice-wide one.
+ *
+ * `reverseCommissionsForBilling`'s existing `reversalRatio` applies ONE
+ * number to every commission tied to the billing uniformly, which is wrong
+ * the moment a multi-clinician invoice has only SOME of one clinician's
+ * items selected: Doctor A's item being returned while Doctor B's item on
+ * the same invoice is kept should reduce Doctor A's commission by ~100% of
+ * what they earned on their item and leave Doctor B's untouched, not scale
+ * both by some blended invoice-wide fraction.
+ *
+ * `createCommissionGrouped` (clinicianCommissionService.ts) groups
+ * Appointment Billing items by `item.doctorId || billing.doctorId` — this
+ * mirrors that same grouping key but asks "what fraction of THIS group's
+ * amount is in the selection" rather than re-deriving commission math, so
+ * an existing commission record can just be scaled by its own result.
+ * Items with a quantity > 1 line only partially selected (fewer than their
+ * full quantity) contribute their proportional share, matching
+ * computeItemizedCreditNoteTotals' own quantity clamping.
+ *
+ * Returns 0 when the clinician has no items in the selection (nothing to
+ * reduce), 1 when ALL of theirs are selected (their commission fully
+ * reverses, same as a full credit note would), and 0 when the clinician has
+ * no items on the invoice at all (nothing to divide by).
+ */
+export function perGroupItemRatio(
+  originalItems: Array<Record<string, unknown>>,
+  selection: Array<{ itemId: string; quantity: number }>,
+  groupField: string,
+  groupId: string,
+): number {
+  const requestedByItemId = new Map(
+    selection.filter((s) => s.quantity > 0).map((s) => [s.itemId, s.quantity]),
+  );
+
+  let groupTotal = 0;
+  let groupSelected = 0;
+
+  for (const item of originalItems) {
+    if ((item[groupField] as string | undefined) !== groupId) continue;
+
+    const amount = Number(item.amount) || 0;
+
+    groupTotal += amount;
+
+    const requested = requestedByItemId.get(item.id as string);
+
+    if (requested === undefined) continue;
+
+    const originalQty = Math.max(1, Number(item.quantity) || 1);
+    const clampedQty = Math.min(Math.max(1, Math.floor(requested)), originalQty);
+
+    groupSelected += amount * (clampedQty / originalQty);
+  }
+
+  if (groupTotal <= 0) return 0;
+
+  return Math.min(1, Math.max(0, groupSelected / groupTotal));
+}
+
 export interface PartialReversalPlan {
   /** Comes off the record's unpaid part: no longer owed. */
   actualReduction: number;

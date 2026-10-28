@@ -295,38 +295,19 @@ export const smsService = {
             }
           };
 
-          let response = await attemptFetch(targetUrl);
-
-          // If direct failed or was blocked, try via proxy
-          if (!response || !response.ok) {
-            const proxyUrl = `https://api.allorigins.win/get?url=${encodeURIComponent(targetUrl)}`;
-            const proxyResponse = await attemptFetch(proxyUrl);
-
-            if (proxyResponse && proxyResponse.ok) {
-              const proxyData = await proxyResponse.json();
-
-              // AllOrigins wraps the response in a 'contents' field
-              if (proxyData.contents) {
-                try {
-                  const data = JSON.parse(proxyData.contents);
-                  const balance =
-                    data.credits ??
-                    data.credit ??
-                    data.balance ??
-                    data.amount ??
-                    data.available_balance;
-
-                  if (balance !== undefined && balance !== null)
-                    return Number(balance);
-                } catch (e) {
-                  // If content isn't JSON, it might be raw text balance
-                  const rawVal = parseFloat(proxyData.contents);
-
-                  if (!isNaN(rawVal)) return rawVal;
-                }
-              }
-            }
-          }
+          // A direct fetch is the only path tried — this used to fall back
+          // to routing the SAME URL (API key included, as a plain query
+          // string) through api.allorigins.win, a public, unaffiliated
+          // CORS-anonymizer, whenever the direct call failed or was
+          // blocked (the normal case for a provider whose API isn't
+          // configured for browser CORS). That handed the live SMS key to
+          // a third party with no relationship to the clinic or the SMS
+          // provider on every such attempt. No first-party proxy exists
+          // to fall back to, so a blocked direct call now just moves on to
+          // the next candidate endpoint (and ultimately returns null) —
+          // see the suggested fix: check balance from a server-side
+          // function instead of the browser, when one exists.
+          const response = await attemptFetch(targetUrl);
 
           if (response && response.ok) {
             const data = await response.json();
@@ -1176,16 +1157,19 @@ export const smsService = {
       const appointmentTypeData = appointmentTypeDoc.data();
       const appointmentTypeName = appointmentTypeData.name;
 
-      // Check if reminders are restricted to a specific appointment type
-      // Normalize strings for comparison (trim whitespace and normalize case)
-      const storedTypeName = settings.smsAppointmentType?.trim() || "";
+      // Check if reminders are restricted to specific appointment types.
+      // SMSSettings only ever declares this as the plural array
+      // `smsAppointmentTypes` (every write path and the other read path in
+      // this file, processIndividualAppointmentReminder, use it) — the
+      // singular `smsAppointmentType` this used to read is never set by
+      // anything, so this restriction never actually fired for any clinic
+      // configured through the Settings UI.
       const actualTypeName = appointmentTypeName?.trim() || "";
 
-      // Use normalized comparison instead of exact match
       if (
-        storedTypeName &&
-        storedTypeName !== "" &&
-        storedTypeName !== actualTypeName
+        settings.smsAppointmentTypes &&
+        settings.smsAppointmentTypes.length > 0 &&
+        !settings.smsAppointmentTypes.includes(actualTypeName)
       ) {
         return { isEligible: false, reminderHours: 0 };
       }

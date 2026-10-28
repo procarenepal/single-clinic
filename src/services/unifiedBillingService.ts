@@ -441,9 +441,19 @@ export async function createDispensingBill(
  * and its outbox entry in one transaction, and filed with IRD afterwards.
  * Quantity goes back to the exact batches the sale drew it from; see
  * planStockRestoration for why that matters.
+ *
+ * `creditNote` is the already-built skeleton — a full reversal
+ * (buildCreditNoteSkeleton) or an itemized one covering only a selected
+ * subset of lines/quantities (buildItemizedCreditNoteSkeleton). Either way
+ * stock is restored for exactly the quantity each medicine line in
+ * `creditNote.items` carries — planStockRestoration already walks a
+ * quantity LESS than the sum of `batchAllocations` correctly, so a partial
+ * return needs no special handling here beyond being handed the smaller
+ * quantity.
  */
 export async function createDispensingCreditNote(
   original: AppointmentBilling,
+  creditNote: Omit<AppointmentBilling, "id" | "createdAt" | "updatedAt">,
   options: { reason: string; createdBy: string },
 ): Promise<DispensingBillResult> {
   assertOnline();
@@ -454,21 +464,12 @@ export async function createDispensingCreditNote(
   const { appointmentBillingService } = await import(
     "./appointmentBillingService"
   );
-  const { buildCreditNoteSkeleton } = await import(
-    "./core/billingLifecycleCore"
-  );
 
   const clinicId = original.clinicId;
   // A credit note belongs to the period of the invoice it reverses, not to
   // today — filing it against the current year would alter tax semantics.
   const fiscalYear = getNepaliFiscalYear(original.invoiceDate || new Date());
   const clinic = await clinicService.getClinicById(clinicId).catch(() => null);
-
-  const creditNote = buildCreditNoteSkeleton(original, {
-    reason: options.reason,
-    createdBy: options.createdBy,
-    extraNegatedFields: ["itemDiscountAmount", "mainDiscountAmount"],
-  });
 
   const creditNoteItems: AppointmentBillingItem[] = creditNote.items || [];
   const medicineLines = creditNoteItems.filter(

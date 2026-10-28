@@ -513,6 +513,72 @@ class CacheService {
     return `${entity}:${clinicId}`;
   }
 
+  /**
+   * Generic per-clinic list cache — one pair of methods instead of a new
+   * set/get/invalidate trio per entity. The entity-specific methods below
+   * (patients, doctors, …) predate this and keep working; new callers
+   * (medicines, suppliers, pathology catalogue, staff, …) use these.
+   *
+   * `revive` matters: entries persist to localStorage as JSON, so a Date
+   * field read back on a cold page load is an ISO *string*, not a Date.
+   * A caller whose consumers do `d.getTime()` / `differenceInCalendarDays`
+   * must pass a reviver that rebuilds its Date fields — the in-memory hit
+   * path is unaffected (same object references), only the storage-hydrated
+   * path needs it. (The older entity-specific getters above don't do this,
+   * which is a latent bug there, not a pattern to copy.)
+   */
+  getClinicList<T = any>(
+    entity: string,
+    clinicId: string,
+    revive?: (item: T) => T,
+  ): T[] | null {
+    const key = this.makeClinicKey(entity, clinicId);
+    const mem = this.cache.get(key);
+
+    if (mem) {
+      if (this.isValidCacheEntry(mem)) return mem.data as T[];
+      this.cache.delete(key);
+    }
+    const stored = this.storageGet<CacheEntry<T[]>>(key);
+
+    if (!stored) return null;
+    if (!this.isValidCacheEntry(stored)) return null;
+    const data = revive ? stored.data.map(revive) : stored.data;
+    const hydrated: CacheEntry<T[]> = { ...stored, data };
+
+    this.cache.set(key, hydrated);
+
+    return data;
+  }
+
+  setClinicList<T = any>(
+    entity: string,
+    clinicId: string,
+    items: T[],
+    ttl: number = this.LIST_TTL,
+  ): string {
+    const key = this.makeClinicKey(entity, clinicId);
+    const etag = this.generateETag(items);
+    const entry: CacheEntry<T[]> = {
+      data: items,
+      etag,
+      timestamp: Date.now(),
+      ttl,
+    };
+
+    this.cache.set(key, entry);
+    this.storageSet(key, entry);
+
+    return etag;
+  }
+
+  invalidateClinicList(entity: string, clinicId: string): void {
+    const key = this.makeClinicKey(entity, clinicId);
+
+    this.cache.delete(key);
+    this.storageDelete(key);
+  }
+
   private makeClinicDoctorKey(
     entity: string,
     clinicId: string,

@@ -35,7 +35,23 @@ export interface BillingCounterCreditNote {
   javaInvoiceId?: number;
   irdSynced?: boolean;
   cbmsResponseCode?: string;
-  items?: Array<{ id: string; quantity?: number; amount?: number }>;
+  items?: Array<{
+    id: string;
+    quantity?: number;
+    amount?: number;
+    /**
+     * True when `quantity` is ALREADY the exact physical quantity being
+     * returned — set by billingLifecycleCore.buildItemizedCreditNoteSkeleton
+     * for an itemized (pick-your-items) credit note. A full or ratio-based
+     * credit note (buildCreditNoteSkeleton) never sets this: it keeps the
+     * ORIGINAL line's quantity unchanged, and the returned quantity must be
+     * derived from the amount's share instead (see `share` below). Treating
+     * an itemized return's already-exact quantity as needing that same
+     * derivation double-applies the scaling — e.g. returning 4 of 10 units
+     * would be recorded as 2.
+     */
+    quantityIsExact?: boolean;
+  }>;
 }
 
 /**
@@ -73,9 +89,16 @@ export function creditNotesAsReturns(params: {
       // invoice itself).
       const reversed = Math.abs(cnItem.amount || 0);
       const reversedGross = reversed;
-      // A partial credit note scales amounts but keeps the original
-      // quantity, so the units reversed come from the amount's share.
-      const share = lineAmount > 0 ? Math.min(1, reversed / lineAmount) : 1;
+      // An itemized credit note's quantity is already the exact amount
+      // returned. A ratio/full one keeps the original line's quantity, so
+      // the units reversed must be derived from the amount's share instead.
+      const returnedQuantity = cnItem.quantityIsExact
+        ? Math.abs(cnItem.quantity || 0)
+        : (() => {
+            const share = lineAmount > 0 ? Math.min(1, reversed / lineAmount) : 1;
+
+            return Math.round(Math.abs(cnItem.quantity || 0) * share);
+          })();
 
       return [
         {
@@ -91,7 +114,7 @@ export function creditNotesAsReturns(params: {
               purchaseItemId: params.item.id,
               medicineId: params.item.appointmentTypeId,
               medicineName: params.item.appointmentTypeName,
-              quantity: Math.round(Math.abs(cnItem.quantity || 0) * share),
+              quantity: returnedQuantity,
               amount: -reversedGross,
             },
           ],

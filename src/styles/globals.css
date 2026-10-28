@@ -250,11 +250,20 @@
 
 @layer base {
 
-  /* ── Restore heading scale erased by Tailwind Preflight ─────────────────
+  /* ── Restore heading scale erased by Tailwind Preflight — DASHBOARD ONLY ─
      Preflight sets all headings to font-size: inherit; font-weight: inherit.
-     We re-introduce a clear visual hierarchy here in @layer base so that
-     any <h1>–<h4> without explicit utility classes still looks correct.    */
-  h1 {
+     This compact admin-density hierarchy is intentional for the dense
+     dashboard UI, so it's scoped to .dashboard-shell (the DashboardLayout
+     root — see src/layouts/dashboard.tsx). It used to be unscoped (bare
+     h1–h4/body selectors), which silently leaked this ~13-15px admin scale
+     onto the public marketing site (DefaultLayout) too: any landing-page
+     heading or paragraph that didn't carry an explicit Tailwind text-size
+     class rendered at admin-dashboard size instead of a marketing size —
+     the root cause of the landing page's "fonts aren't uniform" look,
+     since it depended on every single element remembering an override
+     rather than having a sane scale of its own. See .landing-shell below
+     for the public site's own fallback. */
+  .dashboard-shell h1 {
     font-size: 15px;
     font-weight: 700;
     line-height: 1.2;
@@ -262,7 +271,7 @@
     color: var(--color-text, #0f172a);
   }
 
-  h2 {
+  .dashboard-shell h2 {
     font-size: 14.5px;
     font-weight: 600;
     line-height: 1.3;
@@ -270,25 +279,67 @@
     color: var(--color-text, #0f172a);
   }
 
-  h3 {
+  .dashboard-shell h3 {
     font-size: 14px;
     font-weight: 600;
     line-height: 1.4;
     color: var(--color-text, #0f172a);
   }
 
-  h4 {
+  .dashboard-shell h4 {
     font-size: 13.5px;
     font-weight: 600;
     line-height: 1.4;
     color: var(--color-text, #0f172a);
   }
 
-  /* ── Base body — spec: 13px / 400 / -0.01em ──────────────────────────── */
-  body {
+  /* ── Base body — spec: 13px / 400 / -0.01em — DASHBOARD ONLY ──────────── */
+  .dashboard-shell {
     font-size: 13px;
     line-height: 1.5;
     letter-spacing: -0.01em;
+  }
+
+  /* ── Public site (marketing + auth) fallback hierarchy ───────────────────
+     .landing-shell is DefaultLayout's root (src/layouts/default.tsx) —
+     covers the homepage, about/features/pricing/contact/book/demo, and the
+     login/forgot-password/reset-password/invitation screens. Every current
+     heading on these pages already carries an explicit Tailwind size class
+     (see src/components/landing/typography.ts for the shared scale), so
+     this exists purely as a safety net: without it, a future heading that
+     forgets its utility classes falls back to the BROWSER default (~16px,
+     no hierarchy at all) rather than something reasonable. */
+  .landing-shell h1 {
+    font-family: 'Fraunces', Georgia, serif;
+    font-size: 2.5rem;
+    font-weight: 600;
+    line-height: 1.15;
+    letter-spacing: -0.02em;
+  }
+
+  .landing-shell h2 {
+    font-family: 'Fraunces', Georgia, serif;
+    font-size: 1.875rem;
+    font-weight: 600;
+    line-height: 1.2;
+    letter-spacing: -0.02em;
+  }
+
+  .landing-shell h3 {
+    font-size: 1.25rem;
+    font-weight: 600;
+    line-height: 1.3;
+  }
+
+  .landing-shell h4 {
+    font-size: 1.125rem;
+    font-weight: 600;
+    line-height: 1.4;
+  }
+
+  .landing-shell {
+    font-size: 16px;
+    line-height: 1.6;
   }
 
   :root {
@@ -410,6 +461,16 @@
      (Flat fields have no border, so they keep the outline as their focus cue.) */
   [data-slot="input-wrapper"].border-medium [data-slot="input"]:focus-visible {
     outline: none;
+  }
+
+  /* Same Tailwind v4-only class problem on HeroUI's modal wrapper: the theme
+     sizes it with `h-(--visual-viewport-height)` so an open on-screen keyboard
+     shrinks the modal to the visible area. This v3 build never generates that
+     class, leaving only the `h-[100dvh]` fallback, which lets a modal's footer
+     sit under the keyboard on phones. The modal still sets the variable on the
+     element itself; this just re-attaches it. */
+  [data-slot="wrapper"][class*="h-(--visual-viewport-height)"] {
+    height: var(--visual-viewport-height);
   }
 }
 

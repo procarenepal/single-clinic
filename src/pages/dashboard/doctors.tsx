@@ -3,6 +3,8 @@
  */
 import React, { useState, useEffect } from "react";
 import { Link, useNavigate } from "react-router-dom";
+
+import { useUrlState } from "@/hooks/useUrlState";
 import {
   IoAddOutline,
   IoSearchOutline,
@@ -95,10 +97,15 @@ export default function DoctorsPage() {
   const { clinicId, userData, isClinicAdmin, isSystemOwner } = useAuthContext();
   const [doctors, setDoctors] = useState<Doctor[]>([]);
   const [loading, setLoading] = useState(true);
-  const [searchQuery, setSearchQuery] = useState("");
+  // URL-backed (see useUrlState) so the search/filters survive opening a
+  // doctor and coming back.
+  const [searchQuery, setSearchQuery] = useUrlState("q", "");
   const [currentPage, setCurrentPage] = useState(1);
-  const [selectedSpeciality, setSelectedSpeciality] = useState("all");
-  const [selectedStatus, setSelectedStatus] = useState("all");
+  const [selectedSpeciality, setSelectedSpeciality] = useUrlState(
+    "speciality",
+    "all",
+  );
+  const [selectedStatus, setSelectedStatus] = useUrlState("status", "all");
   const [actionLoading, setActionLoading] = useState<string | null>(null);
   const [specialities, setSpecialities] = useState<
     Array<{ key: string; label: string }>

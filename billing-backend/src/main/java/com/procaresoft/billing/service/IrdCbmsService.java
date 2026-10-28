@@ -67,7 +67,28 @@ public class IrdCbmsService {
         ClinicIrdConfig config = configOpt.get();
 
         String baseUrl = resolveBaseUrl(config);
-        Map<String, Object> payload = buildPayload(invoice, config, fiscalYear, isReturn);
+        Map<String, Object> payload;
+
+        try {
+            // buildPayload calls BikramSambatDate.toBsDateString, which
+            // throws a plain IllegalArgumentException once the invoice date
+            // falls outside its hardcoded BS-year table (~AD 2033/2034).
+            // Unlike every other failure mode in this method, that
+            // exception used to propagate straight out of syncInvoice and
+            // roll back the whole @Transactional invoice-creation call —
+            // including the already-persisted Invoice row and sequence
+            // counter increment done moments earlier in the same
+            // transaction. Converting it into an ordinary failed
+            // SyncResult here, like every other failure path in this
+            // method, lets that date instead be recorded as a failed sync
+            // for later retry.
+            payload = buildPayload(invoice, config, fiscalYear, isReturn);
+        } catch (Exception e) {
+            log.error("Exception building IRD payload for invoice {}", invoice.getInvoiceNumber(), e);
+            SyncResult result = new SyncResult(false, "Exception building IRD payload: " + e.getMessage(), "500");
+            persistLog(invoice, null, result);
+            return result;
+        }
 
         if ("mock".equals(baseUrl)) {
             log.info("MOCK IRD sync for invoice {} (clinic {})", invoice.getInvoiceNumber(), invoice.getClinicId());

@@ -9,16 +9,64 @@ import {
   serverTimestamp,
   Timestamp,
   getDoc,
+  QueryDocumentSnapshot,
+  DocumentData,
 } from "firebase/firestore";
 
 import { db } from "@/config/firebase";
 import { StaffMember, StaffAttendance, ClinicHoliday } from "@/types/models";
 import { parseLocalDate } from "@/utils/localDate";
 import { resolveClinicId } from "./currentClinic";
+import { cacheService } from "./cacheService";
 
 const STAFF_COLLECTION = "staff";
 const ATTENDANCE_COLLECTION = "staff_attendance";
 const HOLIDAY_COLLECTION = "clinic_holidays";
+
+// Cache entity keys (cacheService.getClinicList / setClinicList /
+// invalidateClinicList). Only the two catalogue lists are cached - the staff
+// roster and the holiday calendar. Attendance is transactional and stays live.
+const STAFF_CACHE_ENTITY = "staff";
+const HOLIDAY_CACHE_ENTITY = "holidays";
+
+/**
+ * Cache entries persist to localStorage as JSON, so on a cold page load the
+ * Date fields come back as ISO strings. Each reviver rebuilds exactly the
+ * fields its getter converts from Firestore Timestamps, so a cache hit has
+ * the same shape as a fresh fetch.
+ */
+function reviveStaffMember(staff: StaffMember): StaffMember {
+  return {
+    ...staff,
+    joiningDate: new Date(staff.joiningDate),
+    createdAt: new Date(staff.createdAt),
+    updatedAt: new Date(staff.updatedAt),
+  };
+}
+
+function reviveHoliday(holiday: ClinicHoliday): ClinicHoliday {
+  return { ...holiday, date: new Date(holiday.date) };
+}
+
+/**
+ * The clinic a staff/holiday doc belongs to, for writes that only receive the
+ * doc id but must invalidate that clinic's cached list. Reads the doc; falls
+ * back to the signed-in clinic (single-clinic deployment, so that is the
+ * right answer whenever the read is unavailable or the doc has no clinicId).
+ */
+async function clinicIdOfDoc(
+  collectionName: string,
+  id: string,
+): Promise<string | null> {
+  try {
+    const snap = await getDoc(doc(db, collectionName, id));
+    const clinicId = snap.exists() ? snap.data()?.clinicId : undefined;
+
+    return resolveClinicId(typeof clinicId === "string" ? clinicId : undefined);
+  } catch {
+    return resolveClinicId(undefined);
+  }
+}
 
 export const hrService = {
   // --- Staff Operations ---
@@ -33,6 +81,12 @@ export const hrService = {
       updatedAt: serverTimestamp(),
     });
 
+    const clinicId = resolveClinicId(staff.clinicId);
+
+    if (clinicId) {
+      cacheService.invalidateClinicList(STAFF_CACHE_ENTITY, clinicId);
+    }
+
     return docRef.id;
   },
 
@@ -45,11 +99,29 @@ export const hrService = {
     }
 
     await updateDoc(docRef, updateData);
+
+    const clinicId =
+      staff.clinicId || (await clinicIdOfDoc(STAFF_COLLECTION, id));
+
+    if (clinicId) {
+      cacheService.invalidateClinicList(STAFF_CACHE_ENTITY, clinicId);
+    }
   },
 
   async getStaffByClinic(
     clinicId: string,
   ): Promise<StaffMember[]> {
+    const cached = cacheService.getClinicList<StaffMember>(
+      STAFF_CACHE_ENTITY,
+      clinicId,
+      reviveStaffMember,
+    );
+
+    // An empty array is deliberately NOT treated as a cache hit — see
+    // patientService.getPatientsByClinic / doctorService.getDoctors for the
+    // rationale (a transient empty read must not be frozen for the TTL).
+    if (cached && cached.length > 0) return cached;
+
     const q = query(
       collection(db, STAFF_COLLECTION),
       where("clinicId", "==", clinicId),
@@ -75,7 +147,11 @@ export const hrService = {
     });
 
     // Sort in-memory to avoid needing a Firestore composite index
-    return staff.sort((a, b) => a.name.localeCompare(b.name));
+    const sorted = staff.sort((a, b) => a.name.localeCompare(b.name));
+
+    cacheService.setClinicList(STAFF_CACHE_ENTITY, clinicId, sorted);
+
+    return sorted;
   },
 
   // --- Attendance Operations ---
@@ -161,19 +237,14 @@ export const hrService = {
     startDate: Date,
     endDate: Date,
   ): Promise<StaffAttendance[]> {
-    const q = query(
-      collection(db, ATTENDANCE_COLLECTION),
-      where("clinicId", "==", clinicId),
-    );
-
-    const querySnapshot = await getDocs(q);
-    const attendance = querySnapshot.docs
-      .map((doc) => {
-      const data = doc.data();
+    const mapDoc = (
+      docSnap: QueryDocumentSnapshot<DocumentData>,
+    ): StaffAttendance => {
+      const data = docSnap.data();
 
       return {
         ...data,
-        id: doc.id,
+        id: docSnap.id,
         date: data.date?.toDate ? data.date.toDate() : parseLocalDate(data.date),
         checkIn: data.checkIn?.toDate
           ? data.checkIn.toDate()
@@ -192,10 +263,49 @@ export const hrService = {
           ? data.updatedAt.toDate()
           : new Date(data.updatedAt),
       } as StaffAttendance;
-    });
+    };
 
-    // Filter by date range in-memory
-    return attendance.filter((a) => a.date >= startDate && a.date <= endDate);
+    // `date` is always written as a Timestamp (markAttendance/updateAttendance
+    // both do Timestamp.fromDate — no legacy string-date rows in this
+    // collection), so a server-side range on it is safe. The caller's own
+    // startDate/endDate used to be accepted and then silently ignored by the
+    // query, downloading every attendance record the clinic has ever logged
+    // on every call — HR's own page loads a 5-YEAR window on every mount.
+    //
+    // Tries the bounded query first; if the composite index
+    // (clinicId ASC, date ASC — see firestore.indexes.json) isn't live yet,
+    // falls back to the exact previous behaviour (fetch all + filter in
+    // memory) rather than throwing, same pattern as
+    // auditLogService.getClinicLogs's index-missing fallback.
+    try {
+      const boundedSnapshot = await getDocs(
+        query(
+          collection(db, ATTENDANCE_COLLECTION),
+          where("clinicId", "==", clinicId),
+          where("date", ">=", Timestamp.fromDate(startDate)),
+          where("date", "<=", Timestamp.fromDate(endDate)),
+        ),
+      );
+
+      return boundedSnapshot.docs.map(mapDoc);
+    } catch (error: any) {
+      if (!error?.message?.includes("requires an index")) throw error;
+
+      console.warn(
+        "staff_attendance composite index (clinicId, date) not yet live — falling back to a full-collection fetch. See firestore.indexes.json.",
+        error,
+      );
+
+      const fallbackSnapshot = await getDocs(
+        query(
+          collection(db, ATTENDANCE_COLLECTION),
+          where("clinicId", "==", clinicId),
+        ),
+      );
+      const attendance = fallbackSnapshot.docs.map(mapDoc);
+
+      return attendance.filter((a) => a.date >= startDate && a.date <= endDate);
+    }
   },
 
   async updateAttendance(
@@ -257,13 +367,23 @@ export const hrService = {
   // --- Holiday Operations ---
 
   async getHolidays(clinicId: string): Promise<ClinicHoliday[]> {
+    const cached = cacheService.getClinicList<ClinicHoliday>(
+      HOLIDAY_CACHE_ENTITY,
+      clinicId,
+      reviveHoliday,
+    );
+
+    // An empty array is deliberately NOT treated as a cache hit — see
+    // patientService.getPatientsByClinic for the rationale.
+    if (cached && cached.length > 0) return cached;
+
     const q = query(
       collection(db, HOLIDAY_COLLECTION),
       where("clinicId", "==", clinicId),
     );
     const querySnapshot = await getDocs(q);
 
-    return querySnapshot.docs.map((doc) => {
+    const holidays = querySnapshot.docs.map((doc) => {
       const data = doc.data();
 
       return {
@@ -274,6 +394,10 @@ export const hrService = {
         type: data.type || "paid",
       };
     });
+
+    cacheService.setClinicList(HOLIDAY_CACHE_ENTITY, clinicId, holidays);
+
+    return holidays;
   },
 
   async addHoliday(
@@ -290,6 +414,12 @@ export const hrService = {
       createdAt: serverTimestamp(),
     });
 
+    const scopedClinicId = resolveClinicId(clinicId);
+
+    if (scopedClinicId) {
+      cacheService.invalidateClinicList(HOLIDAY_CACHE_ENTITY, scopedClinicId);
+    }
+
     return docRef.id;
   },
 
@@ -297,6 +427,14 @@ export const hrService = {
     const { deleteDoc } = await import("firebase/firestore");
     const docRef = doc(db, HOLIDAY_COLLECTION, id);
 
+    // Resolve the clinic before the doc is gone, so its cached holiday list
+    // can be invalidated afterwards.
+    const clinicId = await clinicIdOfDoc(HOLIDAY_COLLECTION, id);
+
     await deleteDoc(docRef);
+
+    if (clinicId) {
+      cacheService.invalidateClinicList(HOLIDAY_CACHE_ENTITY, clinicId);
+    }
   },
 };

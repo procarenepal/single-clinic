@@ -35,7 +35,13 @@ import { expertService } from "@/services/expertService";
 import { appointmentBillingService } from "@/services/appointmentBillingService";
 import { pathologyBillingService } from "@/services/pathologyBillingService";
 import { pharmacyService } from "@/services/pharmacyService";
-import { Clinic } from "@/types/models";
+import {
+  AppointmentBilling,
+  Clinic,
+  Enquiry,
+  MedicinePurchase,
+  PathologyBilling,
+} from "@/types/models";
 // Custom UI — zero HeroUI
 import { Button } from "@/components/ui/button";
 import { Avatar } from "@/components/ui/avatar";
@@ -63,6 +69,67 @@ type SearchResult = {
 export interface DashboardHeaderProps {
   isSidebarOpen: boolean;
   toggleSidebar: () => void;
+}
+
+// ── Search data access ────────────────────────────────────────────────────────
+// Below this length a query matches practically every record, so it would
+// spend the live enquiry/invoice reads below on a meaningless top-10. Both the
+// debounce effect and performSearch honour it.
+const MIN_SEARCH_LENGTH = 2;
+// Safety net for a search box left non-empty: the uncached sources are reused
+// across refinements of one search, but never past this age.
+const SEARCH_SESSION_TTL_MS = 60 * 1000;
+
+// The sources the search covers that have no cached service getter. Patients
+// and doctors are NOT here — their services are cached (3-min TTL, invalidated
+// on write), so calling them per search is an in-memory hit.
+type UncachedSearchSources = {
+  enquiries: Enquiry[];
+  appointmentInvoices: AppointmentBilling[];
+  pathologyInvoices: PathologyBilling[];
+  pharmacyPurchases: MedicinePurchase[];
+  /** One of the tolerated billing reads failed and returned []. */
+  partial: boolean;
+};
+
+type SearchSession = {
+  clinicId: string;
+  startedAt: number;
+  promise: Promise<UncachedSearchSources>;
+};
+
+async function fetchUncachedSearchSources(
+  clinicId: string,
+): Promise<UncachedSearchSources> {
+  let partial = false;
+  // The three billing modules were already individually fault-tolerant here
+  // (a module this user can't read must not blank the whole search). Keep
+  // that, but record it so an empty list from a failure isn't reused for the
+  // rest of the search — the next refinement retries, as every keystroke did
+  // before. Enquiries deliberately stay un-tolerated: a failure there fails
+  // the search, exactly as it always has.
+  const tolerate = <T,>(p: Promise<T[]>) =>
+    p.catch(() => {
+      partial = true;
+
+      return [] as T[];
+    });
+
+  const [enquiries, appointmentInvoices, pathologyInvoices, pharmacyPurchases] =
+    await Promise.all([
+      enquiryService.getEnquiries(clinicId, { dateField: "createdAt" }),
+      tolerate(appointmentBillingService.getBillingByClinic(clinicId)),
+      tolerate(pathologyBillingService.getBillingByClinic(clinicId)),
+      tolerate(pharmacyService.getMedicinePurchasesByClinic(clinicId)),
+    ]);
+
+  return {
+    enquiries,
+    appointmentInvoices,
+    pathologyInvoices,
+    pharmacyPurchases,
+    partial,
+  };
 }
 
 // ── Component ─────────────────────────────────────────────────────────────────
@@ -127,7 +194,19 @@ export const DashboardHeader = ({
     if (!clinicId) return;
 
     const notificationsCollection = collection(db, "notifications");
-    const q = query(notificationsCollection, where("clinicId", "==", clinicId));
+    // Unread only. What the bell needs is an exact unread badge for this
+    // viewer plus the short list of what is still pending; the full history
+    // (read ones included) lives on /dashboard/notifications via "View all".
+    // The previous clinic-wide listener streamed every notification ever
+    // written into every header on every page. Two equality filters merge
+    // Firestore's single-field indexes, so no composite index is needed —
+    // NotificationService.markAllAsRead already runs this exact query shape
+    // in production.
+    const q = query(
+      notificationsCollection,
+      where("clinicId", "==", clinicId),
+      where("read", "==", false),
+    );
 
     const unsubscribe = onSnapshot(
       q,
@@ -233,6 +312,12 @@ export const DashboardHeader = ({
   const searchInputRef = useRef<HTMLInputElement>(null);
   const searchContainerRef = useRef<HTMLDivElement>(null);
   const debounceRef = useRef<ReturnType<typeof setTimeout>>();
+  // One fetch of the uncached sources per search, shared by every refinement
+  // (and by concurrent in-flight searches) until the box is cleared.
+  const searchSessionRef = useRef<SearchSession | null>(null);
+  // Monotonic id so a slow early response can't overwrite a later query's
+  // results — or land in a box that has since been cleared.
+  const searchSeqRef = useRef(0);
 
   // ── Logout ────────────────────────────────────────────────────────────────
   const handleLogout = async () => {
@@ -288,29 +373,74 @@ export const DashboardHeader = ({
   };
 
   // ── Search ────────────────────────────────────────────────────────────────
+  const getUncachedSearchSources = useCallback(
+    (cid: string): Promise<UncachedSearchSources> => {
+      const live = searchSessionRef.current;
+
+      if (
+        live &&
+        live.clinicId === cid &&
+        Date.now() - live.startedAt < SEARCH_SESSION_TTL_MS
+      ) {
+        return live.promise;
+      }
+
+      const promise = fetchUncachedSearchSources(cid);
+      const session: SearchSession = {
+        clinicId: cid,
+        startedAt: Date.now(),
+        promise,
+      };
+
+      searchSessionRef.current = session;
+      // A failed or partial fetch must not be reused — drop the session so
+      // the next refinement retries. The rejection itself still reaches the
+      // awaiting performSearch (its catch shows "Search failed").
+      promise.then(
+        (data) => {
+          if (data.partial && searchSessionRef.current === session) {
+            searchSessionRef.current = null;
+          }
+        },
+        () => {
+          if (searchSessionRef.current === session) {
+            searchSessionRef.current = null;
+          }
+        },
+      );
+
+      return promise;
+    },
+    [],
+  );
+
   const performSearch = useCallback(
     async (query: string) => {
-      if (!clinicId || !query.trim()) return;
+      if (!clinicId || query.trim().length < MIN_SEARCH_LENGTH) return;
+
+      const seq = ++searchSeqRef.current;
 
       setIsSearching(true);
       try {
-        const [
-          patients,
-          doctors,
+        // Patients and doctors come from the cached services, so these two
+        // are in-memory after the first call. The other four have no cached
+        // getter and stay live reads — but fetched once per search and shared
+        // across its refinements, not once per pause in typing.
+        const [patients, doctors, uncached] = await Promise.all([
+          patientService.getPatientsByClinic(clinicId),
+          doctorService.getDoctorsByClinic(clinicId),
+          getUncachedSearchSources(clinicId),
+        ]);
+        const {
           enquiries,
           appointmentInvoices,
           pathologyInvoices,
           pharmacyPurchases,
-        ] = await Promise.all([
-          patientService.getPatientsByClinic(clinicId),
-          doctorService.getDoctorsByClinic(clinicId),
-          enquiryService.getEnquiries(clinicId, {
-            dateField: "createdAt",
-          }),
-          appointmentBillingService.getBillingByClinic(clinicId).catch(() => []),
-          pathologyBillingService.getBillingByClinic(clinicId).catch(() => []),
-          pharmacyService.getMedicinePurchasesByClinic(clinicId).catch(() => []),
-        ]);
+        } = uncached;
+
+        // A newer query was issued (or the box was cleared) while this one
+        // was in flight; what it would show is no longer what was typed.
+        if (seq !== searchSeqRef.current) return;
 
         const ql = query.toLowerCase();
         const results: SearchResult[] = [];
@@ -440,18 +570,32 @@ export const DashboardHeader = ({
         setSearchResults(results.slice(0, 10));
         setShowResults(true);
       } catch (err) {
+        if (seq !== searchSeqRef.current) return;
         console.error("Search error:", err);
         addToast({ title: "Search failed", color: "danger" });
       } finally {
-        setIsSearching(false);
+        // Only the latest search owns the spinner.
+        if (seq === searchSeqRef.current) setIsSearching(false);
       }
     },
-    [clinicId],
+    [clinicId, getUncachedSearchSources],
   );
 
   useEffect(() => {
     clearTimeout(debounceRef.current);
-    if (!searchQuery.trim()) {
+    const trimmed = searchQuery.trim();
+
+    if (trimmed.length < MIN_SEARCH_LENGTH) {
+      // Nothing fires for an empty or 1-char box. Bumping the sequence also
+      // discards any search still in flight, so its results can't pop open
+      // over a box that no longer holds that query.
+      searchSeqRef.current++;
+      if (!trimmed) {
+        // The box was cleared (or a result was picked): this search is over,
+        // so the next one starts from fresh enquiry/invoice data.
+        searchSessionRef.current = null;
+      }
+      setIsSearching(false);
       setSearchResults([]);
       setShowResults(false);
 
@@ -723,7 +867,7 @@ export const DashboardHeader = ({
               <div className="max-h-[300px] overflow-y-auto divide-y divide-border-base">
                 {notifications.length === 0 ? (
                   <div className="p-6 text-center text-text-muted">
-                    <p className="text-[12px]">No notifications yet</p>
+                    <p className="text-[12px]">No unread notifications</p>
                   </div>
                 ) : (
                   notifications.map((notif) => (

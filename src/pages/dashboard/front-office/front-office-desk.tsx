@@ -53,6 +53,7 @@ import { useAuthContext } from "@/context/AuthContext";
 import { addToast } from "@/components/ui/toast";
 import { appointmentService } from "@/services/appointmentService";
 import { ReasonConfirmModal } from "@/components/ui/ReasonConfirmModal";
+import ScheduleNextVisitModal from "@/components/packages/ScheduleNextVisitModal";
 import { patientService } from "@/services/patientService";
 import { doctorService } from "@/services/doctorService";
 import { appointmentTypeService } from "@/services/appointmentTypeService";
@@ -90,6 +91,7 @@ import {
 import {
   canCompleteCheckout,
   deriveVisitStage,
+  reverseVisitPlan,
   visitQueueCandidates,
 } from "@/services/core/visitLifecycleCore";
 import { withDoctorPrefix } from "@/utils/clinicianName";
@@ -247,7 +249,7 @@ async function resolvePatientReferrals(
 
 export default function FrontOfficeDesk() {
   const navigate = useNavigate();
-  const [searchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSearchParams();
   // Guards rapid double-clicks on queue action buttons (none of which have
   // per-row disabled/loading state today) from firing a handler twice
   // concurrently — a real risk for handlers that write invoices or change
@@ -285,14 +287,21 @@ export default function FrontOfficeDesk() {
   const isAdmin = userData?.role === "clinic-admin";
   const [hasFullFrontOfficeAccess, setHasFullFrontOfficeAccess] =
     useState(isAdmin);
+  // The permission check is async, so hasFullFrontOfficeAccess is false
+  // for a receptionist until it resolves. Anything that must branch on the
+  // *final* answer (the ?patient= deep link below) waits on this flag.
+  const [frontOfficeAccessResolved, setFrontOfficeAccessResolved] =
+    useState(isAdmin);
 
   useEffect(() => {
     if (!isAdmin) {
       hasPagePermissionByPath("/dashboard/front-office/manage-visitors")
         .then((hasAccess) => setHasFullFrontOfficeAccess(hasAccess))
-        .catch(console.error);
+        .catch(console.error)
+        .finally(() => setFrontOfficeAccessResolved(true));
     } else {
       setHasFullFrontOfficeAccess(true);
+      setFrontOfficeAccessResolved(true);
     }
   }, [isAdmin, hasPagePermissionByPath]);
 
@@ -373,33 +382,91 @@ export default function FrontOfficeDesk() {
       // check-in (back to Scheduled) — everywhere later in the flow it
       // means clearing routing/triage state back to Lobby, as before.
       const isUndoingCheckIn = getPatientStage(appt) === "lobby";
-      const targetStatus = isUndoingCheckIn ? "scheduled" : "confirmed";
+
+      if (isUndoingCheckIn) {
+        // Routed through reverseVisitPlan's "undo-check-in" case — the
+        // same shared gate Cancel/No-Show already use — instead of a raw
+        // write. This used to revert straight to "scheduled" without
+        // looking at depositedAmount/depositFromCredit at all: a visit
+        // checked in with a wallet-funded deposit, undone here, then
+        // later marked No-Show from the ordinary status dropdown left
+        // that deposit permanently stranded (no-show's own reversal
+        // plan assumes — correctly, everywhere else — that a "scheduled"
+        // visit never carries one). reverseVisitPlan refuses outright
+        // when a deposit exists, directing staff to Cancel instead,
+        // which already refunds the wallet-funded share correctly.
+        const plan = reverseVisitPlan(
+          "undo-check-in",
+          appt as any,
+          { reason, by: currentUser?.uid || "system", now: new Date() },
+        );
+
+        if (!plan.allowed) {
+          addToast({
+            title: "Cannot Undo Check-In",
+            description: plan.reason,
+            color: "warning",
+          });
+
+          return;
+        }
+
+        const priorNotes = appt.notes || "";
+
+        await appointmentService.updateAppointment(appt.id, {
+          ...plan.patch,
+          doctorId: "unassigned",
+          assignedExpertId: "unassigned",
+          doctorConsultationCompleted: false,
+          triageCompletedAt: null,
+          triageRecordedBy: null,
+          notes: plan.note
+            ? priorNotes
+              ? `${priorNotes}\n${plan.note}`
+              : plan.note
+            : priorNotes,
+          updatedAt: new Date(),
+        } as any);
+
+        if (plan.releasesSession && appt.patientPackageId) {
+          await patientPackageService
+            .releaseSession(appt.patientPackageId, appt.id)
+            .catch((err) =>
+              console.error(
+                "Failed to release the visit's package session after undoing check-in:",
+                err,
+              ),
+            );
+        }
+
+        addToast({
+          title: "Check-In Undone",
+          description: "Patient returned to Scheduled.",
+          color: "success",
+        });
+        setSendBackAppt(null);
+
+        return;
+      }
 
       await appointmentService.updateAppointment(appt.id, {
-        status: targetStatus,
+        status: "confirmed",
         doctorId: "unassigned",
         assignedExpertId: "unassigned",
         doctorConsultationCompleted: false,
         cabinName: "",
-        // Both branches claim triage/routing state is cleared (the toast
-        // below says so explicitly) — but the stage a "confirmed" status
-        // resolves to is driven entirely by triageCompletedAt, so leaving
-        // it set sent a "sent back to Lobby" patient straight back to
-        // "Triage Finished" instead, and the same stale flag later put a
-        // fully re-checked-in patient at "Triage Finished" with nobody
-        // having recorded a single vital for the new visit.
+        // The stage a "confirmed" status resolves to is driven entirely
+        // by triageCompletedAt, so leaving it set sent a "sent back to
+        // Lobby" patient straight back to "Triage Finished" instead, with
+        // nobody having recorded a single vital for the new visit.
         triageCompletedAt: null,
         triageRecordedBy: null,
-        notes: isUndoingCheckIn
-          ? `[Check-In Undone] ${reason}`
-          : `[Sent Back to Lobby] ${reason}`,
+        notes: `[Sent Back to Lobby] ${reason}`,
         updatedAt: new Date(),
       } as any);
       addToast({
-        title: isUndoingCheckIn ? "Check-In Undone" : "Patient Sent Back to Lobby",
-        description: isUndoingCheckIn
-          ? "Patient returned to Scheduled."
-          : "Routing and triage state have been cleared.",
+        title: "Patient Sent Back to Lobby",
+        description: "Routing and triage state have been cleared.",
         color: "success",
       });
       setSendBackAppt(null);
@@ -423,6 +490,14 @@ export default function FrontOfficeDesk() {
   // toggling it can never interfere with any of the write paths above.
   const [holdAppt, setHoldAppt] = useState<Appointment | null>(null);
   const [isTogglingHold, setIsTogglingHold] = useState(false);
+
+  // "Schedule Next Visit" — offered as a non-blocking toast action right
+  // after a package session is consumed during normal checkout, rather
+  // than a new required step in the already-complex completion flows
+  // below. Shared modal with the Patient Wallet tab's always-available
+  // version of the same action.
+  const [scheduleNextVisitPkg, setScheduleNextVisitPkg] =
+    useState<PatientPackage | null>(null);
 
   const handleToggleHold = (appt: Appointment, reason: string) =>
     runGuarded(`toggle-hold-${appt.id}`, async () => {
@@ -717,14 +792,29 @@ export default function FrontOfficeDesk() {
     }
   };
 
-  // Auto-switch active tab based on resolved doctor/expert role, and resolve their IDs
+  // Auto-switch active tab based on resolved doctor/expert role, and resolve their IDs.
+  // Matching by email alone isn't enough - a doctor/expert profile that
+  // outlives a role change (or, like here, one that was created for an
+  // email whose login role is actually something else, e.g. "staff") would
+  // otherwise still resolve this person AS that doctor/expert throughout
+  // this whole page (tab defaults, "my patients" filtering, queue
+  // visibility), regardless of what they're actually signed in as. Their
+  // current role has to agree with the matched record, not just the email.
   useEffect(() => {
-    const matchedDoc = doctors.find(
-      (d) => d.email?.toLowerCase() === currentUser?.email?.toLowerCase(),
-    );
-    const matchedExp = experts.find(
-      (e) => e.email?.toLowerCase() === currentUser?.email?.toLowerCase(),
-    );
+    const matchedDoc =
+      userData?.role === "doctor"
+        ? doctors.find(
+            (d) =>
+              d.email?.toLowerCase() === currentUser?.email?.toLowerCase(),
+          )
+        : undefined;
+    const matchedExp =
+      userData?.role === "expert"
+        ? experts.find(
+            (e) =>
+              e.email?.toLowerCase() === currentUser?.email?.toLowerCase(),
+          )
+        : undefined;
 
     if (matchedDoc) {
       setCurrentDoctorId(matchedDoc.id);
@@ -750,7 +840,7 @@ export default function FrontOfficeDesk() {
     } else if (matchedExp) {
       setActiveTab("expert");
     }
-  }, [doctors, experts, currentUser?.email, searchParams]);
+  }, [doctors, experts, currentUser?.email, userData?.role, searchParams]);
 
   // Triage modal state
   const [isTriageModalOpen, setIsTriageModalOpen] = useState(false);
@@ -916,6 +1006,22 @@ export default function FrontOfficeDesk() {
 
   // Global Keyboard Shortcuts
   useEffect(() => {
+    // Any of these open means a modal/overlay is sitting on top of the
+    // board. Focus never moves into most of them (see the audit's modal.tsx
+    // finding), so the active element when a bare digit/backtick/Alt+N is
+    // pressed is often still the button that opened the modal, or the body
+    // — neither is an INPUT/TEXTAREA/SELECT, so this handler used to fire
+    // straight through and silently flip the underlying board tab, or open
+    // Quick Intake on top of an already-open modal, with no indication why
+    // anything changed once the modal was closed.
+    const isAnyModalOpen =
+      isDutyPanelOpen ||
+      isTriageModalOpen ||
+      isRoutingModalOpen ||
+      isProcedureModalOpen ||
+      isSellPackageModalOpen ||
+      isQuickIntakeOpen;
+
     const handleKeyDown = (e: KeyboardEvent) => {
       // Don't trigger if user is typing in an input/textarea
       const target = e.target as HTMLElement;
@@ -928,6 +1034,14 @@ export default function FrontOfficeDesk() {
       ) {
         return;
       }
+
+      if (isDutyPanelOpen && e.key === "Escape") {
+        setIsDutyPanelOpen(false);
+
+        return;
+      }
+
+      if (isAnyModalOpen) return;
 
       // Alt + N for Quick Check-In
       if (e.altKey && e.key.toLowerCase() === "n") {
@@ -969,7 +1083,14 @@ export default function FrontOfficeDesk() {
     window.addEventListener("keydown", handleKeyDown);
 
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, []);
+  }, [
+    isDutyPanelOpen,
+    isTriageModalOpen,
+    isRoutingModalOpen,
+    isProcedureModalOpen,
+    isSellPackageModalOpen,
+    isQuickIntakeOpen,
+  ]);
   const [quickIntakeForm, setQuickIntakeForm] = useState({
     name: "",
     mobile: "",
@@ -1007,7 +1128,9 @@ export default function FrontOfficeDesk() {
     ],
   });
 
-  const handleOpenQuickIntake = () => {
+  // `existing` pre-selects a known patient (the profile page's "Check In"
+  // deep link lands here); null is the plain toolbar button.
+  const openQuickIntake = (existing: Patient | null) => {
     // The first row's service comes from Settings › Front Office, same as
     // every row added after it (see getClinicianTypeDefaults).
     const doctorDefaults = getClinicianTypeDefaults(
@@ -1050,11 +1173,13 @@ export default function FrontOfficeDesk() {
       ],
     });
 
-    setIntakeMode("new");
-    setPatientSearchQuery("");
-    setSelectedExistingPatient(null);
+    setIntakeMode(existing ? "existing" : "new");
+    setPatientSearchQuery(existing ? existing.name : "");
+    setSelectedExistingPatient(existing);
+    setIsSearchDropdownOpen(false);
     setIsQuickIntakeOpen(true);
   };
+  const handleOpenQuickIntake = () => openQuickIntake(null);
 
   // Mobile duplicate state
   const [mobileStatus, setMobileStatus] = useState<
@@ -2420,6 +2545,34 @@ export default function FrontOfficeDesk() {
     }
   };
 
+  // After a package session is consumed, offer a toast action to schedule
+  // the next visit — non-blocking, so neither checkout flow below gains a
+  // new required step. Re-fetches the package (rather than trusting stale
+  // local state) so the modal's "session X of Y" reflects the consumption
+  // that just happened. Returns undefined (no action shown) when the fetch
+  // fails or no sessions remain to schedule.
+  const buildScheduleNextVisitAction = async (packageId: string) => {
+    try {
+      const freshPkg = await patientPackageService.getPatientPackageById(
+        packageId,
+      );
+
+      if (freshPkg && freshPkg.usedSessions < freshPkg.totalSessions) {
+        return {
+          label: "Schedule Next Visit",
+          onClick: () => setScheduleNextVisitPkg(freshPkg),
+        };
+      }
+    } catch (err) {
+      console.error(
+        "Error fetching package for the next-visit toast action:",
+        err,
+      );
+    }
+
+    return undefined;
+  };
+
   const handleCompleteConsultation = async (
     appointmentId: string,
     forceComplete: boolean = false,
@@ -2492,6 +2645,9 @@ export default function FrontOfficeDesk() {
                 title: "Session Consumed",
                 description: "1 package session was automatically deducted.",
                 color: "success",
+                action: await buildScheduleNextVisitAction(
+                  appt.patientPackageId,
+                ),
               });
             } catch (err) {
               console.error("Error consuming session", err);
@@ -2590,6 +2746,14 @@ export default function FrontOfficeDesk() {
               appointmentId: appt.id,
               clinicianId: currentUser?.uid,
               clinicianName: getLoggedInClinicianName("System/Front Desk"),
+            });
+            addToast({
+              title: "Session Consumed",
+              description: "1 package session was automatically deducted.",
+              color: "success",
+              action: await buildScheduleNextVisitAction(
+                appt.patientPackageId,
+              ),
             });
           } catch (err) {
             console.error("Error consuming session during checkout:", err);
@@ -3170,6 +3334,7 @@ export default function FrontOfficeDesk() {
               title: "Session Consumed",
               description: "1 package session was automatically deducted.",
               color: "success",
+              action: await buildScheduleNextVisitAction(packageIdToConsume),
             });
           } catch (err) {
             console.error("Error consuming session", err);
@@ -3284,6 +3449,7 @@ export default function FrontOfficeDesk() {
             title: "Session Consumed",
             description: "1 package session was automatically deducted.",
             color: "success",
+            action: await buildScheduleNextVisitAction(packageIdToConsume),
           });
         } catch (err) {
           console.error("Error consuming session", err);
@@ -3472,6 +3638,68 @@ export default function FrontOfficeDesk() {
   // find the patient across ALL stages — the whole point of searching is
   // to find someone regardless of which tab they happen to be in right
   // now, not to further narrow an already-selected tab).
+  // ?patient=<id> — the deep link from a patient profile's "Check In"
+  // button. Resolved once, and only after today's board and the permission
+  // check have both settled: deciding against a still-empty board would
+  // open Quick Intake for someone who is already sitting in the lobby.
+  // Already on the board → find them. Not yet → Quick Intake with them
+  // pre-selected (board search instead for logins that can't do intake).
+  // The param is then dropped so a refresh doesn't re-open the modal, and
+  // the ref keeps the patient-list refresh after a submit from replaying it.
+  const handledPatientParamRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    const patientParam = searchParams.get("patient");
+
+    if (!patientParam || loading || !frontOfficeAccessResolved) return;
+    if (patients.length === 0) return;
+    if (handledPatientParamRef.current === patientParam) return;
+    handledPatientParamRef.current = patientParam;
+
+    const patient = patients.find((p) => p.id === patientParam);
+
+    if (!patient) {
+      addToast({
+        title: "Patient not found",
+        description: "That patient record no longer exists.",
+        color: "danger",
+      });
+    } else {
+      const onBoard = appointments.some(
+        (appt) =>
+          appt.patientId === patient.id &&
+          getPatientStage(appt) !== "completed",
+      );
+
+      if (onBoard || !hasFullFrontOfficeAccess) {
+        setBoardSearchQuery(patient.regNumber || patient.name);
+      } else {
+        openQuickIntake(patient);
+      }
+    }
+
+    setSearchParams(
+      (prev) => {
+        const next = new URLSearchParams(prev);
+
+        next.delete("patient");
+
+        return next;
+      },
+      { replace: true },
+    );
+  }, [
+    searchParams,
+    setSearchParams,
+    loading,
+    frontOfficeAccessResolved,
+    hasFullFrontOfficeAccess,
+    patients,
+    appointments,
+    getPatientStage,
+    openQuickIntake,
+  ]);
+
   const filteredAppointments = appointments.filter((appt) => {
     const stage = getPatientStage(appt);
 
@@ -3765,6 +3993,10 @@ export default function FrontOfficeDesk() {
           setRoutingDoctorId("");
         }}
         onConfirm={handleConfirmRoute}
+        saving={
+          Boolean(routingAppointment) &&
+          isActionPending(`confirm-route-${routingAppointment.id}`)
+        }
       />
     );
   };
@@ -5254,11 +5486,20 @@ export default function FrontOfficeDesk() {
     // appointments created for extra clinicians in Quick Intake, whose
     // charges all live on the primary appointment and which therefore
     // legitimately have no pending items of their own.
-    if (existingPendingItems.length === 0 && appt.billingId) {
+    // Both guards below read liveVisit first, falling back to the stale
+    // `appt` param only if liveVisit didn't have the field — the whole
+    // point of fetching liveVisit above was to make this check reflect
+    // what was just fetched fresh, not the Settle Sheet's possibly
+    // minutes-old snapshot (it has no effect while it's open).
+    const liveBillingId = (liveVisit as any)?.billingId ?? appt.billingId;
+
+    if (existingPendingItems.length === 0 && liveBillingId) {
       return { ok: false, kind: "already-billed" };
     }
 
-    const billedElsewhereOn = (appt as any).billedOnAppointmentId;
+    const billedElsewhereOn =
+      (liveVisit as any)?.billedOnAppointmentId ??
+      (appt as any).billedOnAppointmentId;
 
     if (existingPendingItems.length === 0 && billedElsewhereOn) {
       const primary = appointments.find((a) => a.id === billedElsewhereOn);
@@ -6628,6 +6869,7 @@ export default function FrontOfficeDesk() {
           <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 bg-surface border border-border-base rounded px-4 py-2.5">
             <div className="flex items-center gap-2">
               <button
+                aria-label="Previous day"
                 className="h-7 w-7 flex items-center justify-center rounded border border-border-base hover:border-primary hover:text-primary text-text-muted transition-colors"
                 title="Previous day"
                 type="button"
@@ -6648,6 +6890,7 @@ export default function FrontOfficeDesk() {
                 </p>
               </div>
               <button
+                aria-label="Next day"
                 className="h-7 w-7 flex items-center justify-center rounded border border-border-base hover:border-primary hover:text-primary text-text-muted transition-colors"
                 title="Next day"
                 type="button"
@@ -7113,6 +7356,29 @@ export default function FrontOfficeDesk() {
         }}
       />
 
+      {/* Schedule Next Visit — offered from the "Session Consumed" toast
+          after a package session, same shared modal as the Patient Wallet
+          tab's always-available version of this action. */}
+      {scheduleNextVisitPkg &&
+        (() => {
+          const nextVisitPatient = patients.find(
+            (p) => p.id === scheduleNextVisitPkg.patientId,
+          );
+
+          return (
+            <ScheduleNextVisitModal
+              clinicId={clinicId || undefined}
+              patient={{
+                name: nextVisitPatient?.name || "Patient",
+                regNumber: nextVisitPatient?.regNumber,
+                mobile: nextVisitPatient?.mobile,
+              }}
+              pkg={scheduleNextVisitPkg}
+              onClose={() => setScheduleNextVisitPkg(null)}
+            />
+          );
+        })()}
+
       {/* Clinician Duty Status — who's actually at the clinic right now */}
       {isDutyPanelOpen &&
         createPortal(
@@ -7127,6 +7393,7 @@ export default function FrontOfficeDesk() {
                   Clinician Duty Status
                 </h3>
                 <button
+                  aria-label="Close"
                   className="text-text-muted hover:text-text-main p-1"
                   type="button"
                   onClick={() => setIsDutyPanelOpen(false)}

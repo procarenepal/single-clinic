@@ -10,6 +10,13 @@ const billingApiClient = axios.create({
   headers: {
     "Content-Type": "application/json",
   },
+  // axios defaults to no timeout at all. createInvoice syncs synchronously
+  // to the live IRD CBMS government API during invoice creation — a slow
+  // or stuck upstream left the UI's save action hanging indefinitely with
+  // no way for staff to tell whether the invoice was actually created.
+  // createInvoice's own idempotencyKey already makes a safe retry possible
+  // after a timeout.
+  timeout: 45000,
 });
 
 // Attach a fresh Firebase ID token to every request — the Java backend
@@ -313,6 +320,19 @@ export interface BillingAuditLogEntry {
   details?: string;
 }
 
+/**
+ * One IRD sync attempt from an invoice's full history (ird_sync_log) —
+ * mirrors IrdSyncLogEntryDto.java. The plain-English explanation is NOT
+ * carried here; it's computed client-side from responseCode via
+ * describeCbmsResponseCode, the same function the sync badge already uses,
+ * so there's one translation in one place.
+ */
+export interface IrdSyncLogEntry {
+  attemptAt: string;
+  responseCode: string | null;
+  success: boolean;
+}
+
 export const billingApi = {
   /**
    * Submit an invoice payload to the Java backend
@@ -378,6 +398,27 @@ export const billingApi = {
       );
       throw new Error(
         error.response?.data?.message || "Failed to retry IRD sync",
+      );
+    }
+  },
+
+  /**
+   * Every IRD sync attempt ever made for this invoice, newest first — not
+   * just the single latest code the record itself carries. Read-only, no
+   * side effects.
+   */
+  async getSyncLog(javaId: number | string): Promise<IrdSyncLogEntry[]> {
+    try {
+      const response = await billingApiClient.get(`/${javaId}/sync-log`);
+
+      return response.data || [];
+    } catch (error: any) {
+      console.error(
+        "Error fetching IRD sync log:",
+        error.response?.data || error.message,
+      );
+      throw new Error(
+        error.response?.data?.message || "Failed to load IRD sync history",
       );
     }
   },

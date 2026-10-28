@@ -87,8 +87,17 @@ class DoctorCommissionService {
     billing: AppointmentBilling,
     doctorCommissionPercent: number,
     createdBy: string,
+    // "referral" when this is a referral bonus rather than a treating
+    // commission — see commissionDocId's doc comment.
+    idKind?: string,
   ): Promise<string[]> {
-    return createCommissionGrouped(DOCTOR_CONFIG, billing, doctorCommissionPercent, createdBy);
+    return createCommissionGrouped(
+      DOCTOR_CONFIG,
+      billing,
+      doctorCommissionPercent,
+      createdBy,
+      idKind,
+    );
   }
 
   /**

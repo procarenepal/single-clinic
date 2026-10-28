@@ -9,7 +9,7 @@ import {
   getDoc,
   serverTimestamp,
   Timestamp,
-  writeBatch,
+  runTransaction,
 } from "firebase/firestore";
 
 import { db } from "@/config/firebase";
@@ -128,30 +128,18 @@ export const leaveRequestService = {
 
     const leave = mapLeaveRequest(leaveId, leaveSnap.data());
 
-    // Idempotency guard: without this, calling approveLeave twice on the
-    // same request (double-click, two admin tabs, stale UI state) silently
-    // decrements the balance a second time for one leave — same bug class
-    // as the already-fixed double-consumption bug in patientPackageService.
-    if (leave.status !== "pending") {
-      throw new Error(
-        `This leave request is already "${leave.status}" — it cannot be approved again.`,
-      );
-    }
-
-    const batch = writeBatch(db);
-
-    // 1. Update the leave request
-    batch.update(leaveRef, {
-      status: "approved",
-      reviewedBy: reviewerId,
-      reviewerName,
-      reviewNotes,
-      reviewedAt: Timestamp.fromDate(new Date()),
-      updatedAt: serverTimestamp(),
-    });
-
-    // 2. Decrement leave balance
-    const balanceSnap = await getDocs(
+    // A plain pre-check here only guards against the SAME leave request
+    // being approved twice — it does nothing for two DIFFERENT pending
+    // requests for the SAME staff member being approved close together
+    // (two admins with the HR tab open, or one admin clicking Approve
+    // twice before the UI updates): both would read the SAME starting
+    // balance document, and whichever write landed last used to silently
+    // overwrite the other's decrement. Firestore has no query-by-id-less
+    // transaction.get, so the balance doc's id is resolved once here —
+    // everything that actually reads-and-decides-from it happens fresh
+    // inside the transaction below, re-validating both the leave's status
+    // and the balance's current state immediately before writing either.
+    const balanceQuerySnap = await getDocs(
       query(
         collection(db, BALANCES_COLLECTION),
         where("staffId", "==", leave.staffId),
@@ -159,25 +147,58 @@ export const leaveRequestService = {
         where("year", "==", new Date(leave.startDate).getFullYear()),
       ),
     );
+    const balanceRef = balanceQuerySnap.empty
+      ? null
+      : doc(db, BALANCES_COLLECTION, balanceQuerySnap.docs[0].id);
 
-    if (!balanceSnap.empty) {
-      const balanceRef = doc(db, BALANCES_COLLECTION, balanceSnap.docs[0].id);
-      const balanceData = balanceSnap.docs[0].data();
+    await runTransaction(db, async (transaction) => {
+      const freshLeaveSnap = await transaction.get(leaveRef);
+
+      if (!freshLeaveSnap.exists()) throw new Error("Leave request not found");
+
+      const freshLeave = mapLeaveRequest(leaveId, freshLeaveSnap.data());
+
+      // Idempotency guard: without this, calling approveLeave twice on the
+      // same request (double-click, two admin tabs, stale UI state) silently
+      // decrements the balance a second time for one leave — same bug class
+      // as the already-fixed double-consumption bug in patientPackageService.
+      if (freshLeave.status !== "pending") {
+        throw new Error(
+          `This leave request is already "${freshLeave.status}" — it cannot be approved again.`,
+        );
+      }
+
+      transaction.update(leaveRef, {
+        status: "approved",
+        reviewedBy: reviewerId,
+        reviewerName,
+        reviewNotes,
+        reviewedAt: Timestamp.fromDate(new Date()),
+        updatedAt: serverTimestamp(),
+      });
+
+      if (!balanceRef) return;
+
+      const freshBalanceSnap = await transaction.get(balanceRef);
+
+      if (!freshBalanceSnap.exists()) return;
+
+      const balanceData = freshBalanceSnap.data();
       const assignments = balanceData.assignments || [];
       let unpaidUsed = balanceData.unpaidUsed || 0;
 
-      if (!leave.isPaid) {
+      if (!freshLeave.isPaid) {
         // If it's an explicitly unpaid leave type, it all goes to unpaid
-        unpaidUsed += leave.totalDays;
+        unpaidUsed += freshLeave.totalDays;
       } else {
         // If it's a paid leave type, find the assignment
         const assignmentIdx = assignments.findIndex(
-          (a: any) => a.leaveTypeId === leave.leaveType,
+          (a: any) => a.leaveTypeId === freshLeave.leaveType,
         );
 
         if (assignmentIdx >= 0) {
           const assignment = assignments[assignmentIdx];
-          const newUsedDays = assignment.usedDays + leave.totalDays;
+          const newUsedDays = assignment.usedDays + freshLeave.totalDays;
 
           // Check for overflow
           if (newUsedDays > assignment.assignedDays) {
@@ -191,18 +212,16 @@ export const leaveRequestService = {
           assignments[assignmentIdx].usedDays = newUsedDays;
         } else {
           // If no assignment exists for this staff member, all days count as unpaid overflow
-          unpaidUsed += leave.totalDays;
+          unpaidUsed += freshLeave.totalDays;
         }
       }
 
-      batch.update(balanceRef, {
+      transaction.update(balanceRef, {
         assignments,
         unpaidUsed,
         updatedAt: serverTimestamp(),
       });
-    }
-
-    await batch.commit();
+    });
   },
 
   async rejectLeave(

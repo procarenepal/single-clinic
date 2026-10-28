@@ -7,6 +7,15 @@ import { patientService } from "@/services/patientService";
 import { appointmentService } from "@/services/appointmentService";
 import { NotificationService } from "@/services/notificationService";
 import { smsService } from "@/services/sendMessageService";
+import {
+  EYEBROW,
+  HERO_HEADING,
+  BODY_LARGE,
+  BODY,
+  TEXT,
+  TEXT_MUTED,
+  PRIMARY,
+} from "@/components/landing/typography";
 
 export default function BookPage() {
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -99,8 +108,8 @@ export default function BookPage() {
           <div className="w-20 h-20 bg-[rgba(16,185,129,0.1)] rounded-full flex items-center justify-center mx-auto mb-6">
             <CheckCircle2 className="w-10 h-10 text-emerald-500" />
           </div>
-          <h2 className="text-3xl font-extrabold text-[rgb(var(--color-text))] mb-4">Request Sent!</h2>
-          <p className="text-[rgb(var(--color-text-muted))] mb-8 leading-relaxed">
+          <h2 className={`font-serif font-semibold text-3xl mb-4 ${TEXT}`}>Request Sent!</h2>
+          <p className={`${BODY} mb-8 ${TEXT_MUTED}`}>
             Thank you for booking with us. Our patient coordinator will contact you shortly to confirm your appointment time and details.
           </p>
           <Link
@@ -139,32 +148,32 @@ export default function BookPage() {
           <div className="lg:col-span-5 lg:sticky lg:top-24">
             <div className="inline-flex items-center gap-2 mb-4">
               <span className="w-8 h-px bg-[rgb(var(--color-primary))]" />
-              <p className="text-xs font-bold uppercase tracking-widest text-[rgb(var(--color-primary))]">
+              <p className={`${EYEBROW} ${PRIMARY}`}>
                 Book Appointment
               </p>
             </div>
-            
-            <h1 className="text-4xl sm:text-5xl font-extrabold text-[rgb(var(--color-text))] tracking-tight mb-6 leading-[1.1]">
+
+            <h1 className={`${HERO_HEADING} mb-6 ${TEXT}`}>
               Begin Your <br/><span className="text-transparent bg-clip-text bg-gradient-to-r from-[rgb(var(--color-primary))] to-purple-400">Glow Journey</span>
             </h1>
-            
-            <p className="text-lg text-[rgb(var(--color-text-muted))] leading-relaxed mb-10">
-              Schedule your comprehensive consultation and experience the pinnacle of authentic Korean aesthetic science, tailored to your unique skin profile.
+
+            <p className={`${BODY_LARGE} mb-10 ${TEXT_MUTED}`}>
+              Schedule your consultation and get a treatment plan tailored to your unique skin profile.
             </p>
 
             <div className="space-y-6">
               {[
                 { icon: Sparkles, title: "Personalized Protocol", desc: "Every treatment plan is bespoke to your exact skin needs." },
                 { icon: Clock, title: "Zero Wait Time", desc: "We respect your time. Your appointment starts exactly when scheduled." },
-                { icon: CheckCircle2, title: "Korean Medical Grade", desc: "Using only premium, scientifically-backed products and lasers." }
+                { icon: CheckCircle2, title: "Medical Grade Equipment", desc: "Using premium, scientifically-backed products and lasers." }
               ].map((feature, i) => (
                 <div key={i} className="flex gap-4">
                   <div className="w-12 h-12 shrink-0 rounded-2xl bg-[rgba(var(--color-primary),0.05)] flex items-center justify-center border border-[rgba(var(--color-primary),0.1)]">
                     <feature.icon className="w-5 h-5 text-[rgb(var(--color-primary))]" />
                   </div>
                   <div>
-                    <h3 className="font-bold text-[rgb(var(--color-text))] mb-1">{feature.title}</h3>
-                    <p className="text-sm text-[rgb(var(--color-text-muted))] leading-relaxed">{feature.desc}</p>
+                    <h3 className={`font-semibold text-base tracking-tight mb-1 ${TEXT}`}>{feature.title}</h3>
+                    <p className={`${BODY} ${TEXT_MUTED}`}>{feature.desc}</p>
                   </div>
                 </div>
               ))}
@@ -176,7 +185,7 @@ export default function BookPage() {
             <div className="bg-white/60 backdrop-blur-2xl border border-[rgba(var(--color-border))] rounded-[2rem] p-6 sm:p-10 shadow-2xl shadow-[rgba(var(--color-primary),0.04)] relative overflow-hidden">
               <div className="absolute top-0 left-0 w-full h-1 bg-gradient-to-r from-transparent via-[rgb(var(--color-primary))] to-transparent opacity-50" />
               
-              <h2 className="text-2xl font-bold text-[rgb(var(--color-text))] mb-8">Appointment Details</h2>
+              <h2 className={`text-2xl font-semibold tracking-tight mb-8 ${TEXT}`}>Appointment Details</h2>
               
               <form onSubmit={handleSubmit} className="space-y-6">
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-6">

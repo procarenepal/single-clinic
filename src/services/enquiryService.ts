@@ -1,8 +1,8 @@
 import {
   addDoc,
   collection,
-  deleteDoc,
   doc,
+  getDoc,
   getDocs,
   orderBy,
   query,
@@ -163,11 +163,13 @@ export const enquiryService = {
         } as Enquiry;
       });
 
+      const notDeleted = mapped.filter((e) => !e.isDeleted);
+
       if (requestedStatus && shouldFilterClientSide) {
-        return mapped.filter((e) => e.status === requestedStatus);
+        return notDeleted.filter((e) => e.status === requestedStatus);
       }
 
-      return mapped;
+      return notDeleted;
     } catch (error) {
       console.error("Error fetching enquiries:", error);
       throw error;
@@ -231,11 +233,43 @@ export const enquiryService = {
     }
   },
 
+  /**
+   * Delete an enquiry (soft delete — sets isDeleted to true). Matches the
+   * soft-delete + audit-log pattern every sibling catalogue service follows
+   * (e.g. doctorService.deleteDoctor); this previously hard-deleted with no
+   * trace of who removed a lead or when.
+   */
   async deleteEnquiry(enquiryId: string): Promise<void> {
     try {
       const docRef = doc(db, ENQUIRIES_COLLECTION, enquiryId);
+      const existingSnap = await getDoc(docRef);
+      const existingData = existingSnap.exists() ? existingSnap.data() : null;
 
-      await deleteDoc(docRef);
+      await updateDoc(docRef, {
+        isDeleted: true,
+        updatedAt: serverTimestamp(),
+      });
+
+      try {
+        const { auditLogService } = await import("./auditLogService");
+
+        await auditLogService.logEvent(
+          "enquiry_deleted",
+          existingData?.clinicId || "",
+          {
+            enquiryId,
+            fullName: existingData?.fullName,
+            phone: existingData?.phone,
+          },
+          "success",
+          undefined,
+          {
+            branchId: existingData?.branchId,
+          },
+        );
+      } catch (logError) {
+        console.error("Failed to log enquiry deletion event:", logError);
+      }
     } catch (error) {
       console.error("Error deleting enquiry:", error);
       throw error;

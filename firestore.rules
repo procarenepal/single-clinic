@@ -257,6 +257,27 @@ allow delete: if isSuperAdmin() ||
               isClinicAdminForRoleClinic();
 }
 
+// Role-name uniqueness keys, one per clinic+normalized-name, claimed in
+// the same transaction as the role document (see rbacService.ts's
+// createRole) — same authorization as /roles' own create rule above,
+// since the two writes happen together and must be allowed to the same
+// actor.
+match /roleNameKeys/{keyId} {
+  allow read: if isAuthenticated() &&
+              (isSuperAdmin() ||
+               (resource.data.clinicId != null &&
+                exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+                get(/databases/$(database)/documents/users/$(request.auth.uid)).data.clinicId == resource.data.clinicId)) || (isAuthenticated() && resource == null);
+
+  allow create: if isSuperAdmin() ||
+                (isClinicAdminOrSuperAdmin() &&
+                 request.resource.data.clinicId == get(/databases/$(database)/documents/users/$(request.auth.uid)).data.clinicId);
+
+  // The claim must not be silently re-pointed at a different role.
+  allow update: if false;
+  allow delete: if isSuperAdmin();
+}
+
 // Roles collection-level rules for queries
 match /roles {
 // Helper function to check if user belongs to any clinic (for listing their clinic's roles)
@@ -414,6 +435,22 @@ match /supplier_payments/{paymentId} {
            get(/databases/$(database)/documents/users/$(request.auth.uid)).data.clinicId == clinicId;
   }
 
+  // Same role gate as the sibling supplier_ledger_entries — recording a
+  // supplier payment and crediting the ledger are the same real-money
+  // event (the "Record Supplier Payment" UI action writes both), so this
+  // must be writable by exactly the same set of people. Previously this
+  // allowed any authenticated clinic member, full stop, while the ledger
+  // side already required canManageSupplierLedger() — a non-privileged
+  // staff member's payment record would be created here while the
+  // matching ledger credit was silently rejected.
+  function canManageSupplierLedger(clinicId) {
+    let settingsPath = /databases/$(database)/documents/pharmacySettings/$(clinicId);
+    return get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'clinic-admin' ||
+      (exists(settingsPath) &&
+       'manageSupplierLedgerRoles' in get(settingsPath).data &&
+       get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role in get(settingsPath).data.manageSupplierLedgerRoles);
+  }
+
   allow read: if isAuthenticated() &&
               (isSuperAdmin() ||
                (resource.data.clinicId != null && belongsToClinic(resource.data.clinicId))) || (isAuthenticated() && resource == null);
@@ -421,11 +458,14 @@ match /supplier_payments/{paymentId} {
   allow create: if isAuthenticated() &&
                 (isSuperAdmin() ||
                  (request.resource.data.clinicId != null &&
-                  belongsToClinic(request.resource.data.clinicId)));
+                  belongsToClinic(request.resource.data.clinicId) &&
+                  canManageSupplierLedger(request.resource.data.clinicId)));
 
   allow update, delete: if isAuthenticated() &&
                 (isSuperAdmin() ||
-                 (resource.data.clinicId != null && belongsToClinic(resource.data.clinicId)));
+                 (resource.data.clinicId != null &&
+                  belongsToClinic(resource.data.clinicId) &&
+                  canManageSupplierLedger(resource.data.clinicId)));
 }
 
 match /supplier_payments {
@@ -801,14 +841,33 @@ match /supplier_ledger_entries/{docId} {
            get(/databases/$(database)/documents/users/$(request.auth.uid)).data.clinicId == clinicId;
   }
 
+  // Mirrors canDoPharmacyAction(role, "manageSupplierLedger", settings)
+  // from pharmacyPermissionCore.ts, server-side — see canWriteOffStock()
+  // on /stockTransactions for the same pattern and why the deterministic
+  // pharmacySettings doc id (clinicId) makes this a direct get(), not a
+  // query a rule can't express. Fails closed to clinic-admin-only if the
+  // settings doc or field is missing.
+  function canManageSupplierLedger(clinicId) {
+    let settingsPath = /databases/$(database)/documents/pharmacySettings/$(clinicId);
+    return get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'clinic-admin' ||
+      (exists(settingsPath) &&
+       'manageSupplierLedgerRoles' in get(settingsPath).data &&
+       get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role in get(settingsPath).data.manageSupplierLedgerRoles);
+  }
+
   allow read: if isAuthenticated() &&
               (isSuperAdmin() ||
                (resource.data.clinicId != null && belongsToClinic(resource.data.clinicId))) || (isAuthenticated() && resource == null);
 
+  // CRITICAL: every write here (create, update, AND delete — "write" is
+  // all three) moves money the clinic owes a real supplier. Previously
+  // this allowed any authenticated clinic member, full stop — any staff
+  // login could rewrite or erase a supplier's ledger.
   allow write: if isAuthenticated() &&
                (isSuperAdmin() ||
                 (request.resource.data.clinicId != null &&
-                 belongsToClinic(request.resource.data.clinicId)));
+                 belongsToClinic(request.resource.data.clinicId) &&
+                 canManageSupplierLedger(request.resource.data.clinicId)));
 }
 
 match /supplier_ledger_entries {
@@ -1204,8 +1263,14 @@ match /impersonation_credentials/{adminId} {
               exists(/databases/$(database)/documents/users/$(adminId)) &&
               get(/databases/$(database)/documents/users/$(adminId)).data.clinicId == get(/databases/$(database)/documents/users/$(request.auth.uid)).data.clinicId;
   
-  // Allow updates during password reset (when user is authenticated)
+  // Allow updates during password reset — but only to your OWN stored
+  // credential. Without the uid check below, the shape check alone was
+  // satisfiable by ANY authenticated user (echoing back the correct
+  // adminId in the payload is trivial — it's the document id itself),
+  // letting any staff login overwrite any admin's stored encryptedPassword,
+  // directly contradicting the two clauses above this one.
   allow update: if isAuthenticated() &&
+                request.auth.uid == adminId &&
                 request.resource.data.keys().hasAll(['adminId', 'email', 'encryptedPassword']) &&
                 request.resource.data.adminId == adminId;
 }
@@ -1366,8 +1431,16 @@ match /patients/{patientId} {
   function walletMoveIsLedgered() {
     let txnId = request.resource.data.lastWalletTxnId;
     let path = /databases/$(database)/documents/walletTransactions/$(txnId);
+    // !exists(path) closes a replay hole: without it, a client could point
+    // lastWalletTxnId at an OLD, already-applied walletTransactions row —
+    // existsAfter(path) and the balance arithmetic both still hold trivially,
+    // since getAfter(path) just returns that old row's unchanged data, with
+    // no new ledger row required at all. Every real write site generates a
+    // brand-new doc(collection(...)) id and creates it in this same
+    // transaction, so a genuine deposit/deduction is never affected.
     return request.resource.data.diff(resource.data).affectedKeys().hasAll(['walletBalance', 'lastWalletTxnId'])
            && txnId is string
+           && !exists(path)
            && existsAfter(path)
            && getAfter(path).data.patientId == patientId
            && getAfter(path).data.clinicId == resource.data.clinicId
@@ -2496,19 +2569,45 @@ match /stockTransactions/{transactionId} {
            exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
            get(/databases/$(database)/documents/users/$(request.auth.uid)).data.clinicId == clinicId;
   }
-  
+
+  // Mirrors canDoPharmacyAction(role, "writeOffStock", settings) from
+  // pharmacyPermissionCore.ts, server-side. pharmacySettings documents are
+  // created with a deterministic id (clinicId, or clinicId_branchId when a
+  // branch is set — see pharmacyService.savePharmacySettings) so this is a
+  // direct get(), not a query a rule can't express. If that id convention
+  // is ever wrong for a given clinic, exists() is false and this falls
+  // back to clinic-admin-only below — fails closed, never open.
+  function canWriteOffStock(clinicId) {
+    let settingsPath = /databases/$(database)/documents/pharmacySettings/$(clinicId);
+    return get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'clinic-admin' ||
+      (exists(settingsPath) &&
+       'writeOffStockRoles' in get(settingsPath).data &&
+       get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role in get(settingsPath).data.writeOffStockRoles);
+  }
+
   // Allow clinic users to read their own clinic's stock transactions
-  allow read: if isAuthenticated() && 
-              (isSuperAdmin() || 
+  allow read: if isAuthenticated() &&
+              (isSuperAdmin() ||
                (resource.data.clinicId != null && belongsToClinic(resource.data.clinicId))) || (isAuthenticated() && resource == null);
-  
-  // Allow clinic users to create stock transactions for their own clinic
-  allow create: if isAuthenticated() && 
-                (isSuperAdmin() || 
-                 (request.resource.data.clinicId != null && 
+
+  // Allow clinic users to create stock transactions for their own clinic.
+  // CRITICAL: a manual write-off/adjustment (medicineService.adjustStock,
+  // the Inventory tab's "Adjust" button) tags its record
+  // referenceId == "MANUAL-ADJUST" and is gated by canWriteOffStock() —
+  // every other create (restocking, sales, returns) is untouched by this
+  // check, so legitimate day-to-day restocking by any clinic member keeps
+  // working exactly as before. adjustStock() writes this record and the
+  // matching medicineStock update in ONE Firestore transaction, so
+  // rejecting this write alone is enough to atomically reject the whole
+  // adjustment for a role that isn't allowed to make it.
+  allow create: if isAuthenticated() &&
+                (isSuperAdmin() ||
+                 (request.resource.data.clinicId != null &&
                   belongsToClinic(request.resource.data.clinicId) &&
-                  request.resource.data.createdBy == request.auth.uid));
-  
+                  request.resource.data.createdBy == request.auth.uid &&
+                  (request.resource.data.referenceId != 'MANUAL-ADJUST' ||
+                   canWriteOffStock(request.resource.data.clinicId))));
+
   // The stock ledger. Every report of past stock is rebuilt from these
   // rows, so once written they are immutable — no application code
   // updates or deletes them, and a client that could would be able to
@@ -3129,32 +3228,40 @@ match /pharmacySettings/{settingsId} {
            get(/databases/$(database)/documents/users/$(request.auth.uid)).data.clinicId == clinicId;
   }
   
-  // Allow clinic users to read their own clinic's pharmacy settings
-  allow read: if isAuthenticated() && 
-              (isSuperAdmin() || 
+  // Reads stay open to any clinic member — staff need to see the current
+  // tax rate / enabled payment methods to do their jobs.
+  allow read: if isAuthenticated() &&
+              (isSuperAdmin() ||
                (resource.data.clinicId != null && belongsToClinic(resource.data.clinicId))) || (isAuthenticated() && resource == null);
-  
-  // Allow clinic users to create pharmacy settings for their own clinic
-  allow create: if isAuthenticated() && 
-                (isSuperAdmin() || 
-                 (request.resource.data.clinicId != null && 
-                  belongsToClinic(request.resource.data.clinicId) &&
-                  request.resource.data.updatedBy == request.auth.uid &&
-                  request.resource.data.keys().hasAll(['clinicId', 'branchId', 'defaultTaxPercentage', 'enableTax', 'enabledPaymentMethods', 'defaultPaymentMethod', 'enableDiscount', 'nextInvoiceNumber', 'updatedBy']) &&
-                  request.resource.data.enabledPaymentMethods.size() > 0) );
-  
-  // Allow clinic users to update their own clinic's pharmacy settings
-  allow update: if isAuthenticated() && 
-                (isSuperAdmin() || 
-                 (resource.data.clinicId != null && 
-                  belongsToClinic(resource.data.clinicId) &&
-                  request.resource.data.clinicId == resource.data.clinicId));
-  
-  // Allow clinic users to delete their own clinic's pharmacy settings
-  allow delete: if isAuthenticated() && 
-                (isSuperAdmin() || 
-                 (resource.data.clinicId != null && 
-                  belongsToClinic(resource.data.clinicId)));
+
+  // CRITICAL: writes are admin-only, not merely "any clinic member". This
+  // document holds the tax percentage applied to every future sale/IRD
+  // filing AND the "Who May Do What" role-permission matrix that governs
+  // every other pharmacy action (discounts, price edits, stock write-offs,
+  // returns) — previously any staff login that could open Pharmacy could
+  // rewrite either, including granting their own role unlimited power via
+  // the matrix stored in this same document. isSuperAdmin() already means
+  // role is 'clinic-admin' or 'super-admin'; a plain clinic-member branch
+  // must not exist alongside it here the way it does for every other
+  // pharmacy collection.
+  allow create: if isAuthenticated() &&
+                isSuperAdmin() &&
+                (request.resource.data.clinicId != null &&
+                 belongsToClinic(request.resource.data.clinicId) &&
+                 request.resource.data.updatedBy == request.auth.uid &&
+                 request.resource.data.keys().hasAll(['clinicId', 'branchId', 'defaultTaxPercentage', 'enableTax', 'enabledPaymentMethods', 'defaultPaymentMethod', 'enableDiscount', 'nextInvoiceNumber', 'updatedBy']) &&
+                 request.resource.data.enabledPaymentMethods.size() > 0);
+
+  allow update: if isAuthenticated() &&
+                isSuperAdmin() &&
+                (resource.data.clinicId != null &&
+                 belongsToClinic(resource.data.clinicId) &&
+                 request.resource.data.clinicId == resource.data.clinicId);
+
+  allow delete: if isAuthenticated() &&
+                isSuperAdmin() &&
+                (resource.data.clinicId != null &&
+                 belongsToClinic(resource.data.clinicId));
 }
 
 // Pharmacy Settings collection-level rules for queries
@@ -3689,11 +3796,17 @@ match /appointmentBilling {
 
 // Pathology Billing Settings collection rules
 match /pathologyBillingSettings/{settingsId} {
-  // Helper function to check if user is clinic admin for the clinic
+  // Helper function to check if user is clinic admin for the clinic.
+  // Every sibling isClinicAdminForXClinic() in this file also accepts
+  // 'clinic-super-admin' — this was the one that didn't, which would
+  // refuse that role here while treating it as full admin everywhere
+  // else. Latent today (nothing in the app ever assigns that role), but
+  // a genuine logic gap, not a style nit.
   function isClinicAdminForClinic(clinicId) {
     return isAuthenticated() &&
            exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
-           get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'clinic-admin' &&
+           (get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'clinic-admin' ||
+            get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'clinic-super-admin') &&
            get(/databases/$(database)/documents/users/$(request.auth.uid)).data.clinicId == clinicId;
   }
 
@@ -3705,7 +3818,7 @@ match /pathologyBillingSettings/{settingsId} {
   }
 
   // Allow clinic users to read their own clinic's billing settings
-  allow read: if isAuthenticated() && 
+  allow read: if isAuthenticated() &&
               (isSuperAdmin() || belongsToClinic(settingsId));
   
   // Allow clinic admins to create/update billing settings for their own clinic
@@ -3975,6 +4088,33 @@ match /patientMobileKeys/{keyId} {
   allow delete: if isSuperAdmin();
 }
 
+// Same pattern as patientMobileKeys immediately above, enforcing
+// registration-number uniqueness the same way — claimed in the same
+// transaction as the patient document (see patientService.ts's
+// createPatient). Without this rule, that transaction's write to this
+// collection would silently fail against the default-deny catch-all at
+// the bottom of this file, closing the race only in mocked unit tests and
+// not against real Firestore.
+match /regNumberKeys/{keyId} {
+  function belongsToClinic(clinicId) {
+    return isAuthenticated() &&
+           exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+           get(/databases/$(database)/documents/users/$(request.auth.uid)).data.clinicId == clinicId;
+  }
+
+  allow read: if isAuthenticated() &&
+              (isSuperAdmin() ||
+               (resource.data.clinicId != null && belongsToClinic(resource.data.clinicId))) || (isAuthenticated() && resource == null);
+
+  allow create: if isAuthenticated() &&
+                (isSuperAdmin() ||
+                 (request.resource.data.clinicId != null &&
+                  belongsToClinic(request.resource.data.clinicId)));
+
+  allow update: if false;
+  allow delete: if isSuperAdmin();
+}
+
 match /walletTransactions/{transactionId} {
   function belongsToClinic(clinicId) {
     return isAuthenticated() &&
@@ -4044,6 +4184,20 @@ match /expertCommissions/{commissionId} {
            get(/databases/$(database)/documents/users/$(request.auth.uid)).data.clinicId == clinicId;
   }
 
+  // Matches doctorCommissions' hasCommissionAccess below — this block had
+  // NO role check at all (clinic membership only), so any authenticated
+  // clinic account of any role (e.g. a front-desk 'staff' login) could
+  // pay out, cancel, or partially reverse any expert's commission via a
+  // direct Firestore write, bypassing the HR UI's route gating entirely.
+  function hasCommissionAccess(clinicId) {
+    return isAuthenticated() &&
+           exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+           (get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'clinic-admin' ||
+            get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'clinic-super-admin' ||
+            get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'staff') &&
+           get(/databases/$(database)/documents/users/$(request.auth.uid)).data.clinicId == clinicId;
+  }
+
   allow read: if isAuthenticated() &&
               (isSuperAdmin() ||
                (resource.data.clinicId != null && belongsToClinic(resource.data.clinicId))) || (isAuthenticated() && resource == null);
@@ -4053,13 +4207,13 @@ match /expertCommissions/{commissionId} {
   allow create: if isAuthenticated() &&
                 (isSuperAdmin() ||
                  (request.resource.data.clinicId != null &&
-                  belongsToClinic(request.resource.data.clinicId))) &&
+                  hasCommissionAccess(request.resource.data.clinicId))) &&
                 commissionCreateIsSound(request.resource.data, 'expertId');
 
   allow update: if isAuthenticated() &&
                 (isSuperAdmin() ||
                  (resource.data.clinicId != null &&
-                  belongsToClinic(resource.data.clinicId))) &&
+                  hasCommissionAccess(resource.data.clinicId))) &&
                 commissionUpdateIsSound(resource.data, request.resource.data, 'expertId');
 
   // Admin-only: no application code deletes a commission record (a
@@ -4088,6 +4242,17 @@ match /referralCommissions/{commissionId} {
            get(/databases/$(database)/documents/users/$(request.auth.uid)).data.clinicId == clinicId;
   }
 
+  // Matches doctorCommissions' hasCommissionAccess below — see
+  // expertCommissions above for why this was missing entirely.
+  function hasCommissionAccess(clinicId) {
+    return isAuthenticated() &&
+           exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+           (get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'clinic-admin' ||
+            get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'clinic-super-admin' ||
+            get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'staff') &&
+           get(/databases/$(database)/documents/users/$(request.auth.uid)).data.clinicId == clinicId;
+  }
+
   allow read: if isAuthenticated() &&
               (isSuperAdmin() ||
                (resource.data.clinicId != null && belongsToClinic(resource.data.clinicId))) || (isAuthenticated() && resource == null);
@@ -4097,13 +4262,13 @@ match /referralCommissions/{commissionId} {
   allow create: if isAuthenticated() &&
                 (isSuperAdmin() ||
                  (request.resource.data.clinicId != null &&
-                  belongsToClinic(request.resource.data.clinicId))) &&
+                  hasCommissionAccess(request.resource.data.clinicId))) &&
                 commissionCreateIsSound(request.resource.data, 'partnerId');
 
   allow update: if isAuthenticated() &&
                 (isSuperAdmin() ||
                  (resource.data.clinicId != null &&
-                  belongsToClinic(resource.data.clinicId))) &&
+                  hasCommissionAccess(resource.data.clinicId))) &&
                 commissionUpdateIsSound(resource.data, request.resource.data, 'partnerId');
 
   // Admin-only — see expertCommissions above for why: no application
@@ -4130,6 +4295,17 @@ match /staffCommissions/{commissionId} {
            get(/databases/$(database)/documents/users/$(request.auth.uid)).data.clinicId == clinicId;
   }
 
+  // Matches doctorCommissions' hasCommissionAccess below — see
+  // expertCommissions above for why this was missing entirely.
+  function hasCommissionAccess(clinicId) {
+    return isAuthenticated() &&
+           exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+           (get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'clinic-admin' ||
+            get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'clinic-super-admin' ||
+            get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'staff') &&
+           get(/databases/$(database)/documents/users/$(request.auth.uid)).data.clinicId == clinicId;
+  }
+
   allow read: if isAuthenticated() &&
               (isSuperAdmin() ||
                (resource.data.clinicId != null && belongsToClinic(resource.data.clinicId))) || (isAuthenticated() && resource == null);
@@ -4139,13 +4315,13 @@ match /staffCommissions/{commissionId} {
   allow create: if isAuthenticated() &&
                 (isSuperAdmin() ||
                  (request.resource.data.clinicId != null &&
-                  belongsToClinic(request.resource.data.clinicId))) &&
+                  hasCommissionAccess(request.resource.data.clinicId))) &&
                 commissionCreateIsSound(request.resource.data, 'staffId');
 
   allow update: if isAuthenticated() &&
                 (isSuperAdmin() ||
                  (resource.data.clinicId != null &&
-                  belongsToClinic(resource.data.clinicId))) &&
+                  hasCommissionAccess(resource.data.clinicId))) &&
                 commissionUpdateIsSound(resource.data, request.resource.data, 'staffId');
 
   // Admin-only — see expertCommissions above for why: no application

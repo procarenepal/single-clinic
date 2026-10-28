@@ -113,7 +113,10 @@ export const ChangePasswordModal: React.FC<ChangePasswordModalProps> = ({
   return (
     <Modal isOpen={isOpen} size="sm" onClose={handleClose}>
       <ModalContent>
-        <form onSubmit={handleSubmit}>
+        {/* flex flex-col flex-1 min-h-0 — without this the form breaks the
+            Header/Body/Footer flex-scroll chain; see the longer comment on
+            the identical fix in settings/packages.tsx. */}
+        <form className="flex flex-col flex-1 min-h-0" onSubmit={handleSubmit}>
           <ModalHeader>Change Password</ModalHeader>
           <ModalBody className="space-y-4 py-6">
             {error && (

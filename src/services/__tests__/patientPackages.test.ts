@@ -90,6 +90,23 @@ vi.mock("../auditLogService", () => ({
   },
 }));
 
+// refundUnusedSessions, when the package has a billingId, reverses
+// commission and issues an IRD credit note against the ORIGINAL invoice —
+// both best-effort (wrapped in try/catch, never block the refund itself).
+// Mocked here so the ratio each is called with can be asserted on directly,
+// which is the exact thing the price-vs-walletCreditAmount fix changed.
+const reverseCommissionsForBillingMock = vi.fn().mockResolvedValue(undefined);
+const issuePartialCreditNoteMock = vi.fn().mockResolvedValue("cn_doc_id");
+
+vi.mock("../appointmentBillingService", () => ({
+  reverseCommissionsForBilling: (...args: any[]) =>
+    reverseCommissionsForBillingMock(...args),
+  appointmentBillingService: {
+    issuePartialCreditNote: (...args: any[]) =>
+      issuePartialCreditNoteMock(...args),
+  },
+}));
+
 function makePackage(overrides: Record<string, any> = {}) {
   return {
     id: "pkg_1",
@@ -248,11 +265,94 @@ describe("consumeSession — refunded packages can't be consumed (bug fix)", () 
   });
 });
 
+describe("consumeSession — performedBy vs clinicianId (bug fix)", () => {
+  // logStandaloneSession lets a staff member log a session on behalf of a
+  // DIFFERENT clinician who isn't at the keyboard — there, clinicianId
+  // (who performed the treatment) and the actual signed-in actor genuinely
+  // differ. Firestore's walletTransactions/audit_logs rules require
+  // createdBy/performedBy == request.auth.uid; using clinicianId for both
+  // silently failed every wallet deduction and audit log write for that
+  // flow with "Missing or insufficient permissions" (front-office checkout
+  // never hit this because it happens to pass the logged-in user AS
+  // clinicianId, masking the bug).
+  it("attributes the wallet deduction and audit log to performedBy, never to clinicianId", async () => {
+    const deductFundsSpy = vi.spyOn(walletService, "deductFunds");
+
+    getDocMock.mockResolvedValueOnce({
+      exists: () => true,
+      data: () => makePackage({ usedSessions: 0, totalSessions: 2 }),
+    });
+    // treatmentPackages lookup for walletCreditAmount
+    getDocMock.mockResolvedValueOnce({
+      exists: () => true,
+      data: () => ({ walletCreditAmount: 1200 }),
+    });
+    // deductFunds' in-transaction patient read
+    getDocMock.mockResolvedValueOnce({
+      exists: () => true,
+      data: () => ({ walletBalance: 5000 }),
+    });
+    // consumeSession's own transaction re-read of the package
+    getDocMock.mockResolvedValueOnce({
+      exists: () => true,
+      data: () => makePackage({ usedSessions: 0, totalSessions: 2 }),
+    });
+
+    await patientPackageService.consumeSession("pkg_1", {
+      appointmentId: "appt_1",
+      clinicianId: "clinician_doctor_1", // who clinically performed the session
+      clinicianName: "Dr. Someone",
+      performedBy: "staff_logged_in_1", // who is actually signed in making this write
+    });
+
+    expect(deductFundsSpy).toHaveBeenCalledWith(
+      "pat_1",
+      "clinic_1",
+      600,
+      "pkg_1",
+      expect.any(String),
+      "staff_logged_in_1",
+      "package",
+    );
+
+    expect(logPackageSessionEventMock).toHaveBeenCalledWith(
+      expect.objectContaining({ performedBy: "staff_logged_in_1" }),
+    );
+  });
+
+  it("falls back to clinicianId when performedBy is omitted, preserving existing front-office callers", async () => {
+    getDocMock.mockResolvedValueOnce({
+      exists: () => true,
+      data: () => makePackage({ usedSessions: 3 }),
+    });
+    getDocMock.mockResolvedValueOnce({ exists: () => false }); // treatmentPackage lookup: skip wallet deduction
+    getDocMock.mockResolvedValueOnce({
+      exists: () => true,
+      data: () => makePackage({ usedSessions: 3 }),
+    });
+
+    await patientPackageService.consumeSession("pkg_1", {
+      appointmentId: "appt_2",
+      clinicianId: "same_person_uid",
+      clinicianName: "Front Desk Staff",
+    });
+
+    expect(logPackageSessionEventMock).toHaveBeenCalledWith(
+      expect.objectContaining({ performedBy: "same_person_uid" }),
+    );
+  });
+});
+
 // ═══════════════════════════════════════════════════════════════════════════
 // 4-5. refundUnusedSessions
 // ═══════════════════════════════════════════════════════════════════════════
 describe("refundUnusedSessions — happy path", () => {
-  it("credits the wallet and closes the package out as refunded", async () => {
+  // The FULL package value is credited to the wallet upfront at sale
+  // (SellPackageModal.addFunds) — consumeSession only deducts as sessions
+  // are used. So the unused portion being refunded is ALREADY sitting in
+  // the wallet balance; a "wallet"-method refund must be a no-op on that
+  // balance (bug fix — this used to call refundFunds and double it).
+  it("closes the package out as refunded WITHOUT touching the wallet (the unused value is already there)", async () => {
     getDocMock.mockResolvedValueOnce({
       exists: () => true,
       data: () => makePackage({ totalSessions: 10, usedSessions: 4 }), // 6 unused
@@ -264,52 +364,409 @@ describe("refundUnusedSessions — happy path", () => {
       exists: () => true,
       data: () => ({ walletCreditAmount: 3000 }),
     });
-    // Third getDoc — refundFunds now reads the patient inside its
-    // transaction before crediting, so the row and the balance move
-    // together or not at all.
+    // Third getDoc — the atomic claim transaction's fresh re-read, to
+    // confirm usedSessions/status haven't changed since the first read.
     getDocMock.mockResolvedValueOnce({
       exists: () => true,
-      data: () => ({ walletBalance: 0 }),
+      data: () => makePackage({ totalSessions: 10, usedSessions: 4 }),
     });
 
-    await patientPackageService.refundUnusedSessions(
+    const result = await patientPackageService.refundUnusedSessions(
       "pkg_1",
       1200,
       "Patient relocating",
       "staff_1",
     );
 
-    // The wallet transaction is written inside refundFunds' transaction
-    // (transaction.set), never via addDoc any more.
+    expect(result).toEqual({ walletAdjustmentFailed: false });
     expect(addDocMock).not.toHaveBeenCalled();
 
-    // Three transaction/updateDoc writes, in order: the wallet ledger row
-    // (set), the patient balance increment, then the package status update.
-    expect(updateDocMock).toHaveBeenCalledTimes(3);
-    const txn = updateDocMock.mock.calls[0][1];
+    // No wallet transaction at all for the default "wallet" method — only
+    // the package's own status update (and the claim transaction's own
+    // updateDoc, which the test's runTransactionMock also routes through
+    // updateDocMock).
+    expect(getDocMock).toHaveBeenCalledTimes(3);
+    expect(updateDocMock).toHaveBeenCalledTimes(2);
+    expect(logWalletTransactionMock).not.toHaveBeenCalled();
 
-    expect(txn.type).toBe("refund");
-    expect(txn.amount).toBe(1200);
-    expect(txn.referenceId).toBe("pkg_1");
-
-    const balanceUpdate = updateDocMock.mock.calls[1][1];
-
-    expect(balanceUpdate.walletBalance).toEqual({ __increment: 1200 });
-
-    const pkgUpdate = updateDocMock.mock.calls[2][1];
+    // calls[0] is the claim transaction's own refundClaimedAt write.
+    const pkgUpdate = updateDocMock.mock.calls[1][1];
 
     expect(pkgUpdate.status).toBe("refunded");
     expect(pkgUpdate.refundedAmount).toBe(1200);
     expect(pkgUpdate.refundedSessions).toBe(6);
     expect(pkgUpdate.refundReason).toBe("Patient relocating");
+    expect(pkgUpdate.refundMethod).toBe("wallet");
 
-    // Both the wallet-side refund (via refundFunds) and the package's own
-    // "refunded" event leave an audit trail.
-    expect(logWalletTransactionMock).toHaveBeenCalledWith(
-      expect.objectContaining({ type: "refund", amount: 1200 }),
-    );
     expect(logPackageSessionEventMock).toHaveBeenCalledWith(
       expect.objectContaining({ packageId: "pkg_1", action: "refunded" }),
+    );
+  });
+
+  it("removes the matching wallet credit for a non-wallet refund method", async () => {
+    getDocMock.mockResolvedValueOnce({
+      exists: () => true,
+      data: () => makePackage({ totalSessions: 10, usedSessions: 4 }),
+    });
+    getDocMock.mockResolvedValueOnce({
+      exists: () => true,
+      data: () => ({ walletCreditAmount: 3000 }),
+    });
+    // Third getDoc — the atomic claim transaction's fresh re-read.
+    getDocMock.mockResolvedValueOnce({
+      exists: () => true,
+      data: () => makePackage({ totalSessions: 10, usedSessions: 4 }),
+    });
+    // Fourth getDoc — deductFunds reads the patient inside its own
+    // transaction before removing the credit.
+    getDocMock.mockResolvedValueOnce({
+      exists: () => true,
+      data: () => ({ walletBalance: 1200 }),
+    });
+
+    const result = await patientPackageService.refundUnusedSessions(
+      "pkg_1",
+      1200,
+      "Patient relocating",
+      "staff_1",
+      "cash",
+    );
+
+    expect(result).toEqual({ walletAdjustmentFailed: false });
+
+    // Four transaction/updateDoc writes: the claim's refundClaimedAt, the
+    // wallet ledger row (set), the balance decrement, then the package
+    // status update.
+    expect(updateDocMock).toHaveBeenCalledTimes(4);
+    const balanceUpdate = updateDocMock.mock.calls[2][1];
+
+    expect(balanceUpdate.walletBalance).toEqual({ __increment: -1200 });
+
+    const pkgUpdate = updateDocMock.mock.calls[3][1];
+
+    expect(pkgUpdate.status).toBe("refunded");
+    expect(pkgUpdate.refundMethod).toBe("cash");
+
+    expect(logWalletTransactionMock).toHaveBeenCalledWith(
+      expect.objectContaining({ type: "deduction", amount: 1200 }),
+    );
+  });
+
+  it("doesn't block the refund when the wallet can't be corrected (insufficient balance), and reports it in the result", async () => {
+    getDocMock.mockResolvedValueOnce({
+      exists: () => true,
+      data: () => makePackage({ totalSessions: 10, usedSessions: 4 }),
+    });
+    getDocMock.mockResolvedValueOnce({
+      exists: () => true,
+      data: () => ({ walletCreditAmount: 3000 }),
+    });
+    // Third getDoc — the atomic claim transaction's fresh re-read.
+    getDocMock.mockResolvedValueOnce({
+      exists: () => true,
+      data: () => makePackage({ totalSessions: 10, usedSessions: 4 }),
+    });
+    // The patient already spent some of this reserved value elsewhere —
+    // the wallet is one fungible pool, not escrowed per package — so
+    // there's not enough left to claw back the full refund amount.
+    getDocMock.mockResolvedValueOnce({
+      exists: () => true,
+      data: () => ({ walletBalance: 200 }),
+    });
+
+    const result = await patientPackageService.refundUnusedSessions(
+      "pkg_1",
+      1200,
+      "Patient relocating",
+      "staff_1",
+      "cash",
+    );
+
+    expect(result).toEqual({ walletAdjustmentFailed: true });
+
+    // Two updateDoc writes: the claim's refundClaimedAt, then the package
+    // status update — the wallet deduction transaction itself threw
+    // (insufficient balance) before writing anything.
+    expect(updateDocMock).toHaveBeenCalledTimes(2);
+    const pkgUpdate = updateDocMock.mock.calls[1][1];
+
+    expect(pkgUpdate.status).toBe("refunded");
+  });
+});
+
+describe("refundUnusedSessions — commission/credit-note ratio (price vs walletCreditAmount fix)", () => {
+  // TreatmentPackage.walletCreditAmount is only "usually" the same as its
+  // price — a promotional package can set the wallet credit to a different
+  // number than what the invoice actually bills/taxes. The ratio passed to
+  // reverseCommissionsForBilling/issuePartialCreditNote (which scale the
+  // ORIGINAL INVOICE, not the wallet) must stay session-count-based
+  // regardless, or a promotional package's credit note reverses the wrong
+  // fraction of what was actually filed with IRD.
+  it("uses the session-count ratio for a full (maximum) refund, independent of walletCreditAmount's absolute size", async () => {
+    getDocMock.mockResolvedValueOnce({
+      exists: () => true,
+      data: () => makePackage({
+        totalSessions: 6,
+        usedSessions: 1, // 5 unused
+        billingId: "inv_1",
+      }),
+    });
+    // walletCreditAmount deliberately large/unrelated to any invoice total —
+    // the point is the ratio must not depend on this number's scale.
+    getDocMock.mockResolvedValueOnce({
+      exists: () => true,
+      data: () => ({ walletCreditAmount: 60000 }),
+    });
+    // Third getDoc — the atomic claim transaction's fresh re-read.
+    getDocMock.mockResolvedValueOnce({
+      exists: () => true,
+      data: () => makePackage({
+        totalSessions: 6,
+        usedSessions: 1,
+        billingId: "inv_1",
+      }),
+    });
+
+    // Max = round(60000/6) * 5 = 10000 * 5 = 50000 — refund exactly the max.
+    await patientPackageService.refundUnusedSessions(
+      "pkg_1",
+      50000,
+      "test",
+      "staff_1",
+    );
+
+    const expectedRatio = 5 / 6;
+
+    expect(reverseCommissionsForBillingMock).toHaveBeenCalledWith(
+      "inv_1",
+      expectedRatio,
+    );
+    expect(issuePartialCreditNoteMock).toHaveBeenCalledWith(
+      "inv_1",
+      expectedRatio,
+      expect.any(String),
+      "staff_1",
+      { refundWallet: false, refundMethod: "wallet" },
+    );
+  });
+
+  it("scales the ratio down proportionally for a partial (less-than-max) refund, never by dividing straight into walletCreditAmount", async () => {
+    getDocMock.mockResolvedValueOnce({
+      exists: () => true,
+      data: () => makePackage({
+        totalSessions: 6,
+        usedSessions: 1, // 5 unused
+        billingId: "inv_1",
+      }),
+    });
+    getDocMock.mockResolvedValueOnce({
+      exists: () => true,
+      data: () => ({ walletCreditAmount: 60000 }),
+    });
+    // Third getDoc — the atomic claim transaction's fresh re-read.
+    getDocMock.mockResolvedValueOnce({
+      exists: () => true,
+      data: () => makePackage({
+        totalSessions: 6,
+        usedSessions: 1,
+        billingId: "inv_1",
+      }),
+    });
+
+    // Same package as above (max = 50000), but staff only refunds 6000 —
+    // exactly the scenario from the live screenshot that surfaced this bug.
+    await patientPackageService.refundUnusedSessions(
+      "pkg_1",
+      6000,
+      "test",
+      "staff_1",
+    );
+
+    // Session-count ratio (5/6) scaled by how much of the max was actually
+    // given (6000/50000) — NOT the old 6000/60000, which would have mixed
+    // the refund amount directly into the wallet's absolute scale.
+    const expectedRatio = (5 / 6) * (6000 / 50000);
+
+    expect(reverseCommissionsForBillingMock).toHaveBeenCalledWith(
+      "inv_1",
+      expectedRatio,
+    );
+    expect(issuePartialCreditNoteMock).toHaveBeenCalledWith(
+      "inv_1",
+      expectedRatio,
+      expect.any(String),
+      "staff_1",
+      { refundWallet: false, refundMethod: "wallet" },
+    );
+  });
+
+  it("falls through silently (refund still completes) when commission reversal or the credit note throws", async () => {
+    getDocMock.mockResolvedValueOnce({
+      exists: () => true,
+      data: () => makePackage({
+        totalSessions: 6,
+        usedSessions: 1,
+        billingId: "inv_1",
+      }),
+    });
+    getDocMock.mockResolvedValueOnce({
+      exists: () => true,
+      data: () => ({ walletCreditAmount: 60000 }),
+    });
+    // Third getDoc — the atomic claim transaction's fresh re-read.
+    getDocMock.mockResolvedValueOnce({
+      exists: () => true,
+      data: () => makePackage({
+        totalSessions: 6,
+        usedSessions: 1,
+        billingId: "inv_1",
+      }),
+    });
+    reverseCommissionsForBillingMock.mockRejectedValueOnce(
+      new Error("commission service down"),
+    );
+
+    await expect(
+      patientPackageService.refundUnusedSessions(
+        "pkg_1",
+        6000,
+        "test",
+        "staff_1",
+      ),
+    ).resolves.toEqual({ walletAdjustmentFailed: false });
+
+    // The credit note is still attempted even though commission reversal
+    // threw — each is independently best-effort, not a chain.
+    expect(issuePartialCreditNoteMock).toHaveBeenCalled();
+  });
+});
+
+describe("refundUnusedSessions — refund method (cash vs wallet)", () => {
+  // A patient can take unused-session money back as actual cash instead of
+  // wallet credit. "wallet" must keep crediting exactly as before (backward
+  // compatible default for any caller that omits the argument); any other
+  // method must remove the matching wallet credit instead — it's already
+  // sitting there from the full package value credited at sale, so leaving
+  // it untouched would pay the patient twice (once in cash, once still
+  // spendable in their wallet) — while still flowing through to the credit
+  // note so Cash Collection reporting picks up the right refundMethod/amount.
+  it("removes the matching wallet credit for a cash refund, and tags the credit note + package with refundMethod: cash", async () => {
+    getDocMock.mockResolvedValueOnce({
+      exists: () => true,
+      data: () =>
+        makePackage({
+          totalSessions: 6,
+          usedSessions: 1, // 5 unused
+          billingId: "inv_1",
+        }),
+    });
+    getDocMock.mockResolvedValueOnce({
+      exists: () => true,
+      data: () => ({ walletCreditAmount: 60000 }),
+    });
+    // Third getDoc — the atomic claim transaction's fresh re-read.
+    getDocMock.mockResolvedValueOnce({
+      exists: () => true,
+      data: () =>
+        makePackage({
+          totalSessions: 6,
+          usedSessions: 1,
+          billingId: "inv_1",
+        }),
+    });
+    // Fourth getDoc — deductFunds reads the patient inside its own
+    // transaction before removing the credit.
+    getDocMock.mockResolvedValueOnce({
+      exists: () => true,
+      data: () => ({ walletBalance: 50000 }),
+    });
+
+    await patientPackageService.refundUnusedSessions(
+      "pkg_1",
+      6000,
+      "test",
+      "staff_1",
+      "cash",
+    );
+
+    expect(issuePartialCreditNoteMock).toHaveBeenCalledWith(
+      "inv_1",
+      expect.any(Number),
+      expect.any(String),
+      "staff_1",
+      { refundWallet: false, refundMethod: "cash" },
+    );
+
+    // Four updateDoc writes: the claim's refundClaimedAt, the wallet
+    // ledger row (set), the balance decrement, then the package status
+    // update.
+    expect(updateDocMock).toHaveBeenCalledTimes(4);
+    const balanceUpdate = updateDocMock.mock.calls[2][1];
+
+    expect(balanceUpdate.walletBalance).toEqual({ __increment: -6000 });
+
+    const pkgUpdate = updateDocMock.mock.calls[3][1];
+
+    expect(pkgUpdate.status).toBe("refunded");
+    expect(pkgUpdate.refundMethod).toBe("cash");
+
+    expect(logWalletTransactionMock).toHaveBeenCalledWith(
+      expect.objectContaining({ type: "deduction", amount: 6000 }),
+    );
+    expect(logPackageSessionEventMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        details: expect.objectContaining({ refundMethod: "cash" }),
+      }),
+    );
+  });
+
+  it("does not touch the wallet when refundMethod is explicitly 'wallet' — the unused value is already there", async () => {
+    getDocMock.mockResolvedValueOnce({
+      exists: () => true,
+      data: () =>
+        makePackage({
+          totalSessions: 10,
+          usedSessions: 4, // 6 unused
+          billingId: "inv_1",
+        }),
+    });
+    getDocMock.mockResolvedValueOnce({
+      exists: () => true,
+      data: () => ({ walletCreditAmount: 3000 }),
+    });
+    // Third getDoc — the atomic claim transaction's fresh re-read.
+    getDocMock.mockResolvedValueOnce({
+      exists: () => true,
+      data: () =>
+        makePackage({
+          totalSessions: 10,
+          usedSessions: 4,
+          billingId: "inv_1",
+        }),
+    });
+
+    await patientPackageService.refundUnusedSessions(
+      "pkg_1",
+      1200,
+      "test",
+      "staff_1",
+      "wallet",
+    );
+
+    expect(logWalletTransactionMock).not.toHaveBeenCalled();
+    // Two updateDoc writes: the claim's refundClaimedAt, then the package
+    // status update.
+    expect(updateDocMock).toHaveBeenCalledTimes(2);
+
+    const pkgUpdate = updateDocMock.mock.calls[1][1];
+
+    expect(pkgUpdate.refundMethod).toBe("wallet");
+    expect(issuePartialCreditNoteMock).toHaveBeenCalledWith(
+      "inv_1",
+      expect.any(Number),
+      expect.any(String),
+      "staff_1",
+      { refundWallet: false, refundMethod: "wallet" },
     );
   });
 });
@@ -346,6 +803,176 @@ describe("refundUnusedSessions — guard conditions", () => {
     await expect(
       patientPackageService.refundUnusedSessions("pkg_1", 0, "reason", "staff_1"),
     ).rejects.toThrow("must be greater than 0");
+  });
+});
+
+describe("refundUnusedSessions — concurrency guard (bug fix)", () => {
+  // A plain read-then-multi-await-then-write (no transaction) let a
+  // concurrent consumeSession on the same package make the ratio/maxRefund
+  // computed above stale — over-refunding, reversing too much commission,
+  // filing a credit note at the wrong ratio, and leaving the package with
+  // usedSessions+refundedSessions > totalSessions. Fixed with an atomic
+  // claim transaction, mirroring consumeSession's own guard.
+  it("rejects when the package's usedSessions changed since the refund amount was calculated", async () => {
+    getDocMock.mockResolvedValueOnce({
+      exists: () => true,
+      data: () => makePackage({ totalSessions: 10, usedSessions: 4 }), // read: 6 unused
+    });
+    getDocMock.mockResolvedValueOnce({
+      exists: () => true,
+      data: () => ({ walletCreditAmount: 3000 }),
+    });
+    // Claim transaction's fresh re-read — a concurrent consumeSession has
+    // since bumped usedSessions 4 -> 5.
+    getDocMock.mockResolvedValueOnce({
+      exists: () => true,
+      data: () => makePackage({ totalSessions: 10, usedSessions: 5 }),
+    });
+
+    await expect(
+      patientPackageService.refundUnusedSessions(
+        "pkg_1",
+        1200,
+        "test",
+        "staff_1",
+      ),
+    ).rejects.toThrow("changed since the refund amount was calculated");
+
+    // Nothing else ran — no wallet/commission/credit-note side effect, no
+    // final status write.
+    expect(updateDocMock).not.toHaveBeenCalled();
+  });
+
+  it("rejects a second refund attempt while another is already in flight (live claim)", async () => {
+    getDocMock.mockResolvedValueOnce({
+      exists: () => true,
+      data: () => makePackage({ totalSessions: 10, usedSessions: 4 }),
+    });
+    getDocMock.mockResolvedValueOnce({
+      exists: () => true,
+      data: () => ({ walletCreditAmount: 3000 }),
+    });
+    // Claim transaction's fresh re-read — another call claimed it 5
+    // seconds ago, well within the claim's TTL.
+    getDocMock.mockResolvedValueOnce({
+      exists: () => true,
+      data: () =>
+        makePackage({
+          totalSessions: 10,
+          usedSessions: 4,
+          refundClaimedAt: { toDate: () => new Date(Date.now() - 5_000) },
+        }),
+    });
+
+    await expect(
+      patientPackageService.refundUnusedSessions(
+        "pkg_1",
+        1200,
+        "test",
+        "staff_1",
+      ),
+    ).rejects.toThrow("Another refund is already being processed");
+
+    expect(updateDocMock).not.toHaveBeenCalled();
+  });
+
+  it("proceeds when an earlier claim has expired (a prior attempt died mid-flight)", async () => {
+    getDocMock.mockResolvedValueOnce({
+      exists: () => true,
+      data: () => makePackage({ totalSessions: 10, usedSessions: 4 }),
+    });
+    getDocMock.mockResolvedValueOnce({
+      exists: () => true,
+      data: () => ({ walletCreditAmount: 3000 }),
+    });
+    // Claim transaction's fresh re-read — a claim exists but is well past
+    // the TTL (e.g. a prior attempt's tab was closed mid-refund).
+    getDocMock.mockResolvedValueOnce({
+      exists: () => true,
+      data: () =>
+        makePackage({
+          totalSessions: 10,
+          usedSessions: 4,
+          refundClaimedAt: {
+            toDate: () => new Date(Date.now() - 5 * 60_000),
+          },
+        }),
+    });
+
+    const result = await patientPackageService.refundUnusedSessions(
+      "pkg_1",
+      1200,
+      "test",
+      "staff_1",
+    );
+
+    expect(result).toEqual({ walletAdjustmentFailed: false });
+    expect(updateDocMock).toHaveBeenCalledTimes(2); // claim + final status
+  });
+});
+
+describe("setNextVisitDate", () => {
+  it("sets the date and logs the event with performedBy == the actual caller", async () => {
+    getDocMock.mockResolvedValueOnce({
+      exists: () => true,
+      data: () => makePackage(),
+    });
+
+    const nextVisit = new Date("2026-11-15T00:00:00.000Z");
+
+    await patientPackageService.setNextVisitDate(
+      "pkg_1",
+      nextVisit,
+      "staff_1",
+    );
+
+    expect(updateDocMock).toHaveBeenCalledTimes(1);
+    const update = updateDocMock.mock.calls[0][1];
+
+    expect(update.nextVisitDate).toEqual(
+      expect.objectContaining({ seconds: expect.any(Number) }),
+    );
+
+    expect(logPackageSessionEventMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        performedBy: "staff_1",
+        action: "next_visit_scheduled",
+        details: { nextVisitDate: nextVisit.toISOString() },
+      }),
+    );
+  });
+
+  it("clears the date when passed null", async () => {
+    getDocMock.mockResolvedValueOnce({
+      exists: () => true,
+      data: () => makePackage(),
+    });
+
+    await patientPackageService.setNextVisitDate("pkg_1", null, "staff_1");
+
+    expect(updateDocMock).toHaveBeenCalledTimes(1);
+    const update = updateDocMock.mock.calls[0][1];
+
+    expect(update.nextVisitDate).toBeNull();
+
+    expect(logPackageSessionEventMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        action: "next_visit_cleared",
+        details: { nextVisitDate: null },
+      }),
+    );
+  });
+
+  it("throws when the package doesn't exist", async () => {
+    getDocMock.mockResolvedValueOnce({ exists: () => false });
+
+    await expect(
+      patientPackageService.setNextVisitDate(
+        "ghost_pkg",
+        new Date(),
+        "staff_1",
+      ),
+    ).rejects.toThrow("Package not found");
   });
 });
 

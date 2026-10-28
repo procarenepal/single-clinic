@@ -2,9 +2,27 @@ import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import tsconfigPaths from "vite-tsconfig-paths";
 import { configDefaults } from "vitest/config";
+import { visualizer } from "rollup-plugin-visualizer";
 
 export default defineConfig(({ mode }) => ({
-  plugins: [react(), tsconfigPaths()],
+  plugins: [
+    react(),
+    tsconfigPaths(),
+    // Only runs for `vite build` (never `vite dev`/vitest), and only emits
+    // when ANALYZE=1 is set — this must never add overhead to the actual
+    // deploy build. Writes to .bundle-stats/ at the repo root (gitignored),
+    // deliberately NOT inside dist/ — that directory is uploaded to
+    // production as-is by scripts/deploy.sh, and a bundle breakdown is not
+    // something to publish on the live site.
+    mode === "production" &&
+      process.env.ANALYZE === "1" &&
+      visualizer({
+        filename: ".bundle-stats/stats.html",
+        gzipSize: true,
+        brotliSize: true,
+        template: "treemap",
+      }),
+  ].filter(Boolean),
   server: {
     watch: {
       // The dev server watches the whole repo by default, which includes
@@ -44,6 +62,17 @@ export default defineConfig(({ mode }) => ({
           ],
           "vendor-charts": ["chart.js", "react-chartjs-2"],
           "vendor-utils": ["date-fns", "crypto-js", "clsx", "uuid"],
+          // react-icons/io5 bundles every icon in the set as one file (not
+          // split per-export), and 137 files across the app import from it.
+          // Left unlisted, Rollup's automatic chunking hoists that whole
+          // ~828KB module into the main entry chunk (the one every page
+          // load must fetch before the app shell renders), since nearly
+          // every lazy route needs some icon from it. Isolating it here
+          // makes it its own chunk instead: same total bytes over a full
+          // session, but it loads in parallel with (not blocking) the
+          // entry chunk, and its content hash stays stable across most
+          // deploys so returning users re-fetch it far less often.
+          "vendor-icons": ["react-icons/io5"],
         },
       },
     },

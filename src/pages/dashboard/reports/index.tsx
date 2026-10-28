@@ -1,4 +1,4 @@
-import { useMemo, useState, useEffect } from "react";
+import { useMemo, useState, useEffect, useRef } from "react";
 import { useNavigate } from "react-router-dom";
 import * as XLSX from "xlsx";
 import {
@@ -46,6 +46,7 @@ import { referralPartnerService } from "@/services/referralPartnerService";
 import { appointmentTypeService } from "@/services/appointmentTypeService";
 import { expertService } from "@/services/expertService";
 import { patientPackageService } from "@/services/patientPackageService";
+import { packageService } from "@/services/packageService";
 import { isCommissionOnlyLine } from "@/services/core/visitChargeCore";
 import { IrdAnnexureReport } from "./IrdAnnexureReport";
 import { CorrectedRecordsReport } from "./CorrectedRecordsReport";
@@ -66,7 +67,6 @@ import {
   MedicineStock,
   MedicinePurchase,
   MedicineUsage,
-  StockTransaction,
   Item,
   ItemCategory,
   IssuedItem,
@@ -78,6 +78,7 @@ import {
   AppointmentType,
   Expert,
   PatientPackage,
+  TreatmentPackage,
 } from "@/types/models";
 
 /**
@@ -103,7 +104,6 @@ interface ReportData {
   medicineStock: (MedicineStock & { medicine: Medicine })[];
   medicinePurchases: MedicinePurchase[];
   medicineUsage: MedicineUsage[];
-  stockTransactions: StockTransaction[];
   items: Item[];
   itemCategories: ItemCategory[];
   issuedItems: IssuedItem[];
@@ -113,7 +113,44 @@ interface ReportData {
   pathologyBillingSettings: PathologyBillingSettings | null;
   referralPartners: ReferralPartner[];
   patientPackages: PatientPackage[];
+  /** The clinic's active package catalog — only package-expiry reads this, to price each row's unused sessions (PatientPackage itself rarely carries perSessionValue; SellPackageModal doesn't set it at sale time). */
+  treatmentPackages: TreatmentPackage[];
 }
+
+/**
+ * Datasets that exactly one tab reads, fetched the first time that tab is
+ * opened instead of on mount. Everything else in ReportData has to stay in
+ * the mount-time load because something that is always on screen needs it:
+ * the tab strip's count badges (Appointments, Patients, Doctors, Medicines,
+ * Pathology, Pharmacy, Billing — whose very presence depends on
+ * billingSettings — and Inventory), the filter card's Doctor / Appointment
+ * Type options (doctors, experts, referralPartners, appointmentTypes), or the
+ * Overview tab's Quick Export buttons (which read medicineStock,
+ * itemCategories and issuedItems straight out of reportData).
+ *
+ * The four self-contained tabs (Schedule 5, Ledger Reconciliation, Billing
+ * Audit Log, Discount Governance) fetch their own data and read nothing from
+ * here, so they deliberately have no entry.
+ */
+const deferredTabLoaders: Record<
+  string,
+  (clinicId: string) => Promise<Partial<ReportData>>
+> = {
+  pharmacy: async (clinicId) => ({
+    medicineUsage: await pharmacyService.getMedicineUsageByClinic(clinicId),
+  }),
+  // A point-in-time snapshot like referralPartners, not scoped to the
+  // date-range filter (an expiring package matters regardless of when it
+  // was purchased).
+  "package-expiry": async (clinicId) => {
+    const [patientPackages, treatmentPackages] = await Promise.all([
+      patientPackageService.getPatientPackagesByClinic(clinicId),
+      packageService.getPackagesByClinic(clinicId),
+    ]);
+
+    return { patientPackages, treatmentPackages };
+  },
+};
 
 // Helper function to format date in yyyy/mm/dd format
 const formatDate = (date: Date | string) => {
@@ -169,7 +206,6 @@ export default function ReportsPage() {
     medicineStock: [],
     medicinePurchases: [],
     medicineUsage: [],
-    stockTransactions: [],
     items: [],
     itemCategories: [],
     issuedItems: [],
@@ -179,8 +215,15 @@ export default function ReportsPage() {
     pathologyBillingSettings: null,
     referralPartners: [],
     patientPackages: [],
+    treatmentPackages: [],
   });
   const [selectedTab, setSelectedTab] = useState("overview");
+  // Per-tab loading flags for the deferred datasets above, plus the set of
+  // tabs whose deferred data has been (or is being) fetched so re-selecting
+  // a tab never refetches it.
+  const [tabLoading, setTabLoading] = useState<Record<string, boolean>>({});
+  const loadedTabsRef = useRef<Set<string>>(new Set());
+  const isMountedRef = useRef(true);
   const [dateRange, setDateRange] = useState({
     start: formatLocalDate(
       new Date(new Date().getFullYear(), new Date().getMonth(), 1),
@@ -220,10 +263,24 @@ export default function ReportsPage() {
     })),
   ];
 
-  // Load data on component mount
+  useEffect(() => {
+    isMountedRef.current = true;
+
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+
+  // Load data on component mount — everything an always-visible region
+  // (tab badges, filter options, Overview's Quick Export) needs. The
+  // per-tab datasets in deferredTabLoaders are fetched by the effect below
+  // the first time their tab is opened.
   useEffect(() => {
     let isMounted = true; // Flag to track if component is still mounted
     const abortController = new AbortController(); // For canceling fetch requests if supported
+
+    // A new clinic means every deferred tab has to fetch again.
+    loadedTabsRef.current = new Set();
 
     const loadReportData = async () => {
       if (!clinicId) return;
@@ -239,7 +296,6 @@ export default function ReportsPage() {
           medicines,
           medicineStock,
           medicinePurchases,
-          medicineUsage,
           items,
           itemCategories,
           issuedItems,
@@ -259,7 +315,6 @@ export default function ReportsPage() {
           pharmacyService.getMedicinePurchasesByClinic(
             clinicId,
           ),
-          pharmacyService.getMedicineUsageByClinic(clinicId),
           itemService.getItemsByClinic(clinicId),
           itemCategoryService.getCategoriesByClinic(clinicId),
           issuedItemService.getIssuedItemsByClinic(clinicId),
@@ -314,26 +369,12 @@ export default function ReportsPage() {
           console.warn("Referral partners data not available:", rpError);
         }
 
-        // TODO: Implement stockTransactions service method
-        const stockTransactions: StockTransaction[] = [];
-
-        // Load patient packages (for the Package Expiry report) — a
-        // point-in-time snapshot like referralPartners above, not scoped
-        // to the date-range filter (an expiring package matters regardless
-        // of when it was purchased).
-        let patientPackages: PatientPackage[] = [];
-
-        try {
-          patientPackages = await patientPackageService.getPatientPackagesByClinic(
-            clinicId,
-          );
-        } catch (ppError) {
-          console.warn("Patient packages data not available:", ppError);
-        }
-
-        // Only update state if component is still mounted
+        // Only update state if component is still mounted. Merge rather
+        // than replace so a deferred tab's dataset that has already landed
+        // (medicineUsage, patientPackages) is not wiped back to [].
         if (isMounted) {
-          setReportData({
+          setReportData((prev) => ({
+            ...prev,
             appointments,
             patients,
             doctors,
@@ -342,8 +383,6 @@ export default function ReportsPage() {
             medicines,
             medicineStock,
             medicinePurchases,
-            medicineUsage,
-            stockTransactions,
             items,
             itemCategories,
             issuedItems,
@@ -352,8 +391,7 @@ export default function ReportsPage() {
             pathologyBillings,
             pathologyBillingSettings,
             referralPartners,
-            patientPackages,
-          });
+          }));
         }
       } catch (error) {
         // Only handle error if component is still mounted
@@ -381,6 +419,50 @@ export default function ReportsPage() {
       abortController.abort(); // Cancel any ongoing requests if services support AbortController
     };
   }, [clinicId]);
+
+  // Load a tab's deferred dataset the first time that tab is selected. Keyed
+  // on selectedTab and run on mount as well, so it also covers whichever
+  // tab is active initially. The tab is marked loaded as soon as its fetch
+  // starts (so a quick switch away and back, or StrictMode's double-invoke,
+  // never fires it twice); a failed fetch un-marks it so re-selecting the
+  // tab retries instead of leaving it blank for the rest of the session.
+  useEffect(() => {
+    if (!clinicId) return;
+    const tab = selectedTab;
+    const loadTab = deferredTabLoaders[tab];
+
+    if (!loadTab || loadedTabsRef.current.has(tab)) return;
+
+    loadedTabsRef.current.add(tab);
+    setTabLoading((prev) => ({ ...prev, [tab]: true }));
+
+    loadTab(clinicId)
+      .then((data) => {
+        if (!isMountedRef.current) return;
+        setReportData((prev) => ({ ...prev, ...data }));
+      })
+      .catch((error) => {
+        loadedTabsRef.current.delete(tab);
+        if (!isMountedRef.current) return;
+        console.error(`Error loading ${tab} report data:`, error);
+        addToast({
+          title: "Error Loading Data",
+          description: "Failed to load report data. Please try again.",
+          color: "danger",
+        });
+      })
+      .finally(() => {
+        if (!isMountedRef.current) return;
+        setTabLoading((prev) => ({ ...prev, [tab]: false }));
+      });
+  }, [clinicId, selectedTab]);
+
+  // A deferred tab shows its loading state until its first fetch has
+  // settled — from the very first frame it is selected, not only once the
+  // effect above has flipped the flag (useEffect runs after paint, so
+  // keying on `=== true` alone would flash a 0 / "no records" for a frame).
+  const isTabDataPending = (tab: string) =>
+    tab in deferredTabLoaders && tabLoading[tab] !== false;
 
   // Filter appointments by date range, doctor, and appointment type
   const getFilteredAppointments = () => {
@@ -1985,45 +2067,63 @@ export default function ReportsPage() {
                   </div>
                   <div className="clarity-stat text-center">
                     <p className="clarity-stat-value text-teal-700">
-                      {filteredPathologyBillings.length}
+                      {
+                        filteredPathologyBillings.filter(
+                          (b) =>
+                            b.status !== "cancelled" && !b.isCreditNote,
+                        ).length
+                      }
                     </p>
                     <p className="clarity-stat-label">Total Invoices</p>
                   </div>
                 </div>
                 <Divider className="my-3" />
                 <h4 className="clarity-section-header">Payment Status</h4>
-                <div className="grid grid-cols-3 gap-3">
-                  <div className="text-center">
-                    <p className="clarity-stat-value text-health-600">
-                      {
-                        filteredPathologyBillings.filter(
-                          (p) => p.paymentStatus === "paid",
-                        ).length
-                      }
-                    </p>
-                    <p className="clarity-stat-label">Paid</p>
-                  </div>
-                  <div className="text-center">
-                    <p className="clarity-stat-value text-saffron-600">
-                      {
-                        filteredPathologyBillings.filter(
-                          (p) => p.paymentStatus === "partial",
-                        ).length
-                      }
-                    </p>
-                    <p className="clarity-stat-label">Partial</p>
-                  </div>
-                  <div className="text-center">
-                    <p className="clarity-stat-value text-rose-600">
-                      {
-                        filteredPathologyBillings.filter(
-                          (p) => p.paymentStatus === "unpaid",
-                        ).length
-                      }
-                    </p>
-                    <p className="clarity-stat-label">Unpaid</p>
-                  </div>
-                </div>
+                {(() => {
+                  // Credit notes are written with paymentStatus: "paid"
+                  // (see buildCreditNoteSkeleton) — they're reversals, not
+                  // real invoices, so they must not be counted here either,
+                  // same as Total Invoices above.
+                  const realPathologyBillings =
+                    filteredPathologyBillings.filter(
+                      (b) => b.status !== "cancelled" && !b.isCreditNote,
+                    );
+
+                  return (
+                    <div className="grid grid-cols-3 gap-3">
+                      <div className="text-center">
+                        <p className="clarity-stat-value text-health-600">
+                          {
+                            realPathologyBillings.filter(
+                              (p) => p.paymentStatus === "paid",
+                            ).length
+                          }
+                        </p>
+                        <p className="clarity-stat-label">Paid</p>
+                      </div>
+                      <div className="text-center">
+                        <p className="clarity-stat-value text-saffron-600">
+                          {
+                            realPathologyBillings.filter(
+                              (p) => p.paymentStatus === "partial",
+                            ).length
+                          }
+                        </p>
+                        <p className="clarity-stat-label">Partial</p>
+                      </div>
+                      <div className="text-center">
+                        <p className="clarity-stat-value text-rose-600">
+                          {
+                            realPathologyBillings.filter(
+                              (p) => p.paymentStatus === "unpaid",
+                            ).length
+                          }
+                        </p>
+                        <p className="clarity-stat-label">Unpaid</p>
+                      </div>
+                    </div>
+                  );
+                })()}
               </div>
 
               <div className="clarity-card p-0 mt-4 overflow-hidden">
@@ -2235,9 +2335,13 @@ export default function ReportsPage() {
                     <p className="clarity-stat-label">Total Purchase Value</p>
                   </div>
                   <div className="clarity-stat text-center">
-                    <p className="clarity-stat-value text-saffron-600">
-                      {filteredPharmacyUsage.length}
-                    </p>
+                    {isTabDataPending("pharmacy") ? (
+                      <Skeleton className="h-7 w-14 mx-auto" />
+                    ) : (
+                      <p className="clarity-stat-value text-saffron-600">
+                        {filteredPharmacyUsage.length}
+                      </p>
+                    )}
                     <p className="clarity-stat-label">Medicine Usage Records</p>
                   </div>
                 </div>
@@ -2538,7 +2642,13 @@ export default function ReportsPage() {
                         <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
                           <div className="clarity-stat text-center">
                             <p className="clarity-stat-value text-teal-700">
-                              {filteredBillings.length}
+                              {
+                                filteredBillings.filter(
+                                  (b) =>
+                                    b.status !== "cancelled" &&
+                                    !b.isCreditNote,
+                                ).length
+                              }
                             </p>
                             <p className="clarity-stat-label">Total Invoices</p>
                           </div>
@@ -2568,40 +2678,6 @@ export default function ReportsPage() {
                         </div>
                       );
                     })()}
-                    <Divider className="my-3" />
-                    <h4 className="clarity-section-header">Payment Status</h4>
-                    <div className="grid grid-cols-3 gap-3">
-                      <div className="text-center">
-                        <p className="clarity-stat-value text-health-600">
-                          {
-                            filteredBillings.filter(
-                              (b) => b.paymentStatus === "paid",
-                            ).length
-                          }
-                        </p>
-                        <p className="clarity-stat-label">Paid</p>
-                      </div>
-                      <div className="text-center">
-                        <p className="clarity-stat-value text-saffron-600">
-                          {
-                            filteredBillings.filter(
-                              (b) => b.paymentStatus === "partial",
-                            ).length
-                          }
-                        </p>
-                        <p className="clarity-stat-label">Partial</p>
-                      </div>
-                      <div className="text-center">
-                        <p className="clarity-stat-value text-rose-600">
-                          {
-                            filteredBillings.filter(
-                              (b) => b.paymentStatus === "unpaid",
-                            ).length
-                          }
-                        </p>
-                        <p className="clarity-stat-label">Unpaid</p>
-                      </div>
-                    </div>
                     <Divider className="my-3" />
                     {/* Document state and payment state are two independent
                         axes stored in two fields: `status` is the document's
@@ -2702,7 +2778,14 @@ export default function ReportsPage() {
                         { name: string; invoices: Set<string>; revenue: number }
                       >();
 
-                      filteredBillings.forEach((b) => {
+                      // Cancelled invoices have no offsetting document (unlike
+                      // a credit note, whose referral/referring-doctor fields
+                      // billingLifecycleCore.ts now negates to net correctly
+                      // here) — must be excluded outright, same as every
+                      // other revenue stat on this page already does.
+                      filteredBillings
+                        .filter((b) => b.status !== "cancelled")
+                        .forEach((b) => {
                         const charged = chargedItems(b);
                         const itemsTotal =
                           charged.reduce((s, i) => s + (i.amount || 0), 0) ||
@@ -2773,7 +2856,9 @@ export default function ReportsPage() {
                         }
                       });
 
-                      filteredPathologyBillings.forEach((b) => {
+                      filteredPathologyBillings
+                        .filter((b) => b.status !== "cancelled")
+                        .forEach((b) => {
                         // For pathology, we use the referringDoctors array
                         if (
                           b.referringDoctors &&
@@ -2852,7 +2937,8 @@ export default function ReportsPage() {
                           NPR{" "}
                           {(() => {
                             const activeForAverage = filteredBillings.filter(
-                              (b) => b.status !== "cancelled",
+                              (b) =>
+                                b.status !== "cancelled" && !b.isCreditNote,
                             );
 
                             return (
@@ -2869,10 +2955,12 @@ export default function ReportsPage() {
                       </div>
                       <div className="text-center">
                         <p className="clarity-stat-value text-health-600">
-                          {filteredBillings.reduce(
-                            (sum, b) => sum + b.items.length,
-                            0,
-                          )}
+                          {filteredBillings
+                            .filter(
+                              (b) =>
+                                b.status !== "cancelled" && !b.isCreditNote,
+                            )
+                            .reduce((sum, b) => sum + b.items.length, 0)}
                         </p>
                         <p className="clarity-stat-label">Total Items Billed</p>
                       </div>
@@ -3251,12 +3339,23 @@ export default function ReportsPage() {
               </span>
             }
           >
-            <PackageExpiryReport
-              clinicId={clinicId || ""}
-              createdBy={userData?.id || "system"}
-              patientPackages={reportData.patientPackages}
-              patients={reportData.patients}
-            />
+            {isTabDataPending("package-expiry") ? (
+              <div className="px-4 py-4 space-y-4">
+                <div className="space-y-2">
+                  <Skeleton className="h-6 w-48" />
+                  <Skeleton className="h-4 w-96" />
+                </div>
+                <Skeleton className="h-64 w-full rounded-lg" />
+              </div>
+            ) : (
+              <PackageExpiryReport
+                clinicId={clinicId || ""}
+                createdBy={userData?.id || "system"}
+                patientPackages={reportData.patientPackages}
+                patients={reportData.patients}
+                treatmentPackages={reportData.treatmentPackages}
+              />
+            )}
           </Tab>
 
           <Tab

@@ -1,8 +1,9 @@
-import * as admin from 'firebase-admin';
+import { initializeApp } from 'firebase-admin/app';
+import { getFirestore } from 'firebase-admin/firestore';
 import axios from 'axios';
 
-admin.initializeApp();
-export const db = admin.firestore();
+initializeApp();
+export const db = getFirestore();
 
 export class SMSService {
   private apiKey: string;

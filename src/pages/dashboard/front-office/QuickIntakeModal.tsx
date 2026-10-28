@@ -293,6 +293,11 @@ export const QuickIntakeModal: React.FC<QuickIntakeModalProps> = ({
   // The discount reason dropdown's own selection — quickIntakeForm resets to
   // a blank reason every time the modal opens, so this just follows suit.
   const [reasonPreset, setReasonPreset] = useState("");
+  // Hoisted above the isOpen early-return below — a hook can never sit
+  // after a conditional return (react-hooks/rules-of-hooks); harmless only
+  // by accident today because the one call site unmounts this component
+  // instead of passing isOpen=false to a live instance.
+  const navigate = useNavigate();
 
   useEffect(() => {
     if (!isOpen) return;
@@ -316,7 +321,6 @@ export const QuickIntakeModal: React.FC<QuickIntakeModalProps> = ({
     if (!open) onClose();
   };
   const handleQuickIntakeSubmit = onSubmit;
-  const navigate = useNavigate();
 
   // What check-in's fee rows sum to before any discount — the same
   // computation the preview box below shows, hoisted here so the submit

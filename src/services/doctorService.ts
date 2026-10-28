@@ -31,6 +31,18 @@ export const doctorService = {
    */
   async createDoctor(doctorData: Partial<Doctor>): Promise<string> {
     try {
+      // The Doctor interface marks name/speciality/nmcNumber required, but
+      // Partial<Doctor> erases that at this boundary — nothing previously
+      // stopped a caller (an admin-SDK seed/import script, a future call
+      // site) from writing a record missing one. searchDoctors then calls
+      // .toLowerCase() on each unconditionally, so one malformed record
+      // breaks doctor search clinic-wide, not just for itself.
+      for (const field of ["name", "speciality", "nmcNumber"] as const) {
+        if (!doctorData[field] || !String(doctorData[field]).trim()) {
+          throw new Error(`Cannot create doctor: "${field}" is required`);
+        }
+      }
+
       const doctorsRef = collection(db, DOCTORS_COLLECTION);
       const docRef = await addDoc(doctorsRef, {
         ...doctorData,
@@ -254,8 +266,15 @@ export const doctorService = {
         where("clinicId", "==", resolveClinicId(clinicId)),
       );
       const snap = await getDocs(qy);
+      // getDoctors() below already filters isDeleted docs out — this exact
+      // query doesn't, so a soft-deleted doctor's email (which otherwise
+      // never appears in any doctor list) would still be found here and
+      // reported as "in use", permanently blocking that email from ever
+      // being registered again. Treat a deleted match the same as no
+      // match, falling through to the case-insensitive search below.
+      const liveMatch = snap.docs.find((d) => !d.data().isDeleted);
 
-      if (snap.empty) {
+      if (!liveMatch) {
         // Emails are saved as typed, so one with a capital letter never matches
         // the lowercase query above — look again without regard to case.
         const wanted = email.trim().toLowerCase();
@@ -265,7 +284,7 @@ export const doctorService = {
           doctors.find((d) => d.email?.trim().toLowerCase() === wanted) ?? null
         );
       }
-      const first = snap.docs[0];
+      const first = liveMatch;
       const data = first.data();
       const createdAt = data.createdAt
         ? new Date(data.createdAt.seconds * 1000)
@@ -301,11 +320,15 @@ export const doctorService = {
 
       const term = searchTerm.toLowerCase();
 
+      // (doctor.field || "") rather than a bare doctor.field.toLowerCase()
+      // — createDoctor now validates these as required, but a record from
+      // before that fix (or a direct Admin SDK write) missing one must
+      // degrade gracefully here, not throw and break search clinic-wide.
       return doctors.filter(
         (doctor) =>
-          doctor.name.toLowerCase().includes(term) ||
-          doctor.speciality.toLowerCase().includes(term) ||
-          doctor.nmcNumber.toLowerCase().includes(term) ||
+          (doctor.name || "").toLowerCase().includes(term) ||
+          (doctor.speciality || "").toLowerCase().includes(term) ||
+          (doctor.nmcNumber || "").toLowerCase().includes(term) ||
           (doctor.email && doctor.email.toLowerCase().includes(term)),
       );
     } catch (error) {

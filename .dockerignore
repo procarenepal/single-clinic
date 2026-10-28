@@ -1,0 +1,34 @@
+# Without this file, `COPY . .` in the Dockerfile bakes the build host's
+# local state into the image layer — including node_modules (wrong platform
+# binaries), .git history, and most importantly any real .env file sitting
+# in the working directory (production Firebase/SMS credentials).
+
+node_modules
+npm-debug.log*
+
+dist
+dist-ssr
+coverage
+.bundle-stats
+
+.git
+.gitignore
+
+.env
+.env.*
+!.env.example
+
+.vscode
+.idea
+.DS_Store
+
+.claude/
+
+billing-backend/
+firebase-functions/
+
+backups/
+auth-users-backup-*.json
+firestore-backup-*/
+full-wipe-backup-*/
+mysql-*-backup-*.sql

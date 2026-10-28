@@ -6,7 +6,10 @@ import {
   javaResultSyncFields,
   runBlockingJavaSyncThenFirestoreWrite,
   buildCreditNoteSkeleton,
+  computeItemizedCreditNoteTotals,
+  buildItemizedCreditNoteSkeleton,
 } from "../billingLifecycleCore";
+import { calculateTaxBreakdown, calculateMixedTaxBreakdown } from "../../../utils/taxEngine";
 
 const guardConfig = {
   financialKeys: ["totalAmount", "subtotal", "taxAmount", "discountAmount"],
@@ -355,5 +358,425 @@ describe("buildCreditNoteSkeleton", () => {
     expect(partial.notes).toBe(
       "Partial Credit Note (50%) for Invoice INV-2083.084-0100. Reason: Unused",
     );
+  });
+
+  it("negates referralCommissionAmount and referrals[].commissionAmount for a full reversal, preserving other referral fields", () => {
+    const withReferrals = {
+      ...original,
+      referralCommissionAmount: 50,
+      referrals: [
+        { type: "referral-partner", id: "p1", name: "Partner One", commissionPercentage: 10, commissionAmount: 50 },
+      ],
+    };
+
+    const cn = buildCreditNoteSkeleton(withReferrals, {
+      reason: "r",
+      createdBy: "u1",
+    }) as any;
+
+    expect(cn.referralCommissionAmount).toBe(-50);
+    expect(cn.referrals).toHaveLength(1);
+    expect(cn.referrals[0].commissionAmount).toBe(-50);
+    expect(cn.referrals[0].id).toBe("p1");
+    expect(cn.referrals[0].name).toBe("Partner One");
+  });
+
+  it("negates referringDoctors[].calculatedAmount for a full reversal (pathology's shape)", () => {
+    const withReferringDoctors = {
+      ...original,
+      referringDoctors: [
+        { doctorId: "d1", doctorName: "Dr. A", commissionType: "percent", commissionValue: 10, calculatedAmount: 80 },
+      ],
+    };
+
+    const cn = buildCreditNoteSkeleton(withReferringDoctors, {
+      reason: "r",
+      createdBy: "u1",
+    }) as any;
+
+    expect(cn.referringDoctors).toHaveLength(1);
+    expect(cn.referringDoctors[0].calculatedAmount).toBe(-80);
+    expect(cn.referringDoctors[0].doctorId).toBe("d1");
+  });
+
+  it("scales referral fields by the same ratio as every other amount, for a partial reversal", () => {
+    const withReferrals = {
+      ...original,
+      referralCommissionAmount: 70,
+      referrals: [
+        { type: "referral-partner", id: "p1", name: "Partner One", commissionPercentage: 10, commissionAmount: 70 },
+      ],
+    };
+
+    const cn = buildCreditNoteSkeleton(withReferrals, {
+      reason: "2 of 7 sessions unused",
+      createdBy: "u1",
+      ratio: 2 / 7,
+    }) as any;
+
+    expect(cn.referralCommissionAmount).toBe(-20); // round2(70 * 2/7)
+    expect(cn.referrals[0].commissionAmount).toBe(-20);
+  });
+
+  it("leaves referral fields entirely absent when the original never had them", () => {
+    const cn = buildCreditNoteSkeleton(original, {
+      reason: "r",
+      createdBy: "u1",
+    }) as any;
+
+    expect(cn.referralCommissionAmount).toBeUndefined();
+    expect(cn.referrals).toBeUndefined();
+    expect(cn.referringDoctors).toBeUndefined();
+  });
+
+  it("stores refundMethod verbatim — pure metadata, never negated/scaled like the amounts", () => {
+    const full = buildCreditNoteSkeleton(original, {
+      reason: "r",
+      createdBy: "u1",
+      refundMethod: "cash",
+    }) as any;
+
+    expect(full.refundMethod).toBe("cash");
+
+    const partial = buildCreditNoteSkeleton(original, {
+      reason: "r",
+      createdBy: "u1",
+      ratio: 0.5,
+      refundMethod: "card",
+    }) as any;
+
+    expect(partial.refundMethod).toBe("card");
+  });
+
+  it("leaves refundMethod absent when not supplied — e.g. nothing was ever paid", () => {
+    const cn = buildCreditNoteSkeleton(original, {
+      reason: "r",
+      createdBy: "u1",
+    }) as any;
+
+    expect(cn.refundMethod).toBeUndefined();
+  });
+});
+
+describe("computeItemizedCreditNoteTotals", () => {
+  const items = [
+    { id: "i1", testName: "CBC", price: 500, quantity: 1, amount: 500, isTaxable: true, taxRate: 13 },
+    { id: "i2", testName: "LFT", price: 300, quantity: 1, amount: 300, isTaxable: false },
+    { id: "i3", testName: "X-Ray", price: 1000, quantity: 2, amount: 2000, isTaxable: true, taxRate: 13 },
+  ];
+  const pricing = {
+    discountType: "flat" as const,
+    discountValue: 100,
+    defaultTaxPercentage: 13,
+    isTaxEnabled: true,
+  };
+
+  it("includes only selected items, excluding the rest entirely", () => {
+    const { items: resolved } = computeItemizedCreditNoteTotals(
+      items,
+      [{ itemId: "i1", quantity: 1 }],
+      pricing,
+      calculateTaxBreakdown,
+    );
+
+    expect(resolved.map((i) => i.id)).toEqual(["i1"]);
+  });
+
+  it("clamps a requested quantity above the original to the original quantity", () => {
+    const { items: resolved } = computeItemizedCreditNoteTotals(
+      items,
+      [{ itemId: "i3", quantity: 99 }],
+      pricing,
+      calculateTaxBreakdown,
+    );
+
+    expect(resolved[0].quantity).toBe(2);
+    expect(resolved[0].amount).toBe(2000);
+  });
+
+  it("scales amount proportionally for a partial quantity (1 of 2)", () => {
+    const { items: resolved } = computeItemizedCreditNoteTotals(
+      items,
+      [{ itemId: "i3", quantity: 1 }],
+      pricing,
+      calculateTaxBreakdown,
+    );
+
+    expect(resolved[0].quantity).toBe(1);
+    expect(resolved[0].amount).toBe(1000);
+  });
+
+  it("re-allocates the invoice-level discount pro-rata across ONLY the selected subset — equals a fresh calculateTaxBreakdown over the same resolved items", () => {
+    const selection = [
+      { itemId: "i1", quantity: 1 },
+      { itemId: "i3", quantity: 1 }, // 1 of 2
+    ];
+    const { totals, items: resolved } = computeItemizedCreditNoteTotals(
+      items,
+      selection,
+      pricing,
+      calculateTaxBreakdown,
+    );
+
+    const expected = calculateTaxBreakdown({
+      items: resolved.map((i) => ({
+        itemName: i.testName,
+        quantity: i.quantity,
+        price: i.amount / i.quantity,
+        isTaxable: i.isTaxable === true,
+        taxRate: i.taxRate,
+      })),
+      discountType: "flat",
+      discountValue: 100,
+      defaultTaxPercentage: 13,
+      isTaxEnabled: true,
+    });
+
+    expect(totals).toEqual(expected);
+    expect(totals.subtotal).toBe(1500); // 500 + (half of 2000)
+    expect(totals.mainDiscountAmount).toBe(100);
+    expect(totals.exemptAmount).toBe(0); // LFT, the only exempt item, wasn't selected
+  });
+
+  it("never passes an item's own discountType/discountValue through to the engine — it's already netted into `amount`", () => {
+    const discountedItem = [
+      {
+        id: "d1",
+        testName: "Consult",
+        price: 1000,
+        quantity: 1,
+        amount: 800, // already net of a 200 item-level discount
+        discountType: "flat" as const,
+        discountValue: 200,
+        isTaxable: false,
+      },
+    ];
+    const { totals } = computeItemizedCreditNoteTotals(
+      discountedItem,
+      [{ itemId: "d1", quantity: 1 }],
+      { discountType: "flat", discountValue: 0, isTaxEnabled: true },
+      calculateTaxBreakdown,
+    );
+
+    // Had the stored discountType/discountValue been reapplied on top of
+    // the already-netted `amount`, subtotal would double-count the
+    // discount. It must read exactly the stored net amount, 800.
+    expect(totals.subtotal).toBe(800);
+    expect(totals.itemDiscountAmount).toBe(0);
+  });
+
+  it("works with calculateMixedTaxBreakdown for a tax-inclusive medicine line", () => {
+    const medicineItems = [
+      {
+        id: "m1",
+        appointmentTypeName: "Paracetamol",
+        price: 113,
+        quantity: 10,
+        amount: 1130,
+        isTaxable: true,
+        taxRate: 13,
+        priceIsTaxInclusive: true,
+      },
+    ];
+    const { totals } = computeItemizedCreditNoteTotals(
+      medicineItems,
+      [{ itemId: "m1", quantity: 5 }], // 5 of 10
+      { discountType: "flat", discountValue: 0, isTaxEnabled: true },
+      calculateMixedTaxBreakdown,
+    );
+
+    expect(totals.subtotal).toBe(565); // half the inclusive gross
+    expect(totals.taxableAmount + totals.taxAmount).toBeCloseTo(565, 2);
+  });
+});
+
+describe("buildItemizedCreditNoteSkeleton", () => {
+  const original = {
+    id: "orig-doc-id",
+    invoiceNumber: "INV-2083.084-0200",
+    items: [
+      { id: "i1", testName: "CBC", price: 500, quantity: 1, amount: 500, isTaxable: true, taxRate: 13 },
+      { id: "i2", testName: "LFT", price: 300, quantity: 1, amount: 300, isTaxable: false },
+    ],
+    subtotal: 800,
+    discountAmount: 0,
+    taxAmount: 65,
+    totalAmount: 865,
+    status: "finalized",
+    paymentStatus: "paid",
+    paidAmount: 865,
+    balanceAmount: 0,
+    irdSynced: true,
+    createdAt: new Date("2026-10-01"),
+    updatedAt: new Date("2026-10-01"),
+  };
+  const pricing = {
+    discountType: "flat" as const,
+    discountValue: 0,
+    defaultTaxPercentage: 13,
+    isTaxEnabled: true,
+  };
+
+  it("carries over only the selected item, negated, at its requested quantity", () => {
+    const cn = buildItemizedCreditNoteSkeleton(
+      original,
+      [{ itemId: "i1", quantity: 1 }],
+      pricing,
+      calculateTaxBreakdown,
+      { reason: "Wrong test", createdBy: "u1" },
+    ) as any;
+
+    expect(cn.items).toHaveLength(1);
+    expect(cn.items[0].id).toBe("i1");
+    expect(cn.items[0].amount).toBe(-500);
+    expect(cn.items[0].price).toBe(-500);
+  });
+
+  it("negates recomputed totals for the subset, not the original's stored whole-invoice totals", () => {
+    const cn = buildItemizedCreditNoteSkeleton(
+      original,
+      [{ itemId: "i1", quantity: 1 }],
+      pricing,
+      calculateTaxBreakdown,
+      { reason: "r", createdBy: "u1" },
+    ) as any;
+
+    // CBC alone: 500 + 13% VAT = 565, NOT the full invoice's 865.
+    expect(cn.subtotal).toBe(-500);
+    expect(cn.taxAmount).toBe(-65);
+    expect(cn.totalAmount).toBe(-565);
+    expect(cn.paidAmount).toBe(-565);
+  });
+
+  it("shares the same linking/reset tail as the full-reversal builder", () => {
+    const cn = buildItemizedCreditNoteSkeleton(
+      original,
+      [{ itemId: "i1", quantity: 1 }],
+      pricing,
+      calculateTaxBreakdown,
+      { reason: "r", createdBy: "u1" },
+    ) as any;
+
+    expect(cn.id).toBeUndefined();
+    expect(cn.isCreditNote).toBe(true);
+    expect(cn.linkedInvoiceId).toBe("orig-doc-id");
+    expect(cn.irdSynced).toBe(false);
+    expect(cn.paymentHistory).toEqual([]);
+  });
+
+  it("names how many of the original's items are covered in the notes", () => {
+    const cn = buildItemizedCreditNoteSkeleton(
+      original,
+      [{ itemId: "i1", quantity: 1 }],
+      pricing,
+      calculateTaxBreakdown,
+      { reason: "Wrong test", createdBy: "u1" },
+    ) as any;
+
+    expect(cn.notes).toBe(
+      "Credit Note for Invoice INV-2083.084-0200 (1 of 2 items). Reason: Wrong test",
+    );
+  });
+
+  it("scales referral fields by what fraction of the WHOLE invoice this itemized reversal represents", () => {
+    // Full invoice totalAmount is 865; reversing just "i1" totals -565 —
+    // the same invoice-wide ratio (565/865) the service layer computes
+    // independently for commission reversal (see
+    // appointmentBillingService.issueItemizedCreditNote's invoiceRatio).
+    const withReferrals = {
+      ...original,
+      referralCommissionAmount: 100,
+      referrals: [
+        { type: "referral-partner", id: "p1", name: "Partner One", commissionPercentage: 10, commissionAmount: 100 },
+      ],
+    };
+
+    const cn = buildItemizedCreditNoteSkeleton(
+      withReferrals,
+      [{ itemId: "i1", quantity: 1 }],
+      pricing,
+      calculateTaxBreakdown,
+      { reason: "r", createdBy: "u1" },
+    ) as any;
+
+    expect(cn.referralCommissionAmount).toBe(-65.32); // round2(100 * 565/865)
+    expect(cn.referrals[0].commissionAmount).toBe(-65.32);
+  });
+
+  it("leaves referral fields entirely absent when the original never had them", () => {
+    const cn = buildItemizedCreditNoteSkeleton(
+      original,
+      [{ itemId: "i1", quantity: 1 }],
+      pricing,
+      calculateTaxBreakdown,
+      { reason: "r", createdBy: "u1" },
+    ) as any;
+
+    expect(cn.referralCommissionAmount).toBeUndefined();
+    expect(cn.referrals).toBeUndefined();
+    expect(cn.referringDoctors).toBeUndefined();
+  });
+
+  it("stores refundMethod verbatim, unaffected by the item selection", () => {
+    const cn = buildItemizedCreditNoteSkeleton(
+      original,
+      [{ itemId: "i1", quantity: 1 }],
+      pricing,
+      calculateTaxBreakdown,
+      { reason: "r", createdBy: "u1", refundMethod: "wallet" },
+    ) as any;
+
+    expect(cn.refundMethod).toBe("wallet");
+  });
+
+  it("leaves refundMethod absent when not supplied", () => {
+    const cn = buildItemizedCreditNoteSkeleton(
+      original,
+      [{ itemId: "i1", quantity: 1 }],
+      pricing,
+      calculateTaxBreakdown,
+      { reason: "r", createdBy: "u1" },
+    ) as any;
+
+    expect(cn.refundMethod).toBeUndefined();
+  });
+
+  it("scales refundedAmount by the same invoiceRatio as the reversal, not the full nonWalletPaidAmount", () => {
+    // Full invoice paid 865 (all non-wallet); reversing "i1" alone is 565 of
+    // the 865 whole — the same 565/865 ratio used for referral fields above.
+    const cn = buildItemizedCreditNoteSkeleton(
+      original,
+      [{ itemId: "i1", quantity: 1 }],
+      pricing,
+      calculateTaxBreakdown,
+      { reason: "r", createdBy: "u1", refundMethod: "cash", nonWalletPaidAmount: 865 },
+    ) as any;
+
+    expect(cn.refundedAmount).toBe(565);
+  });
+
+  it("caps refundedAmount at only the non-wallet portion when part of the payment was wallet-funded", () => {
+    // Only 400 of the 865 paid came from somewhere other than the wallet.
+    const cn = buildItemizedCreditNoteSkeleton(
+      original,
+      [{ itemId: "i1", quantity: 1 }],
+      pricing,
+      calculateTaxBreakdown,
+      { reason: "r", createdBy: "u1", refundMethod: "cash", nonWalletPaidAmount: 400 },
+    ) as any;
+
+    expect(cn.refundedAmount).toBe(261.27); // round2(400 * 565/865)
+  });
+
+  it("leaves refundedAmount absent (not zero) when there was nothing to refund", () => {
+    const cn = buildItemizedCreditNoteSkeleton(
+      original,
+      [{ itemId: "i1", quantity: 1 }],
+      pricing,
+      calculateTaxBreakdown,
+      { reason: "r", createdBy: "u1" },
+    ) as any;
+
+    expect(cn.refundedAmount).toBeUndefined();
   });
 });

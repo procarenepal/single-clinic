@@ -80,6 +80,9 @@ class ExpertCommissionService {
     billing: AppointmentBilling,
     expertCommissionPercent: number,
     createdBy: string,
+    // "referral" when this is a referral bonus rather than a treating
+    // commission — see commissionDocId's doc comment.
+    idKind?: string,
   ): Promise<string | null> {
     return createCommissionFromItems(
       EXPERT_CONFIG,
@@ -88,6 +91,7 @@ class ExpertCommissionService {
       billing,
       expertCommissionPercent,
       createdBy,
+      idKind,
     );
   }
 

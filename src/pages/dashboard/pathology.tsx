@@ -248,6 +248,12 @@ export default function PathologyPage() {
   const [selectedDate, setSelectedDate] = useState<string>(
     formatLocalDate(),
   );
+  // False until the Daily Report's own fetch has settled once. The mount
+  // load no longer brings in Billing-Counter lab invoices, so the first
+  // time the tab opens it shows a spinner rather than totals that would
+  // jump a moment later; after that it keeps the existing render-stale-
+  // then-refresh behaviour on every re-select.
+  const [dailyReportLoaded, setDailyReportLoaded] = useState(false);
 
   // Search states
   const [testsSearchQuery, setTestsSearchQuery] = useState("");
@@ -400,6 +406,15 @@ export default function PathologyPage() {
           }
         }
 
+        // Everything here is read by the default (Tests) tab, its test
+        // modal, the header seed buttons, or the Billing tab's unpaid badge,
+        // so none of it can wait for a tab switch. The one thing that is
+        // only ever read by the Daily Report — lab tests billed through the
+        // Billing Counter (stored in appointmentBilling) — is fetched by
+        // that tab's own switch effect below instead, the first time it is
+        // opened. The unpaid badge excludes counter rows, so `billings`
+        // holding only this module's own invoices until then changes
+        // nothing visible.
         const [
           testsData,
           categoriesData,
@@ -411,7 +426,6 @@ export default function PathologyPage() {
           clinicData,
           layoutConfigData,
           patientsData,
-          counterInvoicesData,
         ] = await Promise.all([
           pathologyService.getTestsByClinic(clinicId),
           pathologyService.getCategoriesByClinic(clinicId),
@@ -425,27 +439,16 @@ export default function PathologyPage() {
           doctorId && allowedPatientIds
             ? patientService.getPatientsByDoctor(doctorId, clinicId)
             : patientService.getPatientsByClinic(clinicId),
-          appointmentBillingService
-            .getBillingByClinic(clinicId)
-            .catch(() => []),
         ]);
 
-        // Lab tests are also billed through the Billing Counter, which
-        // stores the invoice in appointmentBilling. Those rows join this
-        // module's own invoices here, so every screen driven off
-        // `billings` — the Daily Report above all — sees them.
-        const allBillings = [
-          ...billingsData,
-          ...counterLabInvoicesAsPathologyBillings(counterInvoicesData),
-        ];
         let filteredTests = testsData;
-        let filteredBillings = allBillings;
+        let filteredBillings = billingsData;
 
         if (allowedPatientIds) {
           filteredTests = testsData.filter(
             (t) => t.patientId && allowedPatientIds?.has(t.patientId),
           );
-          filteredBillings = allBillings.filter(
+          filteredBillings = billingsData.filter(
             (b) => b.patientId && allowedPatientIds?.has(b.patientId),
           );
         }
@@ -475,7 +478,9 @@ export default function PathologyPage() {
     loadData();
   }, [clinicId, branchId, userData, isClinicAdmin, isSystemOwner]);
 
-  // Refresh billings and tests when switching to daily report tab
+  // Refresh billings and tests when switching to daily report tab. This is
+  // also the only place Billing-Counter lab invoices are fetched, so the
+  // first activation is what makes the report complete.
   useEffect(() => {
     if (activeTab === "dailyReport" && clinicId) {
       Promise.all([
@@ -484,35 +489,49 @@ export default function PathologyPage() {
         appointmentBillingService
           .getBillingByClinic(clinicId)
           .catch(() => []),
-      ]).then(([ownBillings, newTests, counterInvoices]) => {
-        const newBillings = [
-          ...ownBillings,
-          ...counterLabInvoicesAsPathologyBillings(counterInvoices),
-        ];
+      ])
+        .then(([ownBillings, newTests, counterInvoices]) => {
+          const newBillings = [
+            ...ownBillings,
+            ...counterLabInvoicesAsPathologyBillings(counterInvoices),
+          ];
 
-        if (currentDoctorId) {
-          // If we are filtering by doctor, we need their patient IDs to filter these fresh fetches
-          patientService
-            .getPatientsByDoctor(currentDoctorId, clinicId)
-            .then((doctorPatients) => {
-              const allowedIds = new Set(doctorPatients.map((p) => p.id));
+          if (currentDoctorId) {
+            // If we are filtering by doctor, we need their patient IDs to filter these fresh fetches
+            return patientService
+              .getPatientsByDoctor(currentDoctorId, clinicId)
+              .then((doctorPatients) => {
+                const allowedIds = new Set(doctorPatients.map((p) => p.id));
 
-              setBillings(
-                newBillings.filter(
-                  (b) => b.patientId && allowedIds.has(b.patientId),
-                ),
-              );
-              setTests(
-                newTests.filter(
-                  (t) => t.patientId && allowedIds.has(t.patientId),
-                ),
-              );
-            });
-        } else {
+                setBillings(
+                  newBillings.filter(
+                    (b) => b.patientId && allowedIds.has(b.patientId),
+                  ),
+                );
+                setTests(
+                  newTests.filter(
+                    (t) => t.patientId && allowedIds.has(t.patientId),
+                  ),
+                );
+                setDailyReportLoaded(true);
+              });
+          }
+
           setBillings(newBillings);
           setTests(newTests);
-        }
-      });
+          setDailyReportLoaded(true);
+        })
+        .catch((error) => {
+          console.error("Error loading daily report data:", error);
+          addToast({
+            title: "Error",
+            description: "Failed to load daily report data. Please try again.",
+            color: "danger",
+          });
+          // Fall through to whatever is already in state rather than
+          // leaving the tab on a spinner.
+          setDailyReportLoaded(true);
+        });
     }
   }, [activeTab, clinicId, branchId, currentDoctorId]);
 
@@ -3543,7 +3562,12 @@ export default function PathologyPage() {
                 clinicId={clinicId!}
               />
             )}
-            {activeTab === "dailyReport" && (
+            {activeTab === "dailyReport" && !dailyReportLoaded && (
+              <div className="flex items-center justify-center min-h-[50vh]">
+                <Spinner label="Loading daily report..." size="lg" />
+              </div>
+            )}
+            {activeTab === "dailyReport" && dailyReportLoaded && (
               <PathologyDailyReportTab
                 dailyReportData={dailyReportData}
                 selectedDate={selectedDate}

@@ -76,6 +76,27 @@ describe("creditNotesAsReturns", () => {
     expect(returns[0].items[0].quantity).toBe(1);
   });
 
+  it("trusts an itemized credit note's quantity directly, without re-deriving it from the amount share", () => {
+    // Returning 4 of 10 units: quantity is ALREADY the exact 4 (set by
+    // buildItemizedCreditNoteSkeleton), not the original line's full
+    // quantity needing a share-based derivation. If this were mistakenly
+    // treated like a ratio-based CN, share = 40/100 = 0.4 would be applied
+    // AGAIN on top of the already-correct 4, producing round(4 * 0.4) = 2.
+    const { returns } = creditNotesAsReturns({
+      invoice: { id: "inv-1" },
+      item,
+      rate: 13,
+      creditNotes: [
+        creditNote({
+          items: [{ id: "line-1", quantity: 4, amount: -40, quantityIsExact: true }],
+        }),
+      ],
+    });
+
+    expect(returns[0].totalAmount).toBe(-40);
+    expect(returns[0].items[0].quantity).toBe(4);
+  });
+
   it("ignores credit notes that do not touch this line", () => {
     const { returns, totalReturnedAmount } = creditNotesAsReturns({
       invoice: { id: "inv-1" },

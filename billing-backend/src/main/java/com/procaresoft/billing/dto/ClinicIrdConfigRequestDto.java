@@ -15,8 +15,17 @@ public class ClinicIrdConfigRequestDto {
     @Pattern(regexp = "mock|sandbox|live", message = "irdEnvironment must be one of: mock, sandbox, live")
     private String irdEnvironment = "mock";
 
-    /** Optional manual override for the IRD base URL — must be a real absolute http(s) URL if set. */
-    @Pattern(regexp = "^$|^https?://.+", message = "irdApiUrl must be a full http(s):// URL, or left blank")
+    /**
+     * Optional manual override for the IRD base URL. IrdCbmsService's own
+     * ENVIRONMENT_ENDPOINTS table documents exactly one real IRD host —
+     * https://cbapi.ird.gov.np — for both sandbox and live; there is no
+     * other legitimate endpoint. Restricting this field to that same host
+     * closes a path where this field, if ever left unauthenticated or
+     * pointed elsewhere, would make every synced invoice's IRD credentials
+     * and buyer/financial data POST straight to an attacker-controlled URL.
+     */
+    @Pattern(regexp = "^$|^https://cbapi\\.ird\\.gov\\.np(/.*)?$",
+            message = "irdApiUrl must be https://cbapi.ird.gov.np (IRD's only documented host), or left blank")
     private String irdApiUrl;
 
     private String irdApiUsername;

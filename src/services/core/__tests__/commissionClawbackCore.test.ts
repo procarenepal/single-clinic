@@ -5,6 +5,7 @@ import {
   cancellationCounterDeltas,
   CLAWBACK_EXCLUDED_FIELDS,
   partialReversalPlan,
+  perGroupItemRatio,
 } from "../commissionClawbackCore";
 
 const NOW = new Date("2026-10-07T12:00:00Z");
@@ -319,5 +320,57 @@ describe("partialReversalPlan", () => {
       // what was paid out is still fully accounted for
       expect(plan.newPaidAmount + plan.overpaid).toBe(paid);
     }
+  });
+});
+
+describe("perGroupItemRatio", () => {
+  // Two doctors on one invoice: Dr. A's item (i1) and Dr. B's item (i2).
+  const items = [
+    { id: "i1", doctorId: "docA", amount: 1000, quantity: 1 },
+    { id: "i2", doctorId: "docB", amount: 500, quantity: 1 },
+  ];
+
+  it("is 0 when none of a clinician's items are in the selection", () => {
+    expect(
+      perGroupItemRatio(items, [{ itemId: "i2", quantity: 1 }], "doctorId", "docA"),
+    ).toBe(0);
+  });
+
+  it("is 1 when all of a clinician's items are selected", () => {
+    expect(
+      perGroupItemRatio(items, [{ itemId: "i1", quantity: 1 }], "doctorId", "docA"),
+    ).toBe(1);
+  });
+
+  it("leaves an untouched clinician's ratio at 0 while another clinician's item is selected", () => {
+    const selection = [{ itemId: "i1", quantity: 1 }];
+
+    expect(perGroupItemRatio(items, selection, "doctorId", "docA")).toBe(1);
+    expect(perGroupItemRatio(items, selection, "doctorId", "docB")).toBe(0);
+  });
+
+  it("scales by the selected quantity's share when a line is only partially returned", () => {
+    const partial = [{ id: "i1", doctorId: "docA", amount: 1000, quantity: 4 }];
+
+    expect(
+      perGroupItemRatio(partial, [{ itemId: "i1", quantity: 1 }], "doctorId", "docA"),
+    ).toBe(0.25);
+  });
+
+  it("averages correctly when a clinician has multiple items and only some are selected", () => {
+    const multi = [
+      { id: "a1", doctorId: "docA", amount: 300, quantity: 1 },
+      { id: "a2", doctorId: "docA", amount: 700, quantity: 1 },
+    ];
+
+    expect(
+      perGroupItemRatio(multi, [{ itemId: "a1", quantity: 1 }], "doctorId", "docA"),
+    ).toBeCloseTo(300 / 1000, 10);
+  });
+
+  it("is 0 when the clinician has no items on the invoice at all", () => {
+    expect(
+      perGroupItemRatio(items, [{ itemId: "i1", quantity: 1 }], "doctorId", "docZ"),
+    ).toBe(0);
   });
 });

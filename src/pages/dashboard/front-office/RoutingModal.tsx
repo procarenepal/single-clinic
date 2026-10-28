@@ -76,6 +76,12 @@ interface RoutingModalProps {
    * dropdown.
    */
   lockedDoctorId?: string | null;
+  /** True while handleConfirmRoute's await chain is in flight — every
+   * sibling action modal (Triage, Procedure, CheckIn, Settle) disables its
+   * primary button and shows a pending label while saving; this one didn't,
+   * giving no feedback on a slow connection even though a second click is
+   * already safely absorbed by the caller's own in-flight guard. */
+  saving?: boolean;
 }
 
 const money = (n: number | undefined) => `NPR ${(n || 0).toLocaleString()}`;
@@ -182,6 +188,7 @@ export const RoutingModal: React.FC<RoutingModalProps> = ({
   occupiedCabins = {},
   feeLine,
   lockedDoctorId = null,
+  saving = false,
 }) => {
   // Escape-to-close and focus-on-open — see the identical fix/rationale in
   // QuickIntakeModal.tsx.
@@ -430,11 +437,12 @@ export const RoutingModal: React.FC<RoutingModalProps> = ({
             Cancel
           </button>
           <button
-            className="h-9 px-4 rounded bg-primary text-white text-[12.5px] font-medium hover:bg-primary/95 flex items-center gap-1.5 transition-colors"
+            className="h-9 px-4 rounded bg-primary text-white text-[12.5px] font-medium hover:bg-primary/95 flex items-center gap-1.5 transition-colors disabled:opacity-60 disabled:cursor-not-allowed"
+            disabled={saving}
             type="button"
             onClick={onConfirm}
           >
-            Confirm & Route
+            {saving ? "Routing…" : "Confirm & Route"}
           </button>
         </div>
       </div>

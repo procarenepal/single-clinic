@@ -19,11 +19,25 @@ import {
   PathologyTestType,
 } from "../types/models";
 
+import { cacheService } from "./cacheService";
+import { resolveClinicId } from "./currentClinic";
+
 const PATHOLOGY_TESTS_COLLECTION = "pathologyTests";
 const PATHOLOGY_CATEGORIES_COLLECTION = "pathologyCategories";
 const PATHOLOGY_UNITS_COLLECTION = "pathologyUnits";
 const PATHOLOGY_PARAMETERS_COLLECTION = "pathologyParameters";
 const PATHOLOGY_TEST_TYPES_COLLECTION = "pathologyTestTypes";
+
+// Per-clinic list-cache entity keys for the pathology CATALOGUE (the static
+// configuration staff rarely change under each other). Deliberately no key
+// for pathologyTests: that collection holds per-patient test records with
+// results, sample numbers and technician assignments — transactional data
+// that must stay live (a result entered on one workstation has to show up
+// on the next without waiting out a TTL).
+const CACHE_PATHOLOGY_CATEGORIES = "pathology_categories";
+const CACHE_PATHOLOGY_UNITS = "pathology_units";
+const CACHE_PATHOLOGY_PARAMETERS = "pathology_parameters";
+const CACHE_PATHOLOGY_TEST_TYPES = "pathology_test_types";
 
 // Helper to strip out undefined values before sending data to Firestore
 function removeUndefinedFields<T extends Record<string, any>>(obj: T): T {
@@ -36,6 +50,81 @@ function removeUndefinedFields<T extends Record<string, any>>(obj: T): T {
   });
 
   return cleaned as T;
+}
+
+/**
+ * Cache entries round-trip through localStorage as JSON, so on a cold page
+ * load the Date fields the getters build via `.toDate()` come back as ISO
+ * strings. This rebuilds them so a cache hit has the same shape as a fresh
+ * fetch. Catalogue items only carry createdAt/updatedAt as Dates.
+ */
+function reviveCatalogueDates<T extends { createdAt?: Date; updatedAt?: Date }>(
+  item: T,
+): T {
+  return {
+    ...item,
+    createdAt: toDateOrUndefined(item.createdAt),
+    updatedAt: toDateOrUndefined(item.updatedAt),
+  };
+}
+
+function toDateOrUndefined(value: unknown): Date | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (value instanceof Date) return value;
+  const parsed = new Date(value as string | number);
+
+  return Number.isNaN(parsed.getTime()) ? undefined : parsed;
+}
+
+/**
+ * Read a catalogue document's clinicId so an id-only write (update/delete)
+ * knows which clinic's cached list to drop. Returns undefined on a miss or
+ * read failure — the caller falls back to the current clinic.
+ */
+async function readDocClinicId(
+  collectionName: string,
+  id: string,
+): Promise<string | undefined> {
+  try {
+    const snap = await getDoc(doc(db, collectionName, id));
+
+    return snap.exists()
+      ? (snap.data().clinicId as string | undefined)
+      : undefined;
+  } catch (error) {
+    console.warn(
+      `Could not read ${collectionName}/${id} to resolve clinicId for cache invalidation:`,
+      error,
+    );
+
+    return undefined;
+  }
+}
+
+/**
+ * Drop the cached list for `entity` in every clinic a write could have
+ * touched. Falls back to the current clinic (single-clinic deployment) when
+ * no clinicId could be determined from the write or the document.
+ */
+function invalidateCatalogue(
+  entity: string,
+  ...clinicIds: Array<string | null | undefined>
+): void {
+  const targets = new Set<string>();
+
+  clinicIds.forEach((clinicId) => {
+    if (clinicId) targets.add(clinicId);
+  });
+
+  if (targets.size === 0) {
+    const fallback = resolveClinicId(undefined);
+
+    if (fallback) targets.add(fallback);
+  }
+
+  targets.forEach((clinicId) =>
+    cacheService.invalidateClinicList(entity, clinicId),
+  );
 }
 
 /**
@@ -199,6 +288,16 @@ export const pathologyService = {
     clinicId: string,
   ): Promise<PathologyCategory[]> {
     try {
+      const cached = cacheService.getClinicList<PathologyCategory>(
+        CACHE_PATHOLOGY_CATEGORIES,
+        clinicId,
+        reviveCatalogueDates,
+      );
+
+      // An empty array is deliberately NOT treated as a cache hit — see
+      // patientService.getPatientsByClinic for the same fix and rationale.
+      if (cached && cached.length > 0) return cached;
+
       const categoriesRef = collection(db, PATHOLOGY_CATEGORIES_COLLECTION);
       const constraints: any[] = [
         where("isActive", "==", true),
@@ -222,7 +321,15 @@ export const pathologyService = {
       });
 
       // Sort by name ascending in memory
-      return categories.sort((a, b) => a.name.localeCompare(b.name));
+      categories.sort((a, b) => a.name.localeCompare(b.name));
+
+      cacheService.setClinicList(
+        CACHE_PATHOLOGY_CATEGORIES,
+        clinicId,
+        categories,
+      );
+
+      return categories;
     } catch (error) {
       console.error("Error getting pathology categories by clinic:", error);
       throw error;
@@ -274,6 +381,8 @@ export const pathologyService = {
 
       const docRef = await addDoc(categoriesRef, data);
 
+      invalidateCatalogue(CACHE_PATHOLOGY_CATEGORIES, categoryData.clinicId);
+
       console.log("Pathology category created with ID:", docRef.id);
 
       return docRef.id;
@@ -293,6 +402,10 @@ export const pathologyService = {
     try {
       const docRef = doc(db, PATHOLOGY_CATEGORIES_COLLECTION, id);
       const now = Timestamp.now();
+      const existingClinicId = await readDocClinicId(
+        PATHOLOGY_CATEGORIES_COLLECTION,
+        id,
+      );
 
       const data = removeUndefinedFields({
         ...updates,
@@ -300,6 +413,12 @@ export const pathologyService = {
       });
 
       await updateDoc(docRef, data);
+
+      invalidateCatalogue(
+        CACHE_PATHOLOGY_CATEGORIES,
+        existingClinicId,
+        updates.clinicId,
+      );
 
       console.log("Pathology category updated successfully");
     } catch (error) {
@@ -315,11 +434,17 @@ export const pathologyService = {
     try {
       const docRef = doc(db, PATHOLOGY_CATEGORIES_COLLECTION, id);
       const now = Timestamp.now();
+      const clinicId = await readDocClinicId(
+        PATHOLOGY_CATEGORIES_COLLECTION,
+        id,
+      );
 
       await updateDoc(docRef, {
         isActive: false,
         updatedAt: now,
       });
+
+      invalidateCatalogue(CACHE_PATHOLOGY_CATEGORIES, clinicId);
 
       console.log("Pathology category deleted successfully");
     } catch (error) {
@@ -337,6 +462,16 @@ export const pathologyService = {
     clinicId: string,
   ): Promise<PathologyUnit[]> {
     try {
+      const cached = cacheService.getClinicList<PathologyUnit>(
+        CACHE_PATHOLOGY_UNITS,
+        clinicId,
+        reviveCatalogueDates,
+      );
+
+      // An empty array is deliberately NOT treated as a cache hit — see
+      // patientService.getPatientsByClinic for the same fix and rationale.
+      if (cached && cached.length > 0) return cached;
+
       const unitsRef = collection(db, PATHOLOGY_UNITS_COLLECTION);
       const constraints: any[] = [
         where("isActive", "==", true),
@@ -360,7 +495,11 @@ export const pathologyService = {
       });
 
       // Sort by name ascending in memory
-      return units.sort((a, b) => a.name.localeCompare(b.name));
+      units.sort((a, b) => a.name.localeCompare(b.name));
+
+      cacheService.setClinicList(CACHE_PATHOLOGY_UNITS, clinicId, units);
+
+      return units;
     } catch (error) {
       console.error("Error getting pathology units by clinic:", error);
       throw error;
@@ -412,6 +551,8 @@ export const pathologyService = {
 
       const docRef = await addDoc(unitsRef, data);
 
+      invalidateCatalogue(CACHE_PATHOLOGY_UNITS, unitData.clinicId);
+
       console.log("Pathology unit created with ID:", docRef.id);
 
       return docRef.id;
@@ -431,6 +572,10 @@ export const pathologyService = {
     try {
       const docRef = doc(db, PATHOLOGY_UNITS_COLLECTION, id);
       const now = Timestamp.now();
+      const existingClinicId = await readDocClinicId(
+        PATHOLOGY_UNITS_COLLECTION,
+        id,
+      );
 
       const data = removeUndefinedFields({
         ...updates,
@@ -438,6 +583,12 @@ export const pathologyService = {
       });
 
       await updateDoc(docRef, data);
+
+      invalidateCatalogue(
+        CACHE_PATHOLOGY_UNITS,
+        existingClinicId,
+        updates.clinicId,
+      );
 
       console.log("Pathology unit updated successfully");
     } catch (error) {
@@ -453,11 +604,14 @@ export const pathologyService = {
     try {
       const docRef = doc(db, PATHOLOGY_UNITS_COLLECTION, id);
       const now = Timestamp.now();
+      const clinicId = await readDocClinicId(PATHOLOGY_UNITS_COLLECTION, id);
 
       await updateDoc(docRef, {
         isActive: false,
         updatedAt: now,
       });
+
+      invalidateCatalogue(CACHE_PATHOLOGY_UNITS, clinicId);
 
       console.log("Pathology unit deleted successfully");
     } catch (error) {
@@ -475,6 +629,16 @@ export const pathologyService = {
     clinicId: string,
   ): Promise<PathologyParameter[]> {
     try {
+      const cached = cacheService.getClinicList<PathologyParameter>(
+        CACHE_PATHOLOGY_PARAMETERS,
+        clinicId,
+        reviveCatalogueDates,
+      );
+
+      // An empty array is deliberately NOT treated as a cache hit — see
+      // patientService.getPatientsByClinic for the same fix and rationale.
+      if (cached && cached.length > 0) return cached;
+
       const parametersRef = collection(db, PATHOLOGY_PARAMETERS_COLLECTION);
       const constraints: any[] = [
         where("isActive", "==", true),
@@ -498,7 +662,15 @@ export const pathologyService = {
       });
 
       // Sort by name ascending in memory
-      return parameters.sort((a, b) => a.name.localeCompare(b.name));
+      parameters.sort((a, b) => a.name.localeCompare(b.name));
+
+      cacheService.setClinicList(
+        CACHE_PATHOLOGY_PARAMETERS,
+        clinicId,
+        parameters,
+      );
+
+      return parameters;
     } catch (error) {
       console.error("Error getting pathology parameters by clinic:", error);
       throw error;
@@ -550,6 +722,8 @@ export const pathologyService = {
 
       const docRef = await addDoc(parametersRef, data);
 
+      invalidateCatalogue(CACHE_PATHOLOGY_PARAMETERS, parameterData.clinicId);
+
       console.log("Pathology parameter created with ID:", docRef.id);
 
       return docRef.id;
@@ -571,6 +745,10 @@ export const pathologyService = {
     try {
       const docRef = doc(db, PATHOLOGY_PARAMETERS_COLLECTION, id);
       const now = Timestamp.now();
+      const existingClinicId = await readDocClinicId(
+        PATHOLOGY_PARAMETERS_COLLECTION,
+        id,
+      );
 
       const data = removeUndefinedFields({
         ...updates,
@@ -578,6 +756,12 @@ export const pathologyService = {
       });
 
       await updateDoc(docRef, data);
+
+      invalidateCatalogue(
+        CACHE_PATHOLOGY_PARAMETERS,
+        existingClinicId,
+        updates.clinicId,
+      );
 
       console.log("Pathology parameter updated successfully");
     } catch (error) {
@@ -593,11 +777,17 @@ export const pathologyService = {
     try {
       const docRef = doc(db, PATHOLOGY_PARAMETERS_COLLECTION, id);
       const now = Timestamp.now();
+      const clinicId = await readDocClinicId(
+        PATHOLOGY_PARAMETERS_COLLECTION,
+        id,
+      );
 
       await updateDoc(docRef, {
         isActive: false,
         updatedAt: now,
       });
+
+      invalidateCatalogue(CACHE_PATHOLOGY_PARAMETERS, clinicId);
 
       console.log("Pathology parameter deleted successfully");
     } catch (error) {
@@ -615,6 +805,16 @@ export const pathologyService = {
     clinicId: string,
   ): Promise<PathologyTestType[]> {
     try {
+      const cached = cacheService.getClinicList<PathologyTestType>(
+        CACHE_PATHOLOGY_TEST_TYPES,
+        clinicId,
+        reviveCatalogueDates,
+      );
+
+      // An empty array is deliberately NOT treated as a cache hit — see
+      // patientService.getPatientsByClinic for the same fix and rationale.
+      if (cached && cached.length > 0) return cached;
+
       const testTypesRef = collection(db, PATHOLOGY_TEST_TYPES_COLLECTION);
       const constraints: any[] = [
         where("isActive", "==", true),
@@ -638,7 +838,15 @@ export const pathologyService = {
       });
 
       // Sort by name ascending in memory
-      return testTypes.sort((a, b) => a.name.localeCompare(b.name));
+      testTypes.sort((a, b) => a.name.localeCompare(b.name));
+
+      cacheService.setClinicList(
+        CACHE_PATHOLOGY_TEST_TYPES,
+        clinicId,
+        testTypes,
+      );
+
+      return testTypes;
     } catch (error) {
       console.error("Error getting pathology test types by clinic:", error);
       throw error;
@@ -690,6 +898,8 @@ export const pathologyService = {
 
       const docRef = await addDoc(testTypesRef, data);
 
+      invalidateCatalogue(CACHE_PATHOLOGY_TEST_TYPES, testTypeData.clinicId);
+
       console.log("Pathology test type created with ID:", docRef.id);
 
       return docRef.id;
@@ -709,6 +919,10 @@ export const pathologyService = {
     try {
       const docRef = doc(db, PATHOLOGY_TEST_TYPES_COLLECTION, id);
       const now = Timestamp.now();
+      const existingClinicId = await readDocClinicId(
+        PATHOLOGY_TEST_TYPES_COLLECTION,
+        id,
+      );
 
       const data = removeUndefinedFields({
         ...updates,
@@ -716,6 +930,12 @@ export const pathologyService = {
       });
 
       await updateDoc(docRef, data);
+
+      invalidateCatalogue(
+        CACHE_PATHOLOGY_TEST_TYPES,
+        existingClinicId,
+        updates.clinicId,
+      );
 
       console.log("Pathology test type updated successfully");
     } catch (error) {
@@ -731,11 +951,17 @@ export const pathologyService = {
     try {
       const docRef = doc(db, PATHOLOGY_TEST_TYPES_COLLECTION, id);
       const now = Timestamp.now();
+      const clinicId = await readDocClinicId(
+        PATHOLOGY_TEST_TYPES_COLLECTION,
+        id,
+      );
 
       await updateDoc(docRef, {
         isActive: false,
         updatedAt: now,
       });
+
+      invalidateCatalogue(CACHE_PATHOLOGY_TEST_TYPES, clinicId);
 
       console.log("Pathology test type deleted successfully");
     } catch (error) {

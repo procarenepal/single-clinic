@@ -1,12 +1,9 @@
 import {
   collection,
   doc,
-  getDoc,
   getDocs,
-  updateDoc,
   query,
   where,
-  addDoc,
   orderBy,
   Timestamp,
   increment,
@@ -512,42 +509,16 @@ class ReferralCommissionService {
    * nets it (see commissionClawbackCore). Never throws: the reversal that
    * called this is already durable, and a failure here is loud, not fatal.
    */
-  private async recordClawback(
-    original: object,
-    originalId: string,
-    owedBack?: number,
-    reason?: string,
-  ): Promise<void> {
-    try {
-      const now = new Date();
-      const clawback = buildClawbackRecord(
-        original,
-        originalId,
-        auth.currentUser?.uid || "system",
-        now,
-        reason,
-        owedBack,
-      );
-
-      if (!clawback) return;
-
-      await addDoc(collection(db, this.collectionName), {
-        ...clawback,
-        createdAt: Timestamp.fromDate(now),
-        updatedAt: Timestamp.fromDate(now),
-      });
-    } catch (error) {
-      console.error(
-        "Referral commission " +
-          originalId +
-          " reversed but its paid-out portion could not be recorded as owed back:",
-        error,
-      );
-    }
-  }
-
   /**
-   * Update commission status (for cancelling commissions)
+   * Set a commission's status, reverting the partner's balances if
+   * cancelling. The counter adjustment, the status update, and (if
+   * anything had been paid out) the clawback record are all one Firestore
+   * transaction — previously three separate writes, so a failure partway
+   * through (the clawback `addDoc` used to be wrapped in its own try/catch
+   * and swallowed) could leave the counter permanently decremented with no
+   * corresponding record change, or a cancelled commission with no
+   * clawback ever recorded for money already paid out. Atomicity means a
+   * failure now rolls back everything instead of silently diverging.
    */
   async updateCommissionStatus(
     commissionId: string,
@@ -555,35 +526,74 @@ class ReferralCommissionService {
   ): Promise<void> {
     try {
       const docRef = doc(db, this.collectionName, commissionId);
-      const commissionDoc = await getDoc(docRef);
-      
-      if (!commissionDoc.exists()) {
-        throw new Error("Commission not found");
-      }
-      
-      const commissionData = commissionDoc.data() as ReferralCommission;
-      
-      const cancelling =
-        status === "cancelled" && commissionData.status !== "cancelled";
+      let committed: {
+        data: ReferralCommission;
+        cancelling: boolean;
+      } | null = null;
 
-      if (cancelling) {
-        // Balance drops by the WHOLE amount: the unpaid part is no longer
-        // owed, and the paid part is now owed back (carried by the clawback
-        // below). See commissionClawbackCore.
-        const delta = cancellationCounterDeltas(commissionData);
-        const partnerRef = doc(db, "referralPartners", commissionData.partnerId);
+      await runTransaction(db, async (transaction) => {
+        const commissionDoc = await transaction.get(docRef);
 
-        await updateDoc(partnerRef, {
-          totalCommissionEarned: increment(delta.earned),
-          totalCommissionBalance: increment(delta.balance),
-          updatedAt: Timestamp.now(),
+        if (!commissionDoc.exists()) {
+          throw new Error("Commission not found");
+        }
+
+        const commissionData = commissionDoc.data() as ReferralCommission;
+        const cancelling =
+          status === "cancelled" && commissionData.status !== "cancelled";
+
+        if (cancelling) {
+          // Balance drops by the WHOLE amount: the unpaid part is no
+          // longer owed, and the paid part is now owed back (carried by
+          // the clawback below). See commissionClawbackCore.
+          const delta = cancellationCounterDeltas(commissionData);
+          const partnerRef = doc(
+            db,
+            "referralPartners",
+            commissionData.partnerId,
+          );
+
+          transaction.update(partnerRef, {
+            totalCommissionEarned: increment(delta.earned),
+            totalCommissionBalance: increment(delta.balance),
+            updatedAt: Timestamp.now(),
+          });
+        }
+
+        transaction.update(docRef, {
+          status,
+          updatedAt: Timestamp.fromDate(new Date()),
         });
-      }
 
-      await updateDoc(docRef, {
-        status,
-        updatedAt: Timestamp.fromDate(new Date()),
+        if (cancelling) {
+          const now = new Date();
+          const clawback = buildClawbackRecord(
+            commissionData,
+            commissionId,
+            auth.currentUser?.uid || "system",
+            now,
+          );
+
+          if (clawback) {
+            const clawbackRef = doc(collection(db, this.collectionName));
+
+            transaction.set(clawbackRef, {
+              ...clawback,
+              createdAt: Timestamp.fromDate(now),
+              updatedAt: Timestamp.fromDate(now),
+            });
+          }
+        }
+
+        committed = { data: commissionData, cancelling };
       });
+
+      if (!committed) return;
+
+      const { data: commissionData, cancelling } = committed as {
+        data: ReferralCommission;
+        cancelling: boolean;
+      };
 
       if (cancelling) {
         await auditLogService.logCommissionEvent({
@@ -598,8 +608,6 @@ class ReferralCommissionService {
           amount: commissionData.commissionAmount,
           billingId: commissionData.billingId,
         });
-
-        await this.recordClawback(commissionData, commissionId);
       }
     } catch (error) {
       console.error("Error updating referral commission status:", error);
@@ -612,7 +620,9 @@ class ReferralCommissionService {
    * partial package refund) rather than fully cancelling it. Never reduces
    * below what has already been paid on it; the reversed share that had
    * already been paid out is recorded as owed back (a clawback, see
-   * commissionClawbackCore).
+   * commissionClawbackCore). One transaction for the counter adjustment,
+   * the record update, and any clawback — see updateCommissionStatus's doc
+   * comment for why.
    */
   async reduceCommissionAmount(
     commissionId: string,
@@ -621,36 +631,75 @@ class ReferralCommissionService {
     if (reduceByAmount <= 0) return;
     try {
       const docRef = doc(db, this.collectionName, commissionId);
-      const commissionDoc = await getDoc(docRef);
+      let committed: { data: ReferralCommission } | null = null;
 
-      if (!commissionDoc.exists()) {
-        throw new Error("Commission not found");
-      }
+      await runTransaction(db, async (transaction) => {
+        const commissionDoc = await transaction.get(docRef);
 
-      const commissionData = commissionDoc.data() as ReferralCommission;
+        if (!commissionDoc.exists()) {
+          throw new Error("Commission not found");
+        }
 
-      if (commissionData.status === "cancelled") return;
+        const commissionData = commissionDoc.data() as ReferralCommission;
 
-      const plan = partialReversalPlan(commissionData, reduceByAmount);
+        if (commissionData.status === "cancelled") return;
 
-      if (!plan) return;
+        const plan = partialReversalPlan(commissionData, reduceByAmount);
 
-      const partnerRef = doc(db, "referralPartners", commissionData.partnerId);
+        if (!plan) return;
 
-      await updateDoc(partnerRef, {
-        totalCommissionEarned: increment(plan.earnedDelta),
-        totalCommissionBalance: increment(plan.balanceDelta),
-        updatedAt: Timestamp.now(),
+        const partnerRef = doc(
+          db,
+          "referralPartners",
+          commissionData.partnerId,
+        );
+
+        transaction.update(partnerRef, {
+          totalCommissionEarned: increment(plan.earnedDelta),
+          totalCommissionBalance: increment(plan.balanceDelta),
+          updatedAt: Timestamp.now(),
+        });
+
+        // The paid share of the reversed part moves onto the clawback
+        // below, so a later full cancel cannot claw it back a second time.
+        transaction.update(docRef, {
+          commissionAmount: plan.newCommissionAmount,
+          paidAmount: plan.newPaidAmount,
+          status: plan.newStatus,
+          updatedAt: Timestamp.fromDate(new Date()),
+        });
+
+        // The reversed share that had already been paid out is owed back.
+        if (plan.overpaid > 0) {
+          const now = new Date();
+          const clawback = buildClawbackRecord(
+            commissionData,
+            commissionId,
+            auth.currentUser?.uid || "system",
+            now,
+            "Invoice partially reversed after this commission was paid out",
+            plan.overpaid,
+          );
+
+          if (clawback) {
+            const clawbackRef = doc(collection(db, this.collectionName));
+
+            transaction.set(clawbackRef, {
+              ...clawback,
+              createdAt: Timestamp.fromDate(now),
+              updatedAt: Timestamp.fromDate(now),
+            });
+          }
+        }
+
+        committed = { data: commissionData };
       });
 
-      // The paid share of the reversed part moves onto the clawback below,
-      // so a later full cancel cannot claw it back a second time.
-      await updateDoc(docRef, {
-        commissionAmount: plan.newCommissionAmount,
-        paidAmount: plan.newPaidAmount,
-        status: plan.newStatus,
-        updatedAt: Timestamp.fromDate(new Date()),
-      });
+      if (!committed) return;
+
+      const { data: commissionData } = committed as {
+        data: ReferralCommission;
+      };
 
       await auditLogService.logCommissionEvent({
         performedBy: auth.currentUser?.uid || "system",
@@ -664,16 +713,6 @@ class ReferralCommissionService {
         amount: reduceByAmount,
         billingId: commissionData.billingId,
       });
-
-      // The reversed share that had already been paid out is owed back.
-      if (plan.overpaid > 0) {
-        await this.recordClawback(
-          commissionData,
-          commissionId,
-          plan.overpaid,
-          "Invoice partially reversed after this commission was paid out",
-        );
-      }
     } catch (error) {
       console.error("Error reducing referral commission amount:", error);
       throw error;

@@ -47,6 +47,8 @@ function mapPatientPackageDoc(docSnap: any): PatientPackage {
     updatedAt: data.updatedAt?.toDate() || new Date(),
     expiresAt,
     refundedAt: data.refundedAt?.toDate?.(),
+    nextVisitDate: data.nextVisitDate?.toDate?.(),
+    refundClaimedAt: data.refundClaimedAt?.toDate?.(),
     sessionHistory: data.sessionHistory?.map((h: any) => ({
       ...h,
       consumedAt:
@@ -280,6 +282,23 @@ export const patientPackageService = {
       appointmentId: string;
       clinicianId?: string;
       clinicianName?: string;
+      /**
+       * The authenticated user actually making this write — required by
+       * Firestore rules on walletTransactions/audit_logs, which bind
+       * createdBy/performedBy to request.auth.uid ("a client cannot
+       * attribute a cash movement to 'system' or to someone else," per
+       * firestore.rules). This is NOT always clinicianId: front-office
+       * checkout happens to pass the logged-in user as clinicianId too
+       * (same person), but logStandaloneSession lets a staff member log a
+       * session on behalf of a DIFFERENT clinician who isn't at the
+       * keyboard — there, clinicianId and the actual signed-in actor
+       * genuinely differ, and using clinicianId for both silently failed
+       * every wallet deduction and audit log write with "Missing or
+       * insufficient permissions." Falls back to clinicianId so the
+       * existing front-office call sites (which don't pass this) keep
+       * working unchanged.
+       */
+      performedBy?: string;
     },
   ): Promise<void> {
     try {
@@ -377,7 +396,9 @@ export const patientPackageService = {
                 // wallet transaction (Transaction.set() invalid data error).
                 id,
                 `Consumed 1 session of ${data.packageName} (Ticket #${currentUsed + 1})`,
-                auditData?.clinicianId || "system",
+                // Must be the signed-in user, not the clinicianId — see the
+                // performedBy doc comment on this function's auditData param.
+                auditData?.performedBy || auditData?.clinicianId || "system",
                 "package",
               );
               deductedSessionCost = sessionCost;
@@ -453,7 +474,7 @@ export const patientPackageService = {
         });
 
         await auditLogService.logPackageSessionEvent({
-          performedBy: auditData?.clinicianId || "system",
+          performedBy: auditData?.performedBy || auditData?.clinicianId || "system",
           clinicId: data.clinicId,
           branchId: data.branchId,
           packageId: id,
@@ -550,6 +571,7 @@ export const patientPackageService = {
       appointmentId,
       clinicianId: clinician.id,
       clinicianName: clinician.name,
+      performedBy: createdBy,
     });
 
     try {
@@ -644,6 +666,44 @@ export const patientPackageService = {
   },
 
   /**
+   * Set (or clear) when the package's next pending session is expected.
+   * Staff-driven, not automatic — only they know when the patient is
+   * actually coming back, so this is never inferred from consumeSession
+   * itself. Pass `date: null` to clear it (e.g. after the next session is
+   * consumed and no further date has been scheduled yet).
+   */
+  async setNextVisitDate(
+    id: string,
+    date: Date | null,
+    updatedBy: string,
+  ): Promise<void> {
+    const docRef = doc(db, PATIENT_PACKAGES_COLLECTION, id);
+    const docSnap = await getDoc(docRef);
+
+    if (!docSnap.exists()) throw new Error("Package not found");
+
+    const data = docSnap.data() as PatientPackage;
+
+    await updateDoc(docRef, {
+      nextVisitDate: date ? Timestamp.fromDate(date) : null,
+      updatedAt: Timestamp.now(),
+    });
+
+    await auditLogService.logPackageSessionEvent({
+      performedBy: updatedBy,
+      clinicId: data.clinicId,
+      branchId: data.branchId,
+      packageId: id,
+      packageName: data.packageName,
+      patientId: data.patientId,
+      action: date ? "next_visit_scheduled" : "next_visit_cleared",
+      details: {
+        nextVisitDate: date ? date.toISOString() : null,
+      },
+    });
+  },
+
+  /**
    * Refund the value of unused sessions back to the patient's wallet and
    * close the package out so it can't be consumed further. The original
    * sale invoice is deliberately left untouched — the package's value was
@@ -656,7 +716,19 @@ export const patientPackageService = {
     refundAmount: number,
     reason: string,
     createdBy: string,
-  ): Promise<void> {
+    /**
+     * How the refund is actually being given back. "wallet" (the default,
+     * preserved for any caller that omits this) credits the patient's
+     * wallet exactly as this function always did before — spendable store
+     * credit, not cash in hand. Any other value (cash/card/other) means
+     * staff handed the money back directly outside the app, so the wallet
+     * is deliberately NOT credited — crediting it too would pay the patient
+     * twice. Pure reporting metadata otherwise: never sent to IRD/CBMS (see
+     * billingLifecycleCore.creditNoteDocumentTail), feeds Cash Collection
+     * via the credit note issued below.
+     */
+    refundMethod?: string,
+  ): Promise<{ walletAdjustmentFailed: boolean }> {
     try {
       const docRef = doc(db, PATIENT_PACKAGES_COLLECTION, id);
       const docSnap = await getDoc(docRef);
@@ -684,9 +756,15 @@ export const patientPackageService = {
       // trusted outright — previously an arbitrary amount unrelated to the
       // actual unused-session value could be typed in and refunded.
       const totalSessions = data.totalSessions || 0;
-      // Used below to reverse only a PROPORTIONAL share of the commission
-      // earned on the original sale — falls back to unusedSessions/totalSessions
-      // when the package's original wallet value can't be read.
+      // The ratio BOTH the commission reversal AND the IRD credit note
+      // (issuePartialCreditNote, below) scale the ORIGINAL INVOICE by —
+      // must stay purely session-count-based. TreatmentPackage.walletCreditAmount
+      // is only "usually" the same as its price (own doc comment) — a
+      // promotional package can set the wallet credit to a genuinely
+      // different number than what's actually billed/taxed on the invoice.
+      // Computing this ratio from the WALLET amount and then applying it
+      // to scale the INVOICE's stored totals was only correct by
+      // coincidence, whenever the two happened to match.
       let commissionReversalRatio =
         totalSessions > 0 ? unusedSessions / totalSessions : 1;
 
@@ -705,22 +783,121 @@ export const patientPackageService = {
             );
           }
 
-          if (walletCreditAmount > 0) {
-            commissionReversalRatio = refundAmount / walletCreditAmount;
+          // Scale the session-count ratio down only by how much of the
+          // unused sessions' own maximum was actually refunded — both
+          // sides of this second fraction are wallet-amount units, so it
+          // never mixes in the invoice's (possibly different) amount the
+          // way dividing refundAmount straight into walletCreditAmount did.
+          if (maxRefund > 0) {
+            commissionReversalRatio =
+              (unusedSessions / totalSessions) * (refundAmount / maxRefund);
           }
         }
       }
 
-      const { walletService } = await import("./walletService");
+      // Close the gap between everything read/computed above and the first
+      // money-moving step below with one atomic check-and-claim — re-read
+      // the package fresh and confirm neither its usedSessions (what the
+      // ratio/maxRefund above were computed from) nor its status have
+      // changed since the read at the top of this function, then
+      // immediately claim it, before any wallet/commission/credit-note
+      // side effect runs. Without this: (a) a concurrent consumeSession on
+      // the same package could legitimately consume a session in between,
+      // making the refund amount/ratio computed above stale — over-
+      // refunding, reversing too much commission, and filing a credit note
+      // at the wrong ratio; or (b) two overlapping refundUnusedSessions
+      // calls (double-click, two tabs) could both pass the plain checks
+      // above and both apply their own wallet deduction/commission
+      // reversal/credit note for the same unused sessions. Mirrors
+      // consumeSession's own transactional re-check, added there after an
+      // identical class of race was found. The claim uses its own field
+      // (refundClaimedAt), not refundedAt itself — packageRefundFieldsAreSane
+      // requires refundedAt to be set together with status:"refunded" and
+      // the final refundedAmount/refundReason/refundedSessions in ONE
+      // write, so a separate early write to refundedAt alone would be
+      // rejected by the rules, and would also permanently freeze those
+      // other fields before the real values are known. The claim expires
+      // after a short window so a call that dies mid-flight (network
+      // error, closed tab) doesn't permanently strand the package.
+      const usedSessionsAtRead = data.usedSessions || 0;
+      const REFUND_CLAIM_TTL_MS = 60_000;
 
-      await walletService.refundFunds(
-        data.patientId,
-        data.clinicId,
-        refundAmount,
-        id,
-        `Refund for ${unusedSessions} unused session(s) of ${data.packageName}. Reason: ${reason}`,
-        createdBy,
-      );
+      await runTransaction(db, async (transaction) => {
+        const freshSnap = await transaction.get(docRef);
+
+        if (!freshSnap.exists()) throw new Error("Package not found");
+
+        const fresh = freshSnap.data() as any;
+
+        if (fresh.status === "refunded") {
+          throw new Error("This package has already been refunded.");
+        }
+
+        const claimedAt: Date | undefined = fresh.refundClaimedAt?.toDate?.();
+        const claimIsLive =
+          claimedAt && Date.now() - claimedAt.getTime() < REFUND_CLAIM_TTL_MS;
+
+        if (claimIsLive) {
+          throw new Error(
+            "Another refund is already being processed for this package. Please wait a moment and try again.",
+          );
+        }
+
+        if ((fresh.usedSessions || 0) !== usedSessionsAtRead) {
+          throw new Error(
+            "This package changed since the refund amount was calculated (a session may have just been used). Please re-open the refund dialog and try again.",
+          );
+        }
+
+        transaction.update(docRef, { refundClaimedAt: Timestamp.now() });
+      });
+
+      const method = refundMethod || "wallet";
+      let walletAdjustmentFailed = false;
+
+      // The FULL package value was credited to the wallet upfront at sale
+      // (SellPackageModal.addFunds credits walletCreditAmount in full;
+      // consumeSession only deducts as sessions are actually used) — so
+      // the unused portion being refunded here is ALREADY sitting in the
+      // wallet balance as spendable credit, not held anywhere separate.
+      //   - "wallet" method: no-op on the balance — it's already there;
+      //     this refund just formally closes the package out so it can't
+      //     be drawn down further. (Previously called refundFunds here
+      //     too, which ADDED the amount a second time — a real bug,
+      //     confirmed against live data: every "wallet"-method refund had
+      //     silently doubled the patient's balance.)
+      //   - any other method (cash/card/other): the money is being handed
+      //     back a DIFFERENT way, so the matching wallet credit must be
+      //     REMOVED here, or the patient keeps it on top of the
+      //     cash/card refund.
+      if (method !== "wallet") {
+        try {
+          const { walletService } = await import("./walletService");
+
+          await walletService.deductFunds(
+            data.patientId,
+            data.clinicId,
+            refundAmount,
+            id,
+            `Wallet credit removed — ${unusedSessions} unused session(s) of ${data.packageName} refunded via ${method} instead. Reason: ${reason}`,
+            createdBy,
+            "package",
+          );
+        } catch (walletCorrectionError) {
+          // Best-effort: the refund itself (cash/card already handed over
+          // in real life) must not be blocked by this reconciliation step
+          // — the wallet is one fungible pool, not escrowed per package,
+          // so a patient who already spent some of this reserved value
+          // elsewhere can leave insufficient balance to fully claw back.
+          // Surfaced to the caller via the return value so the UI can
+          // warn staff rather than silently under-correcting.
+          console.error(
+            "Could not remove the matching wallet credit after a non-wallet package refund — the patient's wallet balance may still show this value as spendable:",
+            walletCorrectionError,
+          );
+          walletAdjustmentFailed = true;
+        }
+      }
 
       // Reverse the PROPORTIONAL share of commission earned on the original
       // package-sale invoice — every other cancellation/refund path in the
@@ -764,9 +941,13 @@ export const patientPackageService = {
             commissionReversalRatio,
             `Refund for ${unusedSessions} unused session(s) of ${data.packageName}. Reason: ${reason}`,
             createdBy,
-            // The wallet was credited for the exact refund amount above;
-            // the credit note's own wallet refund would pay it twice.
-            { refundWallet: false },
+            {
+              // The wallet was credited for the exact refund amount above
+              // (when method === "wallet"); the credit note's own wallet
+              // refund would pay it twice either way, so always false here.
+              refundWallet: false,
+              refundMethod: method,
+            },
           );
         } catch (creditNoteError) {
           console.error(
@@ -782,6 +963,7 @@ export const patientPackageService = {
         refundedAmount: refundAmount,
         refundReason: reason,
         refundedSessions: unusedSessions,
+        refundMethod: method,
         updatedAt: Timestamp.now(),
       });
 
@@ -793,8 +975,16 @@ export const patientPackageService = {
         packageName: data.packageName,
         patientId: data.patientId,
         action: "refunded",
-        details: { refundAmount, refundedSessions: unusedSessions, reason },
+        details: {
+          refundAmount,
+          refundedSessions: unusedSessions,
+          reason,
+          refundMethod: method,
+          walletAdjustmentFailed,
+        },
       });
+
+      return { walletAdjustmentFailed };
     } catch (error) {
       console.error("Error refunding unused sessions:", error);
       throw error;

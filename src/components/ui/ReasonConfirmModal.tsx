@@ -3,6 +3,8 @@ import React, { useState, useEffect } from "react";
 import { Modal, ModalContent, ModalHeader, ModalBody, ModalFooter } from "./modal";
 import { Button } from "./button";
 
+import { REFUND_METHOD_OPTIONS } from "@/components/billing/ItemizedCreditNoteModal";
+
 interface ReasonConfirmModalProps {
   isOpen: boolean;
   title: string;
@@ -12,7 +14,18 @@ interface ReasonConfirmModalProps {
   confirmColor?: "primary" | "danger";
   isSubmitting?: boolean;
   onClose: () => void;
-  onConfirm: (reason: string) => void;
+  onConfirm: (reason: string, refundMethod?: string) => void;
+  /**
+   * Show the Refund Method selector (same options/meaning as
+   * ItemizedCreditNoteModal's — pure reporting metadata, never sent to
+   * IRD/CBMS) before the reason field. Pass the invoice's own paidAmount;
+   * the question is skipped entirely when it's 0 — nothing was ever
+   * collected, so there's nothing to ask how it was given back. Used by
+   * Cancel Invoice (cancelling an already-paid invoice is possible — see
+   * appointmentBillingService.cancelBilling); omit for callers unrelated
+   * to billing (e.g. front-office-desk's hold-reason flow).
+   */
+  refundablePaidAmount?: number;
 }
 
 /**
@@ -29,11 +42,18 @@ export function ReasonConfirmModal({
   isSubmitting,
   onClose,
   onConfirm,
+  refundablePaidAmount,
 }: ReasonConfirmModalProps) {
   const [reason, setReason] = useState("");
+  const [refundMethod, setRefundMethod] = useState("cash");
+
+  const hasPayment = (refundablePaidAmount || 0) > 0;
 
   useEffect(() => {
-    if (isOpen) setReason("");
+    if (isOpen) {
+      setReason("");
+      setRefundMethod("cash");
+    }
   }, [isOpen]);
 
   return (
@@ -46,6 +66,26 @@ export function ReasonConfirmModal({
               {description}
             </p>
           )}
+
+          {hasPayment && (
+            <>
+              <label className="block text-[12px] font-medium text-[rgb(var(--color-text))] mb-1">
+                Refund Method <span className="text-danger">*</span>
+              </label>
+              <select
+                className="w-full h-9 px-3 text-[13px] rounded border border-[rgb(var(--color-border))] bg-[rgb(var(--color-surface))] text-[rgb(var(--color-text))] focus:outline-none focus:ring-2 focus:ring-primary/40 mb-3"
+                value={refundMethod}
+                onChange={(e) => setRefundMethod(e.target.value)}
+              >
+                {REFUND_METHOD_OPTIONS.map((opt) => (
+                  <option key={opt.key} value={opt.key}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            </>
+          )}
+
           <label className="block text-[12px] font-medium text-[rgb(var(--color-text))] mb-1">
             {reasonLabel} <span className="text-danger">*</span>
           </label>
@@ -65,7 +105,9 @@ export function ReasonConfirmModal({
             color={confirmColor}
             isDisabled={!reason.trim()}
             isLoading={isSubmitting}
-            onPress={() => onConfirm(reason.trim())}
+            onPress={() =>
+              onConfirm(reason.trim(), hasPayment ? refundMethod : undefined)
+            }
           >
             {confirmText}
           </Button>

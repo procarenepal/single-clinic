@@ -430,3 +430,155 @@ describe("Pathology referring-doctor commission base (bug fix)", () => {
     expect(result).toBe(250);
   });
 });
+
+// ═══════════════════════════════════════════════════════════════════════════
+// 6. updateCommissionStatus / reduceCommissionAmount now run as ONE
+//    transaction (counter + record + any clawback) instead of 2-3 separate
+//    non-atomic writes — a failure partway through used to leave the
+//    clinician's counter permanently decremented with no corresponding
+//    record change, or a cancelled commission with no clawback ever
+//    recorded (the clawback addDoc was wrapped in its own swallowed
+//    try/catch). These tests pin the write order (counter, then record,
+//    then clawback) the transaction now produces for every one of the 4
+//    commission services, and cover reduceCommissionAmount end-to-end —
+//    previously untested on all 4 services.
+// ═══════════════════════════════════════════════════════════════════════════
+describe("updateCommissionStatus — referralCommissionService (previously untested)", () => {
+  it("reverts partner balance and writes a clawback for the paid-out portion", async () => {
+    getDocMock.mockResolvedValueOnce({
+      exists: () => true,
+      data: () => ({
+        partnerId: "partner_1",
+        partnerName: "Acme Referrals",
+        clinicId: "clinic_1",
+        branchId: "branch_1",
+        billingId: "bill_1",
+        commissionAmount: 300,
+        paidAmount: 100,
+        status: "pending",
+      }),
+    });
+
+    await referralCommissionService.updateCommissionStatus("comm_1", "cancelled");
+
+    // Write order: counter revert first, then the record's own status update.
+    expect(updateDocMock).toHaveBeenCalledTimes(2);
+    const balanceRevert = updateDocMock.mock.calls[0][1];
+
+    expect(balanceRevert.totalCommissionEarned).toEqual({ __increment: -300 });
+    expect(balanceRevert.totalCommissionBalance).toEqual({ __increment: -300 });
+    expect(updateDocMock.mock.calls[1][1].status).toBe("cancelled");
+
+    // The 100 already paid out is owed back.
+    expect(addDocMock).toHaveBeenCalledTimes(1);
+    const clawback = addDocMock.mock.calls[0][1];
+
+    expect(clawback.commissionAmount).toBe(-100);
+    expect(clawback.clawbackOf).toBe("comm_1");
+    expect(clawback.partnerId).toBe("partner_1");
+  });
+
+  it("does NOT double-revert an already-cancelled commission", async () => {
+    getDocMock.mockResolvedValueOnce({
+      exists: () => true,
+      data: () => ({ partnerId: "partner_1", commissionAmount: 300, status: "cancelled" }),
+    });
+
+    await referralCommissionService.updateCommissionStatus("comm_1", "cancelled");
+
+    expect(updateDocMock).toHaveBeenCalledTimes(1);
+    expect(addDocMock).not.toHaveBeenCalled();
+  });
+});
+
+describe("reduceCommissionAmount — partial reversal, previously untested on any service", () => {
+  it("doctorCommissionService: reduces the counter and record by the requested amount, no clawback when nothing was paid", async () => {
+    getDocMock.mockResolvedValueOnce({
+      exists: () => true,
+      data: () => ({
+        doctorId: "doc_1",
+        doctorName: "Dr. A",
+        clinicId: "clinic_1",
+        branchId: "branch_1",
+        billingId: "bill_1",
+        commissionAmount: 1000,
+        paidAmount: 0,
+        status: "pending",
+      }),
+    });
+
+    await doctorCommissionService.reduceCommissionAmount("comm_1", 400);
+
+    expect(updateDocMock).toHaveBeenCalledTimes(2);
+    const counterUpdate = updateDocMock.mock.calls[0][1];
+
+    expect(counterUpdate.totalCommissionEarned).toEqual({ __increment: -400 });
+    expect(counterUpdate.totalCommissionBalance).toEqual({ __increment: -400 });
+
+    const recordUpdate = updateDocMock.mock.calls[1][1];
+
+    expect(recordUpdate.commissionAmount).toBe(600);
+    expect(recordUpdate.paidAmount).toBe(0);
+    expect(recordUpdate.status).toBe("pending");
+
+    // Nothing had been paid out, so there's nothing to claw back.
+    expect(addDocMock).not.toHaveBeenCalled();
+  });
+
+  it("staffCommissionService: moves the already-paid share of the reduction onto a clawback", async () => {
+    getDocMock.mockResolvedValueOnce({
+      exists: () => true,
+      data: () => ({
+        staffId: "staff_1",
+        staffName: "Staff A",
+        clinicId: "clinic_1",
+        branchId: "branch_1",
+        billingId: "bill_1",
+        commissionAmount: 1000,
+        paidAmount: 1000, // fully paid already
+        status: "paid",
+      }),
+    });
+
+    await staffCommissionService.reduceCommissionAmount("comm_1", 400);
+
+    const counterUpdate = updateDocMock.mock.calls[0][1];
+
+    // Balance/earned both drop by the whole requested reduction.
+    expect(counterUpdate.totalCommissionEarned).toEqual({ __increment: -400 });
+    expect(counterUpdate.totalCommissionBalance).toEqual({ __increment: -400 });
+
+    const recordUpdate = updateDocMock.mock.calls[1][1];
+
+    expect(recordUpdate.commissionAmount).toBe(600);
+    // The reduced 400 had already been paid out — it moves off paidAmount
+    // onto the clawback below, so a later full cancel can't claw it back twice.
+    expect(recordUpdate.paidAmount).toBe(600);
+
+    expect(addDocMock).toHaveBeenCalledTimes(1);
+    const clawback = addDocMock.mock.calls[0][1];
+
+    expect(clawback.commissionAmount).toBe(-400);
+    expect(clawback.clawbackOf).toBe("comm_1");
+  });
+
+  it("referralCommissionService: no-ops (no writes at all) on an already-cancelled commission", async () => {
+    getDocMock.mockResolvedValueOnce({
+      exists: () => true,
+      data: () => ({ partnerId: "partner_1", commissionAmount: 300, status: "cancelled" }),
+    });
+
+    await referralCommissionService.reduceCommissionAmount("comm_1", 100);
+
+    expect(updateDocMock).not.toHaveBeenCalled();
+    expect(addDocMock).not.toHaveBeenCalled();
+  });
+
+  it("is a no-op for a non-positive reduction amount (no transaction even opened)", async () => {
+    await staffCommissionService.reduceCommissionAmount("comm_1", 0);
+    await referralCommissionService.reduceCommissionAmount("comm_1", -5);
+
+    expect(getDocMock).not.toHaveBeenCalled();
+    expect(updateDocMock).not.toHaveBeenCalled();
+  });
+});

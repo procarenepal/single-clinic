@@ -48,10 +48,17 @@ public class CallerAuthorizationService {
     /**
      * Roles that are treated as clinic administrators, matching
      * firestore.rules' isSuperAdmin() so the two layers cannot disagree about
-     * who an administrator is.
+     * who an administrator is. firestore.rules' isSuperAdmin() matches only
+     * 'super-admin' and 'clinic-admin' — 'clinic-super-admin' used to be
+     * included here too, which actually contradicted this comment: that role
+     * would resolve to admin=true here (full ledger-admin rights: cancel,
+     * retry-sync, repoint source documents) while Firestore's own rules do
+     * not treat it as equivalent to super-admin. Dormant today — the role
+     * isn't in UserRole and isn't assignable through the current RBAC UI —
+     * but a genuine cross-layer mismatch if it's ever reintroduced.
      */
     private static final Set<String> ADMIN_ROLES =
-            Set.of("super-admin", "clinic-admin", "clinic-super-admin");
+            Set.of("super-admin", "clinic-admin");
 
     /**
      * The screens from which an invoice can be raised. Holding a permission for

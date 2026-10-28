@@ -611,6 +611,106 @@ export const userService = {
   },
 
   /**
+   * Permanently delete a user's login (Firebase Auth account, their
+   * `users/{uid}` doc, and their RBAC role assignments) via the
+   * deleteUserAccount Cloud Function. Unlike deactivateUser, this is NOT
+   * best-effort - if the Cloud Function call fails, nothing is deleted and
+   * the error propagates, since there's no local fallback flag for "this
+   * account no longer exists" the way `isActive` is for deactivation.
+   * Deliberately does not touch a linked doctors/experts clinical profile -
+   * see syncClinicalProfileActiveStatus's doc comment for why that's a
+   * separate record that should survive the login being removed.
+   * @param {string} userId - User ID
+   * @returns {Promise<void>}
+   */
+  async deleteUserAccount(userId: string): Promise<void> {
+    const existingUser = await this.getUserById(userId);
+
+    if (!existingUser) {
+      throw new Error("User not found");
+    }
+
+    try {
+      if (!auth.currentUser) {
+        throw new Error("No authenticated user found");
+      }
+
+      const idToken = await auth.currentUser.getIdToken();
+      const projectId = app.options.projectId;
+      const url = `https://us-central1-${projectId}.cloudfunctions.net/deleteUserAccount`;
+      const response = await fetch(url, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify({ userId }),
+      });
+
+      if (!response.ok) {
+        const body = await response.json().catch(() => ({}) as any);
+
+        throw new Error(
+          body.message || `Failed to delete account (${response.status})`,
+        );
+      }
+
+      try {
+        const { auditLogService } = await import("./auditLogService");
+
+        await auditLogService.logEvent(
+          "user_deleted",
+          existingUser.clinicId || "",
+          {
+            userId,
+            userEmail: existingUser.email,
+            userName: existingUser.displayName,
+            role: existingUser.role,
+          },
+          "success",
+          undefined,
+          {
+            branchId: existingUser.branchId,
+            targetUserId: userId,
+          },
+        );
+      } catch (logError) {
+        console.error("Failed to log user deletion event:", logError);
+      }
+    } catch (error) {
+      const errorMessage =
+        error instanceof Error ? error.message : "Unknown error";
+
+      console.error("Error deleting user:", error);
+
+      try {
+        const { auditLogService } = await import("./auditLogService");
+
+        await auditLogService.logEvent(
+          "operation_failed",
+          existingUser.clinicId || "",
+          {
+            operation: "user_deleted",
+            userId,
+            userEmail: existingUser.email,
+            userName: existingUser.displayName,
+          },
+          "failure",
+          errorMessage,
+          {
+            branchId: existingUser.branchId,
+            targetUserId: userId,
+          },
+        );
+      } catch (logError) {
+        console.error("Failed to log user deletion failure:", logError);
+      }
+
+      throw error;
+    }
+  },
+
+  /**
    * Activate a user
    * @param {string} userId - User ID
    * @returns {Promise<void>}

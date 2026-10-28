@@ -256,3 +256,59 @@ export const retryIrdSync = async (
     };
   }
 };
+
+/**
+ * Every IRD sync attempt ever made for this invoice — what the sync badge's
+ * single `responseCode` can't show: whether it's failed the same way
+ * repeatedly, or succeeded after earlier failures. Deliberately lighter
+ * than retryIrdSync's own javaInvoiceId resolution — this only reads, so it
+ * skips the clinic-settings/irdEnabled checks that only matter for
+ * attempting a NEW sync, and never backfills javaInvoiceId onto the record.
+ * Returns [] when the record has no ledger row yet (never filed) rather
+ * than throwing — "nothing to show" is a normal, expected state here.
+ */
+export const getIrdSyncHistory = async (
+  invoiceId: string,
+  invoiceType: "appointment" | "pathology" | "pharmacy",
+): Promise<Array<{ attemptAt: string; responseCode: string | null; success: boolean }>> => {
+  let invoiceData: any = null;
+
+  if (invoiceType === "appointment") {
+    const { appointmentBillingService } = await import(
+      "./appointmentBillingService"
+    );
+
+    invoiceData = await appointmentBillingService.getBillingById(invoiceId);
+  } else if (invoiceType === "pathology") {
+    const { pathologyBillingService } = await import(
+      "./pathologyBillingService"
+    );
+
+    invoiceData = await pathologyBillingService.getBillingById(invoiceId);
+  } else if (invoiceType === "pharmacy") {
+    const { pharmacyService } = await import("./pharmacyService");
+
+    invoiceData = await pharmacyService.getMedicinePurchaseById(invoiceId);
+  }
+
+  if (!invoiceData) return [];
+
+  const { billingApi } = await import("./api/billingApi");
+  let javaInvoiceId: number | undefined = invoiceData.javaInvoiceId;
+
+  if (!javaInvoiceId) {
+    const invoiceNumber =
+      invoiceType === "pharmacy"
+        ? invoiceData.purchaseNo
+        : invoiceData.invoiceNumber;
+    const ledgerRow = invoiceNumber
+      ? await billingApi.getInvoiceByNumber(invoiceNumber)
+      : null;
+
+    javaInvoiceId = ledgerRow?.id;
+  }
+
+  if (!javaInvoiceId) return [];
+
+  return billingApi.getSyncLog(javaInvoiceId);
+};

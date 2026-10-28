@@ -43,6 +43,7 @@ import { AgingTag } from "@/components/billing/AgingTag";
 import { appointmentBillingService } from "@/services/appointmentBillingService";
 import { isCommissionOnlyLine } from "@/services/core/visitChargeCore";
 import { usePaymentIdempotencyKey } from "@/hooks/usePaymentIdempotencyKey";
+import { useUrlState } from "@/hooks/useUrlState";
 import { getPatientOutstandingSummary } from "@/utils/patientOutstanding";
 import { formatLocalDate, parseLocalDate } from "@/utils/localDate";
 import {
@@ -440,9 +441,14 @@ export default function AppointmentBillingPage() {
   // States
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
-  const [searchQuery, setSearchQuery] = useState("");
+  // URL-backed (see useUrlState) so the search/filter survive opening an
+  // invoice and coming back.
+  const [searchQuery, setSearchQuery] = useUrlState("q", "");
   const [currentPage, setCurrentPage] = useState(1);
-  const [dateRangeFilter, setDateRangeFilter] = useState<DateRangeFilter>("all");
+  const [dateRangeFilter, setDateRangeFilter] = useUrlState<DateRangeFilter>(
+    "range",
+    "all",
+  );
   const [sortField, setSortField] = useState<"date" | "amount" | null>(null);
   const [sortDir, setSortDir] = useState<SortDirection>("desc");
   const itemsPerPage = 10;
@@ -1236,7 +1242,8 @@ export default function AppointmentBillingPage() {
   };
 
   // ── Manage Invoices Logic ──────────────────────────────────────────────────
-  const fmtCur = (n: number) => `NPR ${n.toLocaleString()}`;
+  const fmtCur = (n: number | undefined | null) =>
+    `NPR ${(n ?? 0).toLocaleString()}`;
   const fmtDate = (d: string | Date) =>
     parseLocalDate(d).toLocaleDateString("en-US", {
       year: "numeric",

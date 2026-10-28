@@ -7,6 +7,7 @@ import {
   deleteDoc,
   query,
   where,
+  limit,
   addDoc,
   serverTimestamp,
   onSnapshot,
@@ -272,6 +273,30 @@ export const appointmentTypeService = {
    */
   async deleteAppointmentType(id: string): Promise<void> {
     try {
+      // appointments store only appointmentTypeId, not a denormalized copy
+      // of the type's name/price — the detail page and Daily Report both
+      // look it up live against the current catalogue at render time. A
+      // hard delete here silently breaks that lookup for every
+      // appointment that still references this type (the "Appointment
+      // Type / Price" block disappears; reports show "Unknown Type"), with
+      // no warning to the admin at delete time. Already-invoiced
+      // appointments are unaffected (the invoice item copies name/price at
+      // billing time) — this only guards appointments that haven't been
+      // billed yet.
+      const referencing = await getDocs(
+        query(
+          collection(db, "appointments"),
+          where("appointmentTypeId", "==", id),
+          limit(1),
+        ),
+      );
+
+      if (!referencing.empty) {
+        throw new Error(
+          "This appointment type is still used by one or more appointments. Deactivate it instead of deleting, so those appointments keep showing their type and price.",
+        );
+      }
+
       const docRef = doc(db, APPOINTMENT_TYPES_COLLECTION, id);
 
       await deleteDoc(docRef);

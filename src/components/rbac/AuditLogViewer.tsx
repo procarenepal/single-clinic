@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from "react";
 import { SearchIcon, ActivityIcon } from "lucide-react";
 import { format } from "date-fns";
+import type { QueryDocumentSnapshot, DocumentData } from "firebase/firestore";
 
 import {
   Card,
@@ -16,6 +17,7 @@ import {
   Chip,
   Input,
   Pagination,
+  Button,
 } from "@/components/ui";
 import { auditLogService } from "@/services/auditLogService";
 import { AuditLog } from "@/types/models";
@@ -25,9 +27,16 @@ interface AuditLogViewerProps {
   clinicId: string;
 }
 
+const LOGS_PAGE_SIZE = 100;
+
 export const AuditLogViewer: React.FC<AuditLogViewerProps> = ({ clinicId }) => {
   const [logs, setLogs] = useState<AuditLog[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [lastDoc, setLastDoc] = useState<QueryDocumentSnapshot<DocumentData> | null>(
+    null,
+  );
+  const [hasMore, setHasMore] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [page, setPage] = useState(1);
   const rowsPerPage = 10;
@@ -39,10 +48,15 @@ export const AuditLogViewer: React.FC<AuditLogViewerProps> = ({ clinicId }) => {
   const loadLogs = async () => {
     try {
       setLoading(true);
-      // We could use pagination here, but for now we'll fetch the last 100 logs
-      const fetchedLogs = await auditLogService.getClinicLogs(clinicId, 100);
+      const { logs: fetchedLogs, lastDoc: fetchedLastDoc } =
+        await auditLogService.getLogs(
+          { clinicId },
+          { pageSize: LOGS_PAGE_SIZE },
+        );
 
       setLogs(fetchedLogs);
+      setLastDoc(fetchedLastDoc);
+      setHasMore(fetchedLogs.length === LOGS_PAGE_SIZE);
     } catch (error) {
       console.error("Failed to load audit logs:", error);
       addToast({
@@ -52,6 +66,32 @@ export const AuditLogViewer: React.FC<AuditLogViewerProps> = ({ clinicId }) => {
       });
     } finally {
       setLoading(false);
+    }
+  };
+
+  const loadMoreLogs = async () => {
+    if (!lastDoc || loadingMore) return;
+
+    try {
+      setLoadingMore(true);
+      const { logs: moreLogs, lastDoc: nextLastDoc } =
+        await auditLogService.getLogs(
+          { clinicId },
+          { pageSize: LOGS_PAGE_SIZE, lastDoc },
+        );
+
+      setLogs((prev) => [...prev, ...moreLogs]);
+      setLastDoc(nextLastDoc);
+      setHasMore(moreLogs.length === LOGS_PAGE_SIZE);
+    } catch (error) {
+      console.error("Failed to load more audit logs:", error);
+      addToast({
+        title: "Error",
+        description: "Failed to load more audit logs.",
+        color: "danger",
+      });
+    } finally {
+      setLoadingMore(false);
     }
   };
 
@@ -230,6 +270,18 @@ export const AuditLogViewer: React.FC<AuditLogViewerProps> = ({ clinicId }) => {
                   total={totalPages}
                   onChange={setPage}
                 />
+              </div>
+            )}
+            {hasMore && !searchQuery && (
+              <div className="flex w-full justify-center mt-4 pb-2">
+                <Button
+                  isLoading={loadingMore}
+                  size="sm"
+                  variant="flat"
+                  onPress={loadMoreLogs}
+                >
+                  Load older logs
+                </Button>
               </div>
             )}
           </div>

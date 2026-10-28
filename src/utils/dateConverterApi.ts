@@ -8,14 +8,6 @@
  * regardless of API availability or CORS policies.
  */
 
-// Working API endpoints (tested and CORS-enabled)
-const DATE_CONVERSION_APIS = {
-  PRIMARY: {
-    AD_TO_BS: "https://nepali-date-converter.vercel.app/api/ad-to-bs",
-    BS_TO_AD: "https://nepali-date-converter.vercel.app/api/bs-to-ad",
-  },
-};
-
 // Fallback to local conversion if all APIs fail
 import { adToBS as localAdToBS, bsToAD as localBsToAD } from "./dateConverter";
 
@@ -48,46 +40,6 @@ export function formatDateWithoutTimezone(date: Date): string {
   const day = String(date.getDate()).padStart(2, "0");
 
   return `${year}-${month}-${day}`;
-}
-
-/**
- * Enhanced date conversion with local algorithm primary and API as validation/fallback
- */
-async function tryApiCall(url: string, timeout: number = 5000): Promise<any> {
-  const controller = new AbortController();
-  const timeoutId = setTimeout(() => {
-    if (!controller.signal.aborted) {
-      controller.abort();
-    }
-  }, timeout);
-
-  try {
-    const response = await fetch(url, {
-      method: "GET",
-      headers: {
-        Accept: "application/json",
-      },
-      mode: "cors",
-      signal: controller.signal,
-    });
-
-    clearTimeout(timeoutId);
-
-    if (!response.ok) {
-      return null;
-    }
-
-    const data = await response.json();
-
-    return data;
-  } catch (error) {
-    clearTimeout(timeoutId);
-
-    // Return null instead of throwing to prevent any potential uncaught rejections.
-    // The calling code (adToBSApi / bsToADApi) will treat null as a validation failure
-    // and gracefully fall back to the local conversion algorithm.
-    return null;
-  }
 }
 
 /**
@@ -135,39 +87,11 @@ export async function adToBSApi(
 
     const localResult = localAdToBS(adDate);
 
-    // Try to validate with API if available
-    let apiValidated = false;
-
-    /* 
-    // API validation is temporarily disabled due to consistent CORS issues with the third-party provider.
-    // The system will rely on the robust local algorithm below.
-    try {
-      onProgress?.({
-        isConverting: true,
-        progress: 70,
-        message: "Validating with API...",
-      });
-
-      const year = adDate.getFullYear();
-      const month = String(adDate.getMonth() + 1).padStart(2, "0");
-      const day = String(adDate.getDate()).padStart(2, "0");
-
-      const apiUrl = `${DATE_CONVERSION_APIS.PRIMARY.AD_TO_BS}?year=${year}&month=${month}&day=${day}`;
-      const apiData = await tryApiCall(apiUrl);
-
-      // Check if API result matches local result (within reason)
-      if (apiData && (apiData.year || apiData.bs_year || apiData.data?.year)) {
-        apiValidated = true;
-        onProgress?.({
-          isConverting: true,
-          progress: 90,
-          message: "API validation successful",
-        });
-      }
-    } catch (apiError) {
-      // Silently catch any API errors
-    }
-    */
+    // Third-party API cross-validation was removed here — it was disabled
+    // (commented out, never deleted) due to persistent CORS failures from
+    // that provider. The local algorithm below is already the authoritative
+    // path every caller relies on; apiValidated is always false now.
+    const apiValidated = false;
 
     const result: DateConversionResult = {
       ...localResult,
@@ -263,34 +187,9 @@ export async function bsToADApi(
 
     const localResult = localBsToAD(bsDateStr);
 
-    // Try to validate with API if available
-    let apiValidated = false;
-
-    /*
-    // API validation is temporarily disabled due to consistent CORS issues with the third-party provider.
-    try {
-      onProgress?.({
-        isConverting: true,
-        progress: 70,
-        message: "Validating with API...",
-      });
-
-      const apiUrl = `${DATE_CONVERSION_APIS.PRIMARY.BS_TO_AD}?year=${year}&month=${month}&day=${day}`;
-      const apiData = await tryApiCall(apiUrl);
-
-      // Check if API result matches local result (within reason)
-      if (apiData && (apiData.year || apiData.ad_year || apiData.data?.year)) {
-        apiValidated = true;
-        onProgress?.({
-          isConverting: true,
-          progress: 90,
-          message: "API validation successful",
-        });
-      }
-    } catch (apiError) {
-      // Silently catch any API errors
-    }
-    */
+    // Third-party API cross-validation removed here too — see the
+    // identical note in adToBSApi above.
+    const apiValidated = false;
 
     // Cache the result for future use
     dateCache.set(cacheKey, {

@@ -18,6 +18,22 @@ import {
   type VisitPricingContext,
 } from "@/services/core/visitBillingCore";
 
+// getGuidedAction() (front-office-desk.tsx) no longer ever returns the
+// literal "Settle Consultation Bill" — the consultation-fee-pending branch
+// returns a dynamic "Collect NPR X.XX" / "Retry fee NPR X.XX" label, and
+// the billing-stage branch returns "Settle Billing Invoice". This used to
+// match the stale label, so the billing/collect action never got promoted
+// to the visit-level header slot it was meant for (cosmetic only — the
+// action still rendered correctly via the per-row path).
+function isVisitLevelGuidedAction(label: string): boolean {
+  return (
+    label === "Record Triage Vitals" ||
+    label === "Settle Billing Invoice" ||
+    label.startsWith("Collect NPR") ||
+    label.startsWith("Retry fee NPR")
+  );
+}
+
 function formatTimeTo12Hour(timeStr: string) {
   const [h, m] = timeStr.split(":");
   let hour = parseInt(h, 10);
@@ -304,7 +320,7 @@ export const QueueList: React.FC<QueueListProps> = ({
                       
                       if (firstLobbyAppt) {
                         const visitAction = getGuidedAction(firstLobbyAppt);
-                        if (visitAction.label === "Record Triage Vitals" || visitAction.label === "Settle Consultation Bill") {
+                        if (isVisitLevelGuidedAction(visitAction.label)) {
                           visitActionNode = (
                             <button
                               className={`h-8 px-3 whitespace-nowrap rounded text-[11.5px] font-semibold flex items-center gap-1.5 transition-colors outline-none shadow-sm ${visitAction.colorClass}`}
@@ -704,7 +720,7 @@ export const QueueList: React.FC<QueueListProps> = ({
                           
                           {/* Render sub-row action if it's not a global visit-level action */}
                           {(() => {
-                            const isVisitLevelAction = action.label === "Record Triage Vitals" || action.label === "Settle Consultation Bill";
+                            const isVisitLevelAction = isVisitLevelGuidedAction(action.label);
                             if (!isVisitLevelAction) {
                               // A patient with two bookings today has two
                               // rows and two Check In buttons.

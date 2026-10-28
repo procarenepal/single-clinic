@@ -6,10 +6,10 @@ import {
   updateDoc,
   query,
   where,
-  addDoc,
   serverTimestamp,
   writeBatch,
   orderBy,
+  runTransaction,
 } from "firebase/firestore";
 
 import { db, auth } from "../config/firebase";
@@ -19,6 +19,32 @@ const ROLES_COLLECTION = "roles";
 const PERMISSIONS_COLLECTION = "permissions";
 const USER_ROLE_ASSIGNMENTS_COLLECTION = "user_role_assignments";
 const USERS_COLLECTION = "users";
+/**
+ * Role-name uniqueness keys, one per clinic+normalized-name — the same
+ * claim-in-transaction pattern as patientMobileKeys/regNumberKeys.
+ * validateRoleNameUnique() below is a plain read-then-decide check with no
+ * write tied to it, so a double-click on "Create Role" (or two admins
+ * creating the same name within one round trip) could both pass it and
+ * both addDoc a role with the identical name — getClinicRoles' own
+ * duplicate-name dedup only hides this in the roles LIST, both documents
+ * (and anything already pointing at the hidden one) remain in Firestore.
+ */
+const ROLE_NAME_KEYS_COLLECTION = "roleNameKeys";
+const roleNameKeyId = (clinicId: string, name: string) =>
+  `${clinicId}__${name.trim().toLowerCase()}`;
+
+// A Firestore Timestamp field written by a client-SDK write is always a
+// real Timestamp with a .toDate() method - but a document field written by
+// an ad-hoc Admin SDK script can end up as a plain {_seconds, _nanoseconds}
+// map if the script didn't revive it first. Calling .toDate() on that plain
+// object throws. Duck-type rather than `instanceof Timestamp` so this
+// handles both the client and admin SDK's Timestamp classes.
+function toTimestampSafe(value: unknown): Date | undefined {
+  if (value && typeof (value as { toDate?: unknown }).toDate === "function") {
+    return (value as { toDate: () => Date }).toDate();
+  }
+  return undefined;
+}
 
 /**
  * Enhanced RBAC Service for page-based permissions
@@ -262,8 +288,37 @@ export const rbacService = {
         }).filter(([_, value]) => value !== undefined),
       );
 
-      const docRef = await addDoc(rolesRef, cleanedRoleData);
-      const roleId = docRef.id;
+      // The pre-check above is only a fast-feedback read; this claim,
+      // inside the same transaction as the role document itself, is what
+      // actually closes the race — a second concurrent create for the
+      // same (clinicId, name) can no longer both pass the pre-check and
+      // both write, since only one transaction can win the claim.
+      const newRoleRef = doc(rolesRef);
+      const keyRef = doc(
+        db,
+        ROLE_NAME_KEYS_COLLECTION,
+        roleNameKeyId(roleData.clinicId, roleData.name),
+      );
+
+      await runTransaction(db, async (transaction) => {
+        const existingKey = await transaction.get(keyRef);
+
+        if (existingKey.exists()) {
+          throw new Error(
+            `A role with the name "${roleData.name}" already exists in the system`,
+          );
+        }
+
+        transaction.set(newRoleRef, cleanedRoleData);
+        transaction.set(keyRef, {
+          roleId: newRoleRef.id,
+          clinicId: roleData.clinicId,
+          name: roleData.name.trim(),
+          createdAt: serverTimestamp(),
+        });
+      });
+
+      const roleId = newRoleRef.id;
 
       console.log("Role created successfully:", {
         roleId,
@@ -374,13 +429,20 @@ export const rbacService = {
       let q = query(rolesRef, where("clinicId", "==", clinicId));
       const querySnapshot = await getDocs(q);
 
+      // toTimestampSafe: a role document with a createdAt/updatedAt that
+      // isn't a real Firestore Timestamp (e.g. a plain {_seconds,
+      // _nanoseconds} object written by an admin-SDK script that skipped
+      // reviving it) used to throw inside this .map() and take down the
+      // ENTIRE roles list for every doc, not just the bad one - that's
+      // exactly what happened in production once. Degrade that one field
+      // to undefined instead of failing the whole fetch.
       let roles = querySnapshot.docs.map(
         (doc) =>
           ({
             id: doc.id,
             ...doc.data(),
-            createdAt: doc.data().createdAt?.toDate(),
-            updatedAt: doc.data().updatedAt?.toDate(),
+            createdAt: toTimestampSafe(doc.data().createdAt),
+            updatedAt: toTimestampSafe(doc.data().updatedAt),
           }) as Role,
       );
 

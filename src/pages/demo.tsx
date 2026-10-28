@@ -14,43 +14,57 @@ import {
   FileQuestion,
 } from "lucide-react";
 
+import {
+  EYEBROW,
+  HERO_HEADING,
+  SECTION_HEADING,
+  CARD_HEADING,
+  BODY_LARGE,
+  BODY,
+  TEXT,
+  TEXT_MUTED,
+  PRIMARY,
+} from "@/components/landing/typography";
+
 export default function DemoPage() {
   return (
-    <div className="bg-slate-50 text-slate-800 font-sans min-h-screen">
+    <div className="bg-[rgb(var(--color-bg))] text-[rgb(var(--color-text))] font-sans min-h-screen transition-colors duration-300">
       {/* Hero Section */}
       <section className="py-20 px-4 max-w-7xl mx-auto flex flex-col lg:flex-row items-center gap-16">
         <div className="w-full lg:w-1/2">
-          <div className="inline-flex items-center gap-1.5 bg-teal-100 text-teal-800 px-3 py-1 rounded-md text-xs font-semibold tracking-wide uppercase border border-teal-200 mb-6">
+          <div
+            className={`inline-flex items-center gap-1.5 bg-[rgb(var(--color-primary)/0.1)] px-3 py-1 rounded-md border border-[rgb(var(--color-primary)/0.2)] mb-6 ${EYEBROW} ${PRIMARY}`}
+          >
             <Video className="w-4 h-4" /> 1-on-1 Guided Demo
           </div>
-          <h1 className="text-4xl md:text-5xl font-bold mb-6 text-slate-900 tracking-tight leading-tight">
+          <h1 className={`${HERO_HEADING} mb-6 ${TEXT}`}>
             See Your Clinic's Future <br />{" "}
-            <span className="text-teal-700">In Real-Time</span>
+            <span className={PRIMARY}>In Real-Time</span>
           </h1>
-          <p className="text-lg text-slate-600 mb-8 font-medium leading-relaxed max-w-xl">
+          <p className={`${BODY_LARGE} mb-8 max-w-xl ${TEXT_MUTED}`}>
             Schedule a personalized walkthrough with a Nepali healthcare systems
             architect. We'll show you exactly how Procare Software will
             eliminate your unique administrative bottlenecks and upgrade patient
             care.
           </p>
 
-          <div className="flex flex-wrap items-center gap-6 text-sm font-semibold text-slate-600">
+          <div className={`flex flex-wrap items-center gap-6 text-sm font-semibold ${TEXT_MUTED}`}>
             <div className="flex items-center gap-2">
-              <Clock className="w-4 h-4 text-teal-600" /> 30-45 Minute Session
+              <Clock className={`w-4 h-4 ${PRIMARY}`} /> 30-45 Minute Session
             </div>
             <div className="flex items-center gap-2">
-              <ShieldCheck className="w-4 h-4 text-teal-600" /> Free & No
+              <ShieldCheck className={`w-4 h-4 ${PRIMARY}`} /> Free & No
               Obligation
             </div>
           </div>
         </div>
 
         <div className="w-full lg:w-1/2 relative group">
-          <div className="absolute inset-0 bg-teal-100 rounded-xl transform rotate-2 group-hover:rotate-3 transition-transform duration-500 border border-teal-200" />
-          <div className="p-2 bg-white border border-slate-200 rounded-xl relative z-10 transition-transform duration-500 group-hover:-translate-y-1">
+          <div className="absolute inset-0 bg-[rgb(var(--color-primary)/0.1)] rounded-xl transform rotate-2 group-hover:rotate-3 transition-transform duration-500 border border-[rgb(var(--color-primary)/0.2)]" />
+          <div className="p-2 bg-[rgb(var(--color-surface))] border border-[rgb(var(--color-border))] rounded-xl relative z-10 transition-transform duration-500 group-hover:-translate-y-1">
             <img
               alt="Healthcare software demo visualization"
-              className="rounded-lg border border-slate-100 w-full h-auto object-cover aspect-[4/3]"
+              className="rounded-lg border border-[rgb(var(--color-border))] w-full h-auto object-cover aspect-[4/3]"
               src="/images/demo_booking_hero.png"
               onError={(e) => {
                 (e.target as HTMLImageElement).src =
@@ -62,16 +76,16 @@ export default function DemoPage() {
       </section>
 
       {/* Booking Form & Expectation Section */}
-      <section className="py-24 border-y border-slate-200 bg-white">
+      <section className="py-24 border-y border-[rgb(var(--color-border))] bg-[rgb(var(--color-surface))]">
         <div className="max-w-7xl mx-auto px-4 grid grid-cols-1 lg:grid-cols-5 gap-12 lg:gap-16">
           {/* Main Booking Form */}
           <div className="lg:col-span-3">
-            <div className="bg-slate-50 border border-slate-200 rounded-lg p-6 md:p-10 clarity-card">
+            <div className="bg-[rgb(var(--color-bg))] border border-[rgb(var(--color-border))] rounded-lg p-6 md:p-10">
               <div className="mb-8">
-                <h2 className="text-2xl font-bold text-slate-900 mb-2">
+                <h2 className={`text-2xl font-semibold tracking-tight mb-2 ${TEXT}`}>
                   Request Your Session
                 </h2>
-                <p className="text-slate-600 text-sm">
+                <p className={`text-sm ${TEXT_MUTED}`}>
                   Fill in your details, and our local implementation team will
                   coordinate a time that suits your clinic's schedule.
                 </p>
@@ -81,24 +95,24 @@ export default function DemoPage() {
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
                   {/* Name Fields */}
                   <div className="space-y-1.5">
-                    <label className="text-sm font-semibold text-slate-700 flex items-center gap-1.5">
-                      <User className="w-4 h-4 text-slate-400" /> First Name{" "}
+                    <label className={`text-sm font-semibold flex items-center gap-1.5 ${TEXT}`}>
+                      <User className={`w-4 h-4 ${TEXT_MUTED}`} /> First Name{" "}
                       <span className="text-red-500">*</span>
                     </label>
                     <input
                       required
-                      className="w-full h-11 px-3 bg-white border border-slate-300 rounded text-sm text-slate-900 focus:outline-none focus:border-teal-500 focus:ring-1 focus:ring-teal-500 transition-colors"
+                      className="w-full h-11 px-3 bg-[rgb(var(--color-surface))] border border-[rgb(var(--color-border))] rounded text-sm text-[rgb(var(--color-text))] focus:outline-none focus:border-[rgb(var(--color-primary))] focus:ring-1 focus:ring-[rgb(var(--color-primary))] transition-colors"
                       placeholder="e.g. Ramesh"
                       type="text"
                     />
                   </div>
                   <div className="space-y-1.5">
-                    <label className="text-sm font-semibold text-slate-700">
+                    <label className={`text-sm font-semibold ${TEXT}`}>
                       Last Name <span className="text-red-500">*</span>
                     </label>
                     <input
                       required
-                      className="w-full h-11 px-3 bg-white border border-slate-300 rounded text-sm text-slate-900 focus:outline-none focus:border-teal-500 focus:ring-1 focus:ring-teal-500 transition-colors"
+                      className="w-full h-11 px-3 bg-[rgb(var(--color-surface))] border border-[rgb(var(--color-border))] rounded text-sm text-[rgb(var(--color-text))] focus:outline-none focus:border-[rgb(var(--color-primary))] focus:ring-1 focus:ring-[rgb(var(--color-primary))] transition-colors"
                       placeholder="e.g. Sharma"
                       type="text"
                     />
@@ -108,25 +122,25 @@ export default function DemoPage() {
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
                   {/* Contact Fields */}
                   <div className="space-y-1.5">
-                    <label className="text-sm font-semibold text-slate-700 flex items-center gap-1.5">
-                      <Mail className="w-4 h-4 text-slate-400" /> Email Address{" "}
+                    <label className={`text-sm font-semibold flex items-center gap-1.5 ${TEXT}`}>
+                      <Mail className={`w-4 h-4 ${TEXT_MUTED}`} /> Email Address{" "}
                       <span className="text-red-500">*</span>
                     </label>
                     <input
                       required
-                      className="w-full h-11 px-3 bg-white border border-slate-300 rounded text-sm text-slate-900 focus:outline-none focus:border-teal-500 focus:ring-1 focus:ring-teal-500 transition-colors"
+                      className="w-full h-11 px-3 bg-[rgb(var(--color-surface))] border border-[rgb(var(--color-border))] rounded text-sm text-[rgb(var(--color-text))] focus:outline-none focus:border-[rgb(var(--color-primary))] focus:ring-1 focus:ring-[rgb(var(--color-primary))] transition-colors"
                       placeholder="ramesh@clinic.com.np"
                       type="email"
                     />
                   </div>
                   <div className="space-y-1.5">
-                    <label className="text-sm font-semibold text-slate-700 flex items-center gap-1.5">
-                      <Phone className="w-4 h-4 text-slate-400" /> Phone Number{" "}
+                    <label className={`text-sm font-semibold flex items-center gap-1.5 ${TEXT}`}>
+                      <Phone className={`w-4 h-4 ${TEXT_MUTED}`} /> Phone Number{" "}
                       <span className="text-red-500">*</span>
                     </label>
                     <input
                       required
-                      className="w-full h-11 px-3 bg-white border border-slate-300 rounded text-sm text-slate-900 focus:outline-none focus:border-teal-500 focus:ring-1 focus:ring-teal-500 transition-colors"
+                      className="w-full h-11 px-3 bg-[rgb(var(--color-surface))] border border-[rgb(var(--color-border))] rounded text-sm text-[rgb(var(--color-text))] focus:outline-none focus:border-[rgb(var(--color-primary))] focus:ring-1 focus:ring-[rgb(var(--color-primary))] transition-colors"
                       placeholder="+977 98XXXXXXXX"
                       type="tel"
                     />
@@ -135,13 +149,13 @@ export default function DemoPage() {
 
                 {/* Clinic Name */}
                 <div className="space-y-1.5">
-                  <label className="text-sm font-semibold text-slate-700 flex items-center gap-1.5">
-                    <HospitalIcon className="w-4 h-4 text-slate-400" /> Clinic /
+                  <label className={`text-sm font-semibold flex items-center gap-1.5 ${TEXT}`}>
+                    <HospitalIcon className={`w-4 h-4 ${TEXT_MUTED}`} /> Clinic /
                     Hospital Name <span className="text-red-500">*</span>
                   </label>
                   <input
                     required
-                    className="w-full h-11 px-3 bg-white border border-slate-300 rounded text-sm text-slate-900 focus:outline-none focus:border-teal-500 focus:ring-1 focus:ring-teal-500 transition-colors"
+                    className="w-full h-11 px-3 bg-[rgb(var(--color-surface))] border border-[rgb(var(--color-border))] rounded text-sm text-[rgb(var(--color-text))] focus:outline-none focus:border-[rgb(var(--color-primary))] focus:ring-1 focus:ring-[rgb(var(--color-primary))] transition-colors"
                     placeholder="Enter official medical facility name"
                     type="text"
                   />
@@ -150,14 +164,14 @@ export default function DemoPage() {
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
                   {/* Dropdowns */}
                   <div className="space-y-1.5">
-                    <label className="text-sm font-semibold text-slate-700">
+                    <label className={`text-sm font-semibold ${TEXT}`}>
                       Your Professional Role{" "}
                       <span className="text-red-500">*</span>
                     </label>
                     <div className="relative">
                       <select
                         required
-                        className="w-full h-11 pl-3 pr-10 bg-white border border-slate-300 rounded text-sm text-slate-900 focus:outline-none focus:border-teal-500 focus:ring-1 focus:ring-teal-500 appearance-none transition-colors"
+                        className="w-full h-11 pl-3 pr-10 bg-[rgb(var(--color-surface))] border border-[rgb(var(--color-border))] rounded text-sm text-[rgb(var(--color-text))] focus:outline-none focus:border-[rgb(var(--color-primary))] focus:ring-1 focus:ring-[rgb(var(--color-primary))] appearance-none transition-colors"
                       >
                         <option disabled selected value="">
                           Select your role...
@@ -177,7 +191,7 @@ export default function DemoPage() {
                       </select>
                       <div className="absolute inset-y-0 right-3 flex items-center pointer-events-none">
                         <svg
-                          className="w-4 h-4 text-slate-400"
+                          className={`w-4 h-4 ${TEXT_MUTED}`}
                           fill="none"
                           stroke="currentColor"
                           viewBox="0 0 24 24"
@@ -194,14 +208,14 @@ export default function DemoPage() {
                   </div>
 
                   <div className="space-y-1.5">
-                    <label className="text-sm font-semibold text-slate-700">
+                    <label className={`text-sm font-semibold ${TEXT}`}>
                       Primary Software Interest{" "}
                       <span className="text-red-500">*</span>
                     </label>
                     <div className="relative">
                       <select
                         required
-                        className="w-full h-11 pl-3 pr-10 bg-white border border-slate-300 rounded text-sm text-slate-900 focus:outline-none focus:border-teal-500 focus:ring-1 focus:ring-teal-500 appearance-none transition-colors"
+                        className="w-full h-11 pl-3 pr-10 bg-[rgb(var(--color-surface))] border border-[rgb(var(--color-border))] rounded text-sm text-[rgb(var(--color-text))] focus:outline-none focus:border-[rgb(var(--color-primary))] focus:ring-1 focus:ring-[rgb(var(--color-primary))] appearance-none transition-colors"
                       >
                         <option disabled selected value="">
                           Select main interest...
@@ -225,7 +239,7 @@ export default function DemoPage() {
                       </select>
                       <div className="absolute inset-y-0 right-3 flex items-center pointer-events-none">
                         <svg
-                          className="w-4 h-4 text-slate-400"
+                          className={`w-4 h-4 ${TEXT_MUTED}`}
                           fill="none"
                           stroke="currentColor"
                           viewBox="0 0 24 24"
@@ -244,26 +258,26 @@ export default function DemoPage() {
 
                 {/* Challenges Textarea */}
                 <div className="space-y-1.5">
-                  <label className="text-sm font-semibold text-slate-700 flex items-center gap-1.5">
-                    <MessageSquare className="w-4 h-4 text-slate-400" /> Key
+                  <label className={`text-sm font-semibold flex items-center gap-1.5 ${TEXT}`}>
+                    <MessageSquare className={`w-4 h-4 ${TEXT_MUTED}`} /> Key
                     Bottlenecks / Challenges (Optional)
                   </label>
                   <textarea
-                    className="w-full p-3 bg-white border border-slate-300 rounded text-sm text-slate-900 focus:outline-none focus:border-teal-500 focus:ring-1 focus:ring-teal-500 transition-colors min-h-[100px] resize-y"
+                    className="w-full p-3 bg-[rgb(var(--color-surface))] border border-[rgb(var(--color-border))] rounded text-sm text-[rgb(var(--color-text))] focus:outline-none focus:border-[rgb(var(--color-primary))] focus:ring-1 focus:ring-[rgb(var(--color-primary))] transition-colors min-h-[100px] resize-y"
                     placeholder="Briefly describe what issues you are trying to solve (e.g. slow patient intake, untracked medicine expiry, complex commission splitting...)"
                   />
                 </div>
 
                 {/* Submit */}
-                <div className="pt-4 border-t border-slate-200">
+                <div className="pt-4 border-t border-[rgb(var(--color-border))]">
                   <button
-                    className="w-full sm:w-auto bg-teal-700 hover:bg-teal-600 text-white font-bold h-12 px-10 rounded text-sm uppercase tracking-wider transition-colors border-2 border-transparent focus:outline-none focus:border-teal-300 flex items-center justify-center gap-2 mx-auto sm:mx-0"
+                    className="w-full sm:w-auto bg-[rgb(var(--color-primary))] hover:opacity-90 text-white font-bold h-12 px-10 rounded text-sm uppercase tracking-wider transition-opacity border-2 border-transparent focus:outline-none flex items-center justify-center gap-2 mx-auto sm:mx-0"
                     type="submit"
                   >
                     Finalize Demo Request
                     <ArrowRight className="w-4 h-4" />
                   </button>
-                  <p className="text-xs text-slate-500 mt-4 text-center sm:text-left">
+                  <p className={`text-xs mt-4 text-center sm:text-left ${TEXT_MUTED}`}>
                     By submitting, you agree to Procare's diagnostic review
                     process. We guard your data fiercely under local privacy
                     guidelines.
@@ -276,12 +290,12 @@ export default function DemoPage() {
           {/* Sidebar Info */}
           <div className="lg:col-span-2 space-y-6">
             {/* What to expect */}
-            <div className="bg-white border border-slate-200 rounded-lg p-6 clarity-card">
-              <div className="flex items-center gap-3 border-b border-slate-100 pb-4 mb-5">
-                <div className="w-10 h-10 bg-slate-100 border border-slate-200 rounded-md flex items-center justify-center">
-                  <Video className="w-5 h-5 text-teal-700" />
+            <div className="bg-[rgb(var(--color-surface))] border border-[rgb(var(--color-border))] rounded-lg p-6">
+              <div className="flex items-center gap-3 border-b border-[rgb(var(--color-border))] pb-4 mb-5">
+                <div className="w-10 h-10 bg-[rgb(var(--color-primary)/0.08)] border border-[rgb(var(--color-primary)/0.15)] rounded-md flex items-center justify-center">
+                  <Video className={`w-5 h-5 ${PRIMARY}`} />
                 </div>
-                <h3 className="font-bold text-lg text-slate-900">
+                <h3 className={`${CARD_HEADING} text-lg ${TEXT}`}>
                   What To Expect
                 </h3>
               </div>
@@ -296,9 +310,9 @@ export default function DemoPage() {
                 ].map((item, idx) => (
                   <li
                     key={idx}
-                    className="flex gap-3 text-sm text-slate-600 font-medium leading-relaxed"
+                    className={`flex gap-3 text-sm font-medium leading-relaxed ${TEXT_MUTED}`}
                   >
-                    <CheckCircle2 className="w-5 h-5 text-health-600 flex-shrink-0 mt-0.5" />
+                    <CheckCircle2 className="w-5 h-5 text-[rgb(var(--color-success))] flex-shrink-0 mt-0.5" />
                     {item}
                   </li>
                 ))}
@@ -306,38 +320,38 @@ export default function DemoPage() {
             </div>
 
             {/* Common FAQ */}
-            <div className="bg-white border border-slate-200 rounded-lg p-6 clarity-card">
-              <div className="flex items-center gap-3 border-b border-slate-100 pb-4 mb-5">
-                <div className="w-10 h-10 bg-slate-100 border border-slate-200 rounded-md flex items-center justify-center">
-                  <FileQuestion className="w-5 h-5 text-teal-700" />
+            <div className="bg-[rgb(var(--color-surface))] border border-[rgb(var(--color-border))] rounded-lg p-6">
+              <div className="flex items-center gap-3 border-b border-[rgb(var(--color-border))] pb-4 mb-5">
+                <div className="w-10 h-10 bg-[rgb(var(--color-primary)/0.08)] border border-[rgb(var(--color-primary)/0.15)] rounded-md flex items-center justify-center">
+                  <FileQuestion className={`w-5 h-5 ${PRIMARY}`} />
                 </div>
-                <h3 className="font-bold text-lg text-slate-900">Quick FAQ</h3>
+                <h3 className={`${CARD_HEADING} text-lg ${TEXT}`}>Quick FAQ</h3>
               </div>
 
               <div className="space-y-5 text-sm">
                 <div>
-                  <h4 className="font-bold text-slate-900 mb-1">
+                  <h4 className={`font-semibold mb-1 ${TEXT}`}>
                     Do I need technical knowledge?
                   </h4>
-                  <p className="text-slate-600">
+                  <p className={TEXT_MUTED}>
                     No. We demonstrate the system assuming standard computer
                     literacy. It's built to be intuitive.
                   </p>
                 </div>
                 <div>
-                  <h4 className="font-bold text-slate-900 mb-1">
+                  <h4 className={`font-semibold mb-1 ${TEXT}`}>
                     Is this an automated recording?
                   </h4>
-                  <p className="text-slate-600">
+                  <p className={TEXT_MUTED}>
                     No. You speak directly with a live Nepalese software
                     engineer/specialist who will drive the screen for you.
                   </p>
                 </div>
                 <div>
-                  <h4 className="font-bold text-slate-900 mb-1">
+                  <h4 className={`font-semibold mb-1 ${TEXT}`}>
                     Can I invite my staff?
                   </h4>
-                  <p className="text-slate-600">
+                  <p className={TEXT_MUTED}>
                     Absolutely. We encourage having doctors, receptionists, and
                     owners on the same demo evaluation call.
                   </p>
@@ -346,20 +360,20 @@ export default function DemoPage() {
             </div>
 
             {/* Direct Contact Block */}
-            <div className="bg-slate-900 rounded-lg p-6 border border-slate-800 text-center">
-              <h3 className="font-bold text-white mb-2">
+            <div className="bg-[rgb(var(--color-primary))] rounded-lg p-6 text-center">
+              <h3 className="font-semibold text-white mb-2">
                 Need Immediate Triage?
               </h3>
-              <p className="text-slate-400 text-sm mb-6">
+              <p className="text-white/70 text-sm mb-6">
                 Skip the form and contact deployment specialists directly.
               </p>
 
-              <div className="space-y-3 text-sm font-medium text-slate-200">
+              <div className="space-y-3 text-sm font-medium text-white/90">
                 <div className="flex items-center justify-center gap-2">
-                  <Phone className="w-4 h-4 text-teal-500" /> +977 986-0577865
+                  <Phone className="w-4 h-4 text-white" /> +977 986-0577865
                 </div>
                 <div className="flex items-center justify-center gap-2">
-                  <Mail className="w-4 h-4 text-teal-500" />{" "}
+                  <Mail className="w-4 h-4 text-white" />{" "}
                   procarenepal@gmail.com
                 </div>
               </div>
@@ -369,12 +383,12 @@ export default function DemoPage() {
       </section>
 
       {/* Trust Signals End */}
-      <section className="py-24 bg-slate-50 px-4">
+      <section className="py-24 bg-[rgb(var(--color-bg))] px-4">
         <div className="max-w-5xl mx-auto text-center">
-          <h2 className="text-3xl font-bold text-slate-900 mb-6 tracking-tight">
+          <h2 className={`${SECTION_HEADING} mb-6 ${TEXT}`}>
             Why Hundreds of Nepali Clinics Chose Us After Their Demo
           </h2>
-          <p className="text-lg text-slate-600 mb-12 max-w-2xl mx-auto">
+          <p className={`${BODY_LARGE} mb-12 max-w-2xl mx-auto ${TEXT_MUTED}`}>
             Our platform isn't just theory. See precisely why local institutions
             abandon legacy systems and paper records immediately after a
             platform walk-through.
@@ -386,32 +400,32 @@ export default function DemoPage() {
                 title: "NMC Validated Data",
                 description:
                   "Built-in checks for NMC licensing limits, native BS Dates, and government-standard reporting exports.",
-                icon: <ShieldCheck className="w-6 h-6 text-teal-700" />,
+                icon: <ShieldCheck className={`w-6 h-6 ${PRIMARY}`} />,
               },
               {
                 title: "Zero Layout Confusion",
                 description:
                   "Clean, flat UI prevents clerk fatigue. Navigation paths are aggressively optimized for one-click access.",
-                icon: <Computer className="w-6 h-6 text-teal-700" />,
+                icon: <Computer className={`w-6 h-6 ${PRIMARY}`} />,
               },
               {
                 title: "Pharmacy Loop Closure",
                 description:
                   "Prescriptions automatically decrement physical local pharmacy inventory logic. No double-entry required.",
-                icon: <Stethoscope className="w-6 h-6 text-teal-700" />,
+                icon: <Stethoscope className={`w-6 h-6 ${PRIMARY}`} />,
               },
             ].map((feature, idx) => (
               <div
                 key={idx}
-                className="bg-white p-6 border border-slate-200 rounded-md clarity-card"
+                className="bg-[rgb(var(--color-surface))] p-6 border border-[rgb(var(--color-border))] rounded-md"
               >
-                <div className="w-10 h-10 bg-slate-50 border border-slate-100 rounded flex items-center justify-center mb-4">
+                <div className="w-10 h-10 bg-[rgb(var(--color-primary)/0.08)] border border-[rgb(var(--color-primary)/0.15)] rounded flex items-center justify-center mb-4">
                   {feature.icon}
                 </div>
-                <h3 className="text-lg font-bold text-slate-900 mb-2">
+                <h3 className={`${CARD_HEADING} text-lg mb-2 ${TEXT}`}>
                   {feature.title}
                 </h3>
-                <p className="text-slate-600 text-sm leading-relaxed">
+                <p className={`${BODY} ${TEXT_MUTED}`}>
                   {feature.description}
                 </p>
               </div>

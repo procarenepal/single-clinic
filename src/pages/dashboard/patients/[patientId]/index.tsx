@@ -4,6 +4,7 @@ import {
   useNavigate,
   Link,
   useSearchParams,
+  useLocation,
 } from "react-router-dom";
 import {
   IoArrowBackOutline,
@@ -16,6 +17,7 @@ import {
   IoWalletOutline,
   IoReceiptOutline,
   IoPrintOutline,
+  IoEnterOutline,
 } from "react-icons/io5";
 
 import { useAuthContext } from "@/context/AuthContext";
@@ -59,7 +61,25 @@ import PatientWalletTab from "@/components/patients/PatientWalletTab";
 export default function PatientDetailPage() {
   const { patientId } = useParams();
   const navigate = useNavigate();
-  const { clinicId, currentUser, isLoading: authLoading } = useAuthContext();
+  const location = useLocation();
+
+  // Back goes to wherever the user actually came from, preserving that
+  // page's search/filters (passed as router state by the list's links).
+  // Bare navigate(-1) was fragile: opened via a direct link, refresh or
+  // new tab there's no in-app history, so it could land outside the app.
+  const goBack = () => {
+    const from = (location.state as { from?: string } | null)?.from;
+
+    if (from) navigate(from);
+    else if (location.key !== "default") navigate(-1);
+    else navigate("/dashboard/patients");
+  };
+  const {
+    clinicId,
+    currentUser,
+    userData,
+    isLoading: authLoading,
+  } = useAuthContext();
 
   const [searchParams, setSearchParams] = useSearchParams();
   const [patient, setPatient] = useState<Patient | null>(null);
@@ -69,6 +89,16 @@ export default function PatientDetailPage() {
   );
   const [isBillingEnabled, setIsBillingEnabled] = useState(false);
   const [isGeneratingPrint, setIsGeneratingPrint] = useState(false);
+
+  // Doctors/experts see a patient's clinical record, not their financial
+  // one — billing and wallet/deposit balances stay with front desk/accounts
+  // roles. isBillingEnabled starts false and loads async, so the role check
+  // is kept separate from it: basing the redirect below on the combined
+  // flag would briefly bounce even a legitimate admin off a direct
+  // ?tab=billing link while isBillingEnabled is still loading.
+  const isDoctorOrExpert =
+    userData?.role === "doctor" || userData?.role === "expert";
+  const canViewBilling = isBillingEnabled && !isDoctorOrExpert;
 
   // Update selectedTab if URL changes (e.g. back button)
   useEffect(() => {
@@ -80,6 +110,21 @@ export default function PatientDetailPage() {
       setSelectedTab("overview");
     }
   }, [searchParams]);
+
+  // Redirect away from billing/wallet if the signed-in user isn't allowed to
+  // see them (covers a direct ?tab=billing link, not just the hidden
+  // button). Role-based only - not gated on isBillingEnabled, which starts
+  // false and loads async, so a legitimate admin on a direct link isn't
+  // bounced during that brief loading window.
+  useEffect(() => {
+    if (
+      (selectedTab === "billing" || selectedTab === "wallet") &&
+      isDoctorOrExpert
+    ) {
+      setSelectedTab("overview");
+      setSearchParams({ tab: "overview" });
+    }
+  }, [selectedTab, isDoctorOrExpert]);
 
   // Update URL when tab is selected
   const handleTabChange = (tabKey: string) => {
@@ -210,8 +255,7 @@ export default function PatientDetailPage() {
           return [];
         }),
         appointmentService
-          .getAppointmentsByClinic(clinicId)
-          .then((all) => all.filter((apt) => apt.patientId === patientId))
+          .getAppointmentsByPatient(patientId)
           .catch((err) => {
             console.warn("Failed to fetch appointments:", err);
 
@@ -783,7 +827,7 @@ export default function PatientDetailPage() {
       icon: <IoReceiptOutline className="w-4 h-4" />,
       label: "Prescriptions",
     },
-    ...(isBillingEnabled
+    ...(canViewBilling
       ? [
           {
             key: "billing",
@@ -808,7 +852,7 @@ export default function PatientDetailPage() {
             aria-label="Back"
             className="p-1.5 rounded border border-border-base text-text-muted hover:text-primary hover:border-primary transition-colors"
             type="button"
-            onClick={() => navigate(-1)}
+            onClick={goBack}
           >
             <IoArrowBackOutline className="w-4 h-4" />
           </button>
@@ -853,6 +897,26 @@ export default function PatientDetailPage() {
               Edit
             </Button>
           </Link>
+          {/* Reception's most common next step from a profile is to put the
+              patient on today's board. Front Office reads ?patient= and
+              either finds them there or opens Quick Intake with them
+              pre-selected - no re-searching by name. Clinicians don't check
+              patients in, so they don't get the button. */}
+          {!isDoctorOrExpert && (
+            <Link
+              className="no-underline"
+              to={`/dashboard/front-office?patient=${patientId}`}
+            >
+              <Button
+                color="primary"
+                size="sm"
+                startContent={<IoEnterOutline className="w-3.5 h-3.5" />}
+                variant="bordered"
+              >
+                Check In
+              </Button>
+            </Link>
+          )}
           <Link
             className="no-underline"
             to={`/dashboard/appointments/new?patientId=${patientId}`}
@@ -944,11 +1008,11 @@ export default function PatientDetailPage() {
             <PatientPrescriptionsTab patientId={patientId!} />
           )}
 
-          {selectedTab === "billing" && isBillingEnabled && (
+          {selectedTab === "billing" && canViewBilling && (
             <PatientBillingTab patientId={patientId!} />
           )}
 
-          {selectedTab === "wallet" && isBillingEnabled && (
+          {selectedTab === "wallet" && canViewBilling && (
             <PatientWalletTab patient={patient} />
           )}
         </div>

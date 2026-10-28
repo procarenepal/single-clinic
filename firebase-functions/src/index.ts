@@ -1,7 +1,8 @@
 import { onRequest } from "firebase-functions/v2/https";
 import { onSchedule } from "firebase-functions/v2/scheduler";
 import * as logger from "firebase-functions/logger";
-import * as admin from "firebase-admin";
+import { getAuth } from "firebase-admin/auth";
+import { FieldValue } from "firebase-admin/firestore";
 import axios from "axios";
 
 import { SMSService, db } from "./smsService";
@@ -24,8 +25,10 @@ export { firestoreBackup } from "./firestoreBackup";
 
 // Disables/revokes a deactivated staff login's Firebase Auth account —
 // the server-side enforcement point Staff & User Management's "Deactivate"
-// action didn't have. See userAccountControl.ts.
-export { setUserAccountDisabled } from "./userAccountControl";
+// action didn't have. Permanently deletes a login (Auth account + Firestore
+// user doc + role assignments) for the "Delete" action. See
+// userAccountControl.ts.
+export { setUserAccountDisabled, deleteUserAccount } from "./userAccountControl";
 
 const ALLOWED_IRD_HOSTS = ["https://cbapi.ird.gov.np"];
 
@@ -48,7 +51,7 @@ export const irdProxy = onRequest({ cors: true }, async (req, res) => {
       return;
     }
     try {
-      await admin.auth().verifyIdToken(authHeader.substring(7));
+      await getAuth().verifyIdToken(authHeader.substring(7));
     } catch (authErr) {
       res
         .status(401)
@@ -353,7 +356,7 @@ export const smsQuotaReset = onSchedule(
           batch.update(doc.ref, {
             currentDailySMS: 0,
             lastResetDate: today,
-            updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+            updatedAt: FieldValue.serverTimestamp(),
           });
         }
         await batch.commit();

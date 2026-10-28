@@ -619,10 +619,13 @@ export default function PrescriptionDetailPage() {
           >
             Print
           </Button>
+          {/* Styled the same as Edit/Print (not color="primary") until this
+              actually works — it was the most visually prominent button on
+              the page while only popping a "coming soon" toast. */}
           <Button
-            color="primary"
             size="sm"
             startContent={<IoDownloadOutline className="w-3.5 h-3.5" />}
+            variant="bordered"
             onClick={handleDownload}
           >
             Download

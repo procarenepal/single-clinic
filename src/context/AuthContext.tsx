@@ -1,4 +1,4 @@
-import React, { createContext, useContext } from "react";
+import React, { createContext, useContext, useMemo } from "react";
 import { User as FirebaseUser } from "firebase/auth";
 
 import { useAuth } from "../hooks/useAuth";
@@ -49,8 +49,16 @@ const AuthContext = createContext<AuthContextType | undefined>(undefined);
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const auth = useAuth();
 
-  // Map the useAuth return values to match the AuthContextType interface
-  const contextValue: AuthContextType = {
+  // Map the useAuth return values to match the AuthContextType interface.
+  //
+  // Memoized on `auth`, which useAuth() already memoizes (useAuth.ts:534) -
+  // so this object's identity now only changes when auth state actually
+  // changes. Before this it was rebuilt as a fresh literal on EVERY render
+  // of the provider, which sits above the whole app: every one of the ~120
+  // useAuthContext() consumers re-rendered on every navigation even when
+  // nothing about the user/clinic/permissions had changed.
+  const contextValue: AuthContextType = useMemo(
+    () => ({
     currentUser: auth.currentUser,
     userData: auth.userData,
     clinicId: auth.clinicId,
@@ -71,7 +79,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     checkClinicSubscription: auth.checkClinicSubscription,
     updateProfileInfo: auth.updateProfileInfo,
     updateEmailInfo: (auth as any).updateEmailInfo,
-  };
+    }),
+    [auth],
+  );
 
   return (
     <AuthContext.Provider value={contextValue}>{children}</AuthContext.Provider>

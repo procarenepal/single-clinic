@@ -45,14 +45,20 @@ const getPharmacyDue = (purchase: MedicinePurchase): number => {
   return Math.max(0, netAfterReturns - paidAmount);
 };
 
-interface InvoiceLike {
+export interface InvoiceLike {
   id: string;
   invoiceNumber?: string;
   status?: string;
   balanceAmount?: number;
   totalAmount?: number;
   isCreditNote?: boolean;
+  linkedInvoiceId?: string;
   linkedInvoiceNumber?: string;
+}
+
+export interface InvoiceDue<T extends InvoiceLike = InvoiceLike> {
+  invoice: T;
+  due: number;
 }
 
 /**
@@ -63,15 +69,20 @@ interface InvoiceLike {
  * changes; the receivable it represents does. (A flag like hasCreditNote
  * cannot carry this: a partial credit note sets it too, and the rest of
  * the balance is still owed.)
+ *
+ * Returns one entry per still-owing original invoice (cancelled and
+ * credit-note rows themselves excluded) paired with its net-of-credit-note
+ * due amount — not just the bare numbers — so a caller can act per-invoice
+ * (e.g. group by patient, show an aging date) rather than only sum them.
  */
-const invoiceDues = (list: readonly InvoiceLike[]): number[] => {
+export const invoiceDues = <T extends InvoiceLike>(
+  list: readonly T[],
+): InvoiceDue<T>[] => {
   const reversed = new Map<string, number>();
 
   for (const b of list) {
     if (!b.isCreditNote) continue;
-    const key =
-      (b as { linkedInvoiceId?: string }).linkedInvoiceId ||
-      b.linkedInvoiceNumber;
+    const key = b.linkedInvoiceId || b.linkedInvoiceNumber;
 
     if (key) {
       reversed.set(
@@ -83,15 +94,16 @@ const invoiceDues = (list: readonly InvoiceLike[]): number[] => {
 
   return list
     .filter((b) => b.status !== "cancelled" && !b.isCreditNote)
-    .map((b) =>
-      Math.max(
+    .map((invoice) => ({
+      invoice,
+      due: Math.max(
         0,
-        (b.balanceAmount || 0) -
-          (reversed.get(b.id) || 0) -
-          (reversed.get(b.invoiceNumber || "") || 0),
+        (invoice.balanceAmount || 0) -
+          (reversed.get(invoice.id) || 0) -
+          (reversed.get(invoice.invoiceNumber || "") || 0),
       ),
-    )
-    .filter((due) => due >= 0.005);
+    }))
+    .filter((entry) => entry.due >= 0.005);
 };
 
 export async function getPatientOutstandingSummary(
@@ -115,8 +127,8 @@ export async function getPatientOutstandingSummary(
     .map((p) => getPharmacyDue(p))
     .filter((due) => due > 0);
 
-  const appointmentDue = appointmentDues.reduce((s, due) => s + due, 0);
-  const pathologyDue = pathologyDues.reduce((s, due) => s + due, 0);
+  const appointmentDue = appointmentDues.reduce((s, d) => s + d.due, 0);
+  const pathologyDue = pathologyDues.reduce((s, d) => s + d.due, 0);
   const pharmacyDue = pharmacyDuesByPurchase.reduce((s, due) => s + due, 0);
 
   return {

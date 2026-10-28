@@ -69,6 +69,10 @@ export default {
         'sans': ['Nunito', 'Plus Jakarta Sans', 'Inter', 'system-ui', 'sans-serif'],
         'mono': ['JetBrains Mono', 'Fira Code', 'monospace'],
         'nepali': ['Noto Sans Devanagari', 'sans-serif'],
+        // Editorial display serif — public/marketing headings only (loaded
+        // in index.html). Use via `font-serif`; see
+        // src/components/landing/typography.ts for the canonical scale.
+        'serif': ['Fraunces', 'Georgia', 'serif'],
       },
 
       // ── Semantic type scale (Clinic Clarity) ─────────────────────────────
@@ -98,6 +102,14 @@ export default {
         'xl': '0.75rem',
         '2xl': '1rem',
         'full': '9999px',
+      },
+
+      // @heroui/theme <=2.4.17 injected this default itself; from 2.4.18 it no
+      // longer does, so without it every `transition-*` utility in the app
+      // that has no explicit duration-N falls back to Tailwind's 150ms.
+      // Pinned here to keep the timing the UI was built against.
+      transitionDuration: {
+        DEFAULT: '250ms',
       },
 
       // ── Zero shadows (flat design — borders only) ─────────────────────────

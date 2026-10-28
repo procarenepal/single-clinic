@@ -18,6 +18,7 @@ import { User } from "../types/models";
 import { onInvalidation } from "../services/invalidationChannel";
 import { userService } from "../services/userService";
 import { setCurrentClinicId } from "@/services/currentClinic";
+import { cacheService } from "@/services/cacheService";
 
 // Extended user type that includes Firebase user and our custom user data
 interface ExtendedUser extends FirebaseUser {
@@ -56,6 +57,14 @@ export function useAuth(options: { dataOnly?: boolean } = {}) {
 
   // Logout current user
   const logout = async () => {
+    // cacheService persists RBAC permissions and clinic-wide patient/
+    // doctor/appointment lists to localStorage (TTL 3-10 min) — none of
+    // the four logout call sites across the app cleared it, so that data
+    // kept sitting in the browser's localStorage, readable by anyone with
+    // access to the same device/profile, for up to its TTL after the
+    // staff member who signed out believed the session had ended.
+    cacheService.clearAll();
+
     return signOut(auth);
   };
 

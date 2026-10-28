@@ -109,25 +109,24 @@ export default function ProfilePage() {
       setAppointments(data || []);
 
       if (data && data.length > 0) {
-        const uniquePatientIds = [...new Set(data.map((apt) => apt.patientId))];
-        const patientNamePromises = uniquePatientIds.map(async (patientId) => {
-          try {
-            const patient = await patientService.getPatientById(patientId);
+        // One cached, clinic-wide fetch + an in-memory lookup instead of
+        // one getDoc per unique patient this doctor has ever seen — same
+        // fix as doctors/[doctorId]/index.tsx's identical duplicated code.
+        try {
+          const allPatients = await patientService.getPatients(
+            userData?.clinicId,
+          );
+          const patientById = new Map(allPatients.map((p) => [p.id, p.name]));
+          const nameMap: Record<string, string> = {};
 
-            return { patientId, name: patient?.name || "Unknown Patient" };
-          } catch {
-            return { patientId, name: "Unknown Patient" };
+          for (const apt of data) {
+            nameMap[apt.patientId] =
+              patientById.get(apt.patientId) || "Unknown Patient";
           }
-        });
-        const results = await Promise.allSettled(patientNamePromises);
-        const nameMap: Record<string, string> = {};
-
-        results.forEach((r) => {
-          if (r.status === "fulfilled") {
-            nameMap[r.value.patientId] = r.value.name;
-          }
-        });
-        setPatientNames(nameMap);
+          setPatientNames(nameMap);
+        } catch {
+          setPatientNames({});
+        }
       }
     } catch (err) {
       console.error(err);

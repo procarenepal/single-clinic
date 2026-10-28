@@ -509,7 +509,9 @@ export const auditLogService = {
     | "session_started"
     | "session_released"
     | "session_consumed"
-    | "refunded";
+    | "refunded"
+    | "next_visit_scheduled"
+    | "next_visit_cleared";
     details?: Record<string, any>;
   }): Promise<string> {
     return this.createLog({
@@ -604,6 +606,111 @@ export const auditLogService = {
         reason: data.reason,
         before: data.before,
         after: data.after,
+      },
+    });
+  },
+
+  /**
+   * Helper to log a manual stock write-off/adjustment (the Inventory tab's
+   * "Adjust" action) — previously the ONLY record of why a medicine's
+   * stock changed was the stockTransactions row itself; there was no
+   * audit-log entry at all, unlike every other pharmacy money/stock event.
+   */
+  async logStockAdjustment(data: {
+    performedBy: string;
+    performedByName?: string;
+    performedByEmail?: string;
+    clinicId: string;
+    branchId?: string;
+    medicineId: string;
+    medicineName?: string;
+    adjustmentType: "add" | "deduct" | "set";
+    reason?: string;
+    oldTotal: number;
+    newTotal: number;
+    totalDiff: number;
+  }): Promise<string> {
+    return this.createLog({
+      eventType: "pharmacy_stock_adjusted",
+      performedBy: data.performedBy,
+      performedByName: data.performedByName,
+      performedByEmail: data.performedByEmail,
+      clinicId: data.clinicId,
+      branchId: data.branchId,
+      status: "success",
+      details: {
+        medicineId: data.medicineId,
+        medicineName: data.medicineName,
+        adjustmentType: data.adjustmentType,
+        reason: data.reason,
+        oldTotal: data.oldTotal,
+        newTotal: data.newTotal,
+        totalDiff: data.totalDiff,
+      },
+    });
+  },
+
+  /**
+   * Helper to log a supplier ledger write (a recorded purchase, a
+   * payment, or an edit to an existing entry) — money owed to a real
+   * supplier, previously with no audit trail at all.
+   */
+  async logSupplierLedgerChange(data: {
+    performedBy: string;
+    performedByName?: string;
+    performedByEmail?: string;
+    clinicId: string;
+    branchId?: string;
+    supplierId: string;
+    supplierName?: string;
+    action: "purchase_recorded" | "payment_recorded" | "entry_edited";
+    debitAmount?: number;
+    creditAmount?: number;
+    entryId?: string;
+  }): Promise<string> {
+    return this.createLog({
+      eventType: "supplier_ledger_changed",
+      performedBy: data.performedBy,
+      performedByName: data.performedByName,
+      performedByEmail: data.performedByEmail,
+      clinicId: data.clinicId,
+      branchId: data.branchId,
+      status: "success",
+      details: {
+        supplierId: data.supplierId,
+        supplierName: data.supplierName,
+        action: data.action,
+        debitAmount: data.debitAmount,
+        creditAmount: data.creditAmount,
+        entryId: data.entryId,
+      },
+    });
+  },
+
+  /**
+   * Helper to log a Pharmacy Settings change — the tax rate applied to
+   * every future sale/IRD filing, payment methods, and the role-
+   * permission matrix that governs every other pharmacy action. Until
+   * this, changing any of it left no record of who changed what.
+   */
+  async logPharmacySettingsChange(data: {
+    performedBy: string;
+    performedByName?: string;
+    performedByEmail?: string;
+    clinicId: string;
+    branchId?: string;
+    changedFields: string[];
+  }): Promise<string> {
+    return this.createLog({
+      eventType: "pharmacy_settings_changed",
+      performedBy: data.performedBy,
+      performedByName: data.performedByName,
+      performedByEmail: data.performedByEmail,
+      clinicId: data.clinicId,
+      branchId: data.branchId,
+      status: "success",
+      details: {
+        changedFields: data.changedFields,
       },
     });
   },

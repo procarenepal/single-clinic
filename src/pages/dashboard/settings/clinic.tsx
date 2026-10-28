@@ -8,7 +8,6 @@ import {
   IoMailOutline,
   IoImageOutline,
   IoPencilOutline,
-  IoCheckmarkCircleOutline,
   IoWarningOutline,
   IoRefreshOutline,
   IoShieldCheckmarkOutline,
@@ -31,10 +30,9 @@ import {
   useDisclosure,
 } from "@/components/ui";
 import { Link } from "@/components/ui/link";
-import { Clinic, ClinicType, SubscriptionPlan } from "@/types/models";
+import { Clinic, ClinicType } from "@/types/models";
 import { clinicService } from "@/services/clinicService";
 import { clinicTypeService } from "@/services/clinicTypeService";
-import { subscriptionService } from "@/services/subscriptionService";
 import { useAuthContext } from "@/context/AuthContext";
 import { addToast } from "@/components/ui/toast";
 import { uploadFileToFirebase } from "@/services/firebaseStorageService";
@@ -166,15 +164,13 @@ const VALIDATION_RULES: Record<keyof FormData, ValidationRule> = {
 };
 
 export default function ClinicSettingsPage() {
-  const { clinicId } = useAuthContext();
+  const { clinicId, isClinicAdmin, isLoading: isAuthLoading } =
+    useAuthContext();
   const { isOpen, onOpen, onClose } = useDisclosure();
 
   // State management
   const [clinic, setClinic] = useState<Clinic | null>(null);
   const [clinicTypes, setClinicTypes] = useState<ClinicType[]>([]);
-  const [subscriptionPlans, setSubscriptionPlans] = useState<
-    SubscriptionPlan[]
-  >([]);
   const [loadingStates, setLoadingStates] = useState<LoadingStates>({
     data: true,
     saving: false,
@@ -453,26 +449,11 @@ export default function ClinicSettingsPage() {
     }
   }, []);
 
-  // Load subscription plans with retry logic
-  const loadSubscriptionPlans = useCallback(async () => {
-    try {
-      const plans = await retryOperation(() =>
-        subscriptionService.getAllSubscriptionPlans(),
-      );
-
-      setSubscriptionPlans(plans);
-    } catch (error) {
-      console.error("Error loading subscription plans:", error);
-      // Don't show error for subscription plans as it's not critical
-    }
-  }, []);
-
   // Load data on component mount
   useEffect(() => {
     loadClinicData();
     loadClinicTypes();
-    loadSubscriptionPlans();
-  }, [clinicId, loadClinicData, loadClinicTypes, loadSubscriptionPlans]);
+  }, [clinicId, loadClinicData, loadClinicTypes]);
 
   // Clear validation errors when modal opens
   useEffect(() => {
@@ -765,15 +746,6 @@ export default function ClinicSettingsPage() {
     };
   }, [clinicTypes]);
 
-  // Memoized subscription plan name lookup
-  const getSubscriptionPlanName = useMemo(() => {
-    return (planId: string) => {
-      const plan = subscriptionPlans.find((p) => p.id === planId);
-
-      return plan ? plan.name : "Unknown Plan";
-    };
-  }, [subscriptionPlans]);
-
   // Memoized form validation status
   const formIsValid = useMemo(() => {
     // Check if form data is loaded (not all empty strings)
@@ -802,6 +774,34 @@ export default function ClinicSettingsPage() {
 
     return !hasValidationErrors;
   }, [validationErrors, formData, touchedFields]);
+
+  // This page has no route-level RBAC guard — every other settings
+  // sub-page is wrapped in RbacProtectedRoute, but this one (and
+  // settings/theme, settings/homepage) is registered under "Core
+  // Settings Routes - No RBAC needed for basic settings" in App.tsx. That
+  // was never true here: this form holds the clinic's legal/business
+  // identity AND its IRD/CBMS tax-filing API URL/username/password, which
+  // firestore.rules backs with a broad `allow get: if isAuthenticated()`
+  // — any staff login (front-desk, pharmacist, doctor), not just an
+  // admin, could view and (via this page) attempt to change them. A
+  // RbacProtectedRoute pagePath would need a matching "pages" entry to
+  // exist first (fails closed otherwise, blocking admins too) — this
+  // mirrors the simpler, self-contained inline gate
+  // RBACManagementPage (Settings > Staff) already uses for the same
+  // reason, with no dependency on that system. Checked after every hook
+  // above, never before, so it can't change the hook-call order.
+  if (!isAuthLoading && (!isClinicAdmin() || !clinicId)) {
+    return (
+      <div className="flex flex-col items-center justify-center py-20 text-center gap-3">
+        <IoShieldCheckmarkOutline className="text-text-muted" size={48} />
+        <h2 className="text-xl font-semibold">Access Denied</h2>
+        <p className="text-text-muted max-w-md">
+          You need clinic administrator privileges to view or change clinic
+          settings.
+        </p>
+      </div>
+    );
+  }
 
   if (loadingStates.data) {
     return (
@@ -1138,97 +1138,6 @@ export default function ClinicSettingsPage() {
               </CardBody>
             </Card>
 
-            {/* Subscription Information */}
-            <Card className="lg:col-span-2">
-              <CardHeader className="flex gap-3">
-                <IoCheckmarkCircleOutline className="w-5 h-5 text-health-600" />
-                <div>
-                  <h3 className="text-stat-sm font-semibold text-[rgb(var(--color-text))]">
-                    Subscription Information
-                  </h3>
-                  <p className="text-sm text-[rgb(var(--color-text-muted))]">
-                    Your current subscription details
-                  </p>
-                </div>
-              </CardHeader>
-              <Divider className="opacity-50" />
-              <CardBody className="space-y-4">
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                  <div>
-                    <p className="text-sm font-medium text-[rgb(var(--color-text-muted))] mb-1">
-                      Status
-                    </p>
-                    <Chip
-                      color={
-                        clinic.subscriptionStatus === "active"
-                          ? "success"
-                          : clinic.subscriptionStatus === "suspended"
-                            ? "warning"
-                            : "danger"
-                      }
-                      size="sm"
-                      variant="flat"
-                    >
-                      {clinic.subscriptionStatus
-                        ? clinic.subscriptionStatus.charAt(0).toUpperCase() +
-                          clinic.subscriptionStatus.slice(1)
-                        : "Unknown"}
-                    </Chip>
-                  </div>
-
-                  <div>
-                    <p className="text-sm font-medium text-[rgb(var(--color-text-muted))] mb-1">
-                      Plan
-                    </p>
-                    <p className="text-[rgb(var(--color-text))]">
-                      {getSubscriptionPlanName(clinic.subscriptionPlan)}
-                    </p>
-                  </div>
-
-                  <div>
-                    <p className="text-sm font-medium text-[rgb(var(--color-text-muted))] mb-1">
-                      Billing Type
-                    </p>
-                    <Chip
-                      color={
-                        clinic.subscriptionType === "yearly"
-                          ? "primary"
-                          : "default"
-                      }
-                      size="sm"
-                      variant="flat"
-                    >
-                      {clinic.subscriptionType === "yearly"
-                        ? "Yearly"
-                        : "Monthly"}
-                    </Chip>
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                  <div>
-                    <p className="text-sm font-medium text-[rgb(var(--color-text-muted))] mb-1">
-                      Start Date
-                    </p>
-                    <p className="text-[rgb(var(--color-text))] text-sm">
-                      {clinic.subscriptionStartDate?.toLocaleDateString() ||
-                        "N/A"}
-                    </p>
-                  </div>
-
-                  {clinic.subscriptionEndDate && (
-                    <div>
-                      <p className="text-sm font-medium text-[rgb(var(--color-text-muted))] mb-1">
-                        End Date
-                      </p>
-                      <p className="text-[rgb(var(--color-text))] text-sm">
-                        {clinic.subscriptionEndDate?.toLocaleDateString()}
-                      </p>
-                    </div>
-                  )}
-                </div>
-              </CardBody>
-            </Card>
           </div>
         )}
       </div>

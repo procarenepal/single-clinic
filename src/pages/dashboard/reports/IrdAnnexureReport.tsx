@@ -86,7 +86,16 @@ export const IrdAnnexureReport: React.FC<IrdAnnexureReportProps> = ({
 
   // Combine and normalize data from Appointments, Pathology, and Pharmacy
   const allRecords = useMemo<CombinedIrdRecord[]>(() => {
-    const formattedBillings: CombinedIrdRecord[] = billings.map((b) => {
+    // Cancelling an invoice only sets status: "cancelled" — it does not
+    // zero out totalAmount/taxableAmount/taxAmount, so a cancelled invoice
+    // left unfiltered here would inflate Total Sales/VAT and the Annexure
+    // 13 export by its full original figures. Every other stat block on
+    // this Reports page already excludes cancelled rows the same way.
+    const activeBillings = billings.filter((b) => b.status !== "cancelled");
+    const activePathologyBillings = pathologyBillings.filter(
+      (b) => b.status !== "cancelled",
+    );
+    const formattedBillings: CombinedIrdRecord[] = activeBillings.map((b) => {
       const total = b.totalAmount || 0;
       const tax = b.taxAmount || 0;
       const discount = (b.discountAmount || 0) + (b.mainDiscountAmount || 0) + (b.itemDiscountAmount || 0);
@@ -116,7 +125,7 @@ export const IrdAnnexureReport: React.FC<IrdAnnexureReportProps> = ({
       };
     });
 
-    const formattedPathology: CombinedIrdRecord[] = pathologyBillings.map((b) => {
+    const formattedPathology: CombinedIrdRecord[] = activePathologyBillings.map((b) => {
       const total = b.totalAmount || 0;
       const tax = b.taxAmount || 0;
       const discount = b.discountAmount || 0;
