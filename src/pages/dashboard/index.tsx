@@ -332,21 +332,33 @@ function TabStrip({ tabs, selected, onChange }: TabStripProps) {
 }
 
 function QuickActions() {
+  const { userData } = useAuthContext();
+  const isDoctorOrExpert =
+    userData?.role === "doctor" || userData?.role === "expert";
+
   const actions = [
-    {
-      label: "New Appointment",
-      icon: <IoCalendarOutline />,
-      href: "/dashboard/appointments/new",
-      color: "text-blue-500",
-      bg: "bg-blue-500/10",
-    },
-    {
-      label: "Register Patient",
-      icon: <IoPersonAddOutline />,
-      href: "/dashboard/patients/new",
-      color: "text-emerald-500",
-      bg: "bg-emerald-500/10",
-    },
+    // Scheduling and patient registration are front-desk/admin actions —
+    // doctors/experts land on an already-blocked page if they follow
+    // these (see appointments/new.tsx, new-patient.tsx), so skip showing
+    // a dead-end tile for them at all.
+    ...(isDoctorOrExpert
+      ? []
+      : [
+          {
+            label: "New Appointment",
+            icon: <IoCalendarOutline />,
+            href: "/dashboard/appointments/new",
+            color: "text-blue-500",
+            bg: "bg-blue-500/10",
+          },
+          {
+            label: "Register Patient",
+            icon: <IoPersonAddOutline />,
+            href: "/dashboard/patients/new",
+            color: "text-emerald-500",
+            bg: "bg-emerald-500/10",
+          },
+        ]),
     {
       label: "New Prescription",
       icon: <IoReceiptOutline />,

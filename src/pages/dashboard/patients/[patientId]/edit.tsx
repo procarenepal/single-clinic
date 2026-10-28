@@ -8,6 +8,7 @@ import {
   IoMedicalOutline,
   IoAddOutline,
   IoWarningOutline,
+  IoLockClosedOutline,
   IoCloseOutline,
 } from "react-icons/io5";
 import { useCallback } from "react";
@@ -308,7 +309,12 @@ function ReferralSourceSelect({
 export default function PatientEditPage() {
   const { patientId } = useParams<{ patientId: string }>();
   const navigate = useNavigate();
-  const { clinicId, currentUser } = useAuthContext();
+  const {
+    clinicId,
+    currentUser,
+    userData,
+    isLoading: authLoading,
+  } = useAuthContext();
 
   const [patient, setPatient] = useState<Patient | null>(null);
   const [doctors, setDoctors] = useState<Doctor[]>([]);
@@ -853,6 +859,25 @@ export default function PatientEditPage() {
         <Button color="primary" onClick={() => navigate("/dashboard/patients")}>
           Back to Patients
         </Button>
+      </div>
+    );
+  }
+
+  // Editing patient demographics/contact info stays a front desk/admin
+  // task — same direct role check as new-patient.tsx, since the
+  // "/dashboard/patients" RBAC permission is page-level and shared with
+  // the list/view routes.
+  if (
+    !authLoading &&
+    (userData?.role === "doctor" || userData?.role === "expert")
+  ) {
+    return (
+      <div className="flex flex-col items-center justify-center min-h-[320px] gap-3 text-center">
+        <IoLockClosedOutline className="w-8 h-8 text-default-400" />
+        <p className="text-sm text-text-muted max-w-sm">
+          Editing patient details is handled by front desk/admin staff. Ask
+          a receptionist or clinic admin to update this record.
+        </p>
       </div>
     );
   }

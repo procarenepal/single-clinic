@@ -1325,22 +1325,28 @@ export default function PatientsPage() {
                                   View Details
                                 </Link>
                               </DropdownItem>
-                              <DropdownItem key="edit">
-                                <Link
-                                  className="no-underline text-text-main block w-full"
-                                  to={`/dashboard/patients/${patient.id}/edit`}
-                                >
-                                  Edit
-                                </Link>
-                              </DropdownItem>
-                              <DropdownItem key="appointment">
-                                <Link
-                                  className="no-underline text-text-main block w-full"
-                                  to={`/dashboard/appointments/new?patientId=${patient.id}`}
-                                >
-                                  New Appointment
-                                </Link>
-                              </DropdownItem>
+                              {userData?.role !== "doctor" &&
+                                userData?.role !== "expert" && (
+                                  <DropdownItem key="edit">
+                                    <Link
+                                      className="no-underline text-text-main block w-full"
+                                      to={`/dashboard/patients/${patient.id}/edit`}
+                                    >
+                                      Edit
+                                    </Link>
+                                  </DropdownItem>
+                                )}
+                              {userData?.role !== "doctor" &&
+                                userData?.role !== "expert" && (
+                                  <DropdownItem key="appointment">
+                                    <Link
+                                      className="no-underline text-text-main block w-full"
+                                      to={`/dashboard/appointments/new?patientId=${patient.id}`}
+                                    >
+                                      New Appointment
+                                    </Link>
+                                  </DropdownItem>
+                                )}
                               {patient.isCritical ? (
                                 <DropdownItem
                                   key="remove-critical"

@@ -7,7 +7,11 @@ import {
   IoCalendarOutline,
   IoTimeOutline,
 } from "react-icons/io5";
-import { IoAddOutline, IoTrashOutline } from "react-icons/io5";
+import {
+  IoAddOutline,
+  IoTrashOutline,
+  IoLockClosedOutline,
+} from "react-icons/io5";
 
 import { title } from "@/components/primitives";
 import { Button } from "@/components/ui/button";
@@ -233,7 +237,8 @@ function CustomInput({
 export default function NewAppointmentPage() {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
-  const { clinicId, currentUser, userData } = useAuthContext();
+  const { clinicId, currentUser, userData, isLoading: authLoading } =
+    useAuthContext();
   const [loading, setLoading] = useState(false);
   const [patients, setPatients] = useState<Patient[]>([]);
   const [doctors, setDoctors] = useState<Doctor[]>([]);
@@ -767,6 +772,24 @@ export default function NewAppointmentPage() {
         <div className="bg-surface border border-border-base rounded-2xl p-12 flex items-center justify-center shadow-sm">
           <Spinner size="md" />
         </div>
+      </div>
+    );
+  }
+
+  // Scheduling stays a front desk/admin task — same direct role check as
+  // new-patient.tsx, since the "/dashboard/appointments" RBAC permission
+  // is page-level and shared with the list/detail views.
+  if (
+    !authLoading &&
+    (userData?.role === "doctor" || userData?.role === "expert")
+  ) {
+    return (
+      <div className="flex flex-col items-center justify-center min-h-[320px] gap-3 text-center">
+        <IoLockClosedOutline className="w-8 h-8 text-default-400" />
+        <p className="text-sm text-text-muted max-w-sm">
+          Scheduling a new appointment is handled by front desk/admin staff.
+          Ask a receptionist or clinic admin to book this.
+        </p>
       </div>
     );
   }

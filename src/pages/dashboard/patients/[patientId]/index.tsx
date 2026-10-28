@@ -884,19 +884,21 @@ export default function PatientDetailPage() {
           >
             {isGeneratingPrint ? "Generating…" : "Print All"}
           </Button>
-          <Link
-            className="no-underline"
-            to={`/dashboard/patients/${patientId}/edit`}
-          >
-            <Button
-              color="primary"
-              size="sm"
-              startContent={<IoCreateOutline className="w-3.5 h-3.5" />}
-              variant="bordered"
+          {!isDoctorOrExpert && (
+            <Link
+              className="no-underline"
+              to={`/dashboard/patients/${patientId}/edit`}
             >
-              Edit
-            </Button>
-          </Link>
+              <Button
+                color="primary"
+                size="sm"
+                startContent={<IoCreateOutline className="w-3.5 h-3.5" />}
+                variant="bordered"
+              >
+                Edit
+              </Button>
+            </Link>
+          )}
           {/* Reception's most common next step from a profile is to put the
               patient on today's board. Front Office reads ?patient= and
               either finds them there or opens Quick Intake with them

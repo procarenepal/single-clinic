@@ -712,11 +712,13 @@ export default function AppointmentsPage() {
           <p className="text-[13px] text-text-muted mb-4">
             You have no appointments scheduled for this period.
           </p>
-          <Link to="/dashboard/appointments/new">
-            <Button color="primary" startContent={<IoAddOutline />}>
-              Schedule Appointment
-            </Button>
-          </Link>
+          {userData?.role !== "doctor" && userData?.role !== "expert" && (
+            <Link to="/dashboard/appointments/new">
+              <Button color="primary" startContent={<IoAddOutline />}>
+                Schedule Appointment
+              </Button>
+            </Link>
+          )}
         </div>
       );
     }
@@ -933,14 +935,16 @@ export default function AppointmentsPage() {
               <IoGridOutline className="w-4 h-4" /> Table
             </button>
           </div>
-          <Link to="/dashboard/appointments/new">
-            <Button
-              color="primary"
-              startContent={<IoAddOutline className="w-4 h-4" />}
-            >
-              New
-            </Button>
-          </Link>
+          {userData?.role !== "doctor" && userData?.role !== "expert" && (
+            <Link to="/dashboard/appointments/new">
+              <Button
+                color="primary"
+                startContent={<IoAddOutline className="w-4 h-4" />}
+              >
+                New
+              </Button>
+            </Link>
+          )}
         </div>
       </div>
 
