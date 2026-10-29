@@ -315,11 +315,24 @@ export const QueueList: React.FC<QueueListProps> = ({
                     {(() => {
                       const lobbyAppts = appts.filter(a => getPatientStage(a) === "lobby");
                       const firstLobbyAppt = lobbyAppts.find(a => a.doctorId && a.doctorId !== "unassigned") || lobbyAppts[0];
-                      
+
+                      // isVisitLevelGuidedAction's labels span two different
+                      // stages: lobby's fee-collection/triage prompts, and
+                      // billing's "Settle Billing Invoice" — the latter had
+                      // no promotion target here at all, so once that label
+                      // correctly matched (see isVisitLevelGuidedAction's own
+                      // comment above), the button was suppressed from its
+                      // per-row slot with nowhere left to render — a billing-
+                      // stage visit showed no settle action anywhere.
+                      const billingAppts = appts.filter(a => getPatientStage(a) === "billing");
+                      const firstBillingAppt = billingAppts.find(a => a.doctorId && a.doctorId !== "unassigned") || billingAppts[0];
+
+                      const candidate = firstLobbyAppt || firstBillingAppt;
+
                       let visitActionNode = null;
-                      
-                      if (firstLobbyAppt) {
-                        const visitAction = getGuidedAction(firstLobbyAppt);
+
+                      if (candidate) {
+                        const visitAction = getGuidedAction(candidate);
                         if (isVisitLevelGuidedAction(visitAction.label)) {
                           visitActionNode = (
                             <button
