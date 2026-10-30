@@ -1143,69 +1143,115 @@ export default function InvoiceDetailPage() {
                   </tr>
                 </thead>
                 <tbody>
-                  {invoice.items.map((item, index) => {
+                  {(() => {
                     // A service shared by more than one clinician bills the
                     // patient on exactly one line (price > 0); every OTHER
-                    // clinician assigned to it gets a line with price 0 —
-                    // nothing added to this invoice — whose amount instead
+                    // clinician assigned to it gets its own line with price 0
+                    // — nothing added to this invoice — whose amount instead
                     // carries their OWN commission base (see
-                    // asCommissionOnlyLine). Showing that raw "Price: 0,
-                    // Amount: 1,200" pairing on a patient-facing invoice
-                    // reads as a pricing error, not the deliberate split it
-                    // is — package-session lines use the identical price-0/
-                    // amount-as-commission-base shape for the same reason
-                    // (buildPackageSessionLine), so this applies there too.
-                    const isCommissionOnly = isCommissionOnlyLine(item);
+                    // asCommissionOnlyLine). That used to render as its own
+                    // full table row ("COMMISSION ONLY" badge or not), which
+                    // still reads as the same service billed twice at a
+                    // glance — exactly what this file's own prior comment
+                    // predicted. Folding each commission-only companion into
+                    // the real line's cell as a sub-line instead means the
+                    // table shows exactly one row per actual charge.
+                    // Companions are always the line(s) immediately
+                    // following their real line (asCommissionOnlyLine is
+                    // generated right alongside it), so grouping by array
+                    // adjacency — not a shared id — is what "see the
+                    // matching line above" already assumed.
+                    const groups: {
+                      item: (typeof invoice.items)[number];
+                      originalIndex: number;
+                      companions: {
+                        item: (typeof invoice.items)[number];
+                        originalIndex: number;
+                      }[];
+                    }[] = [];
 
-                    return (
-                    <tr key={index}>
-                      <td className="text-center text-[13px] text-[rgb(var(--color-text-muted))]">
-                        {index + 1}
-                      </td>
-                      <td>
-                        <div>
-                          <p className="font-medium text-[rgb(var(--color-text))] text-[13px]">
-                            {item.appointmentTypeName}
-                          </p>
-                          {item.doctorName &&
-                            item.doctorName !== "Unknown Doctor" &&
-                            item.doctorName !== "Expert Cabin" && (
-                              <p className="text-[12px] text-mountain-500 mt-0.5">
-                                Assigned: {item.doctorName}
-                                {isCommissionOnly && (
-                                  <span className="ml-1.5 text-[10px] font-semibold uppercase text-[rgb(var(--color-text-muted))] bg-[rgb(var(--color-surface-2))] px-1 py-0.5 rounded">
-                                    Commission only
-                                  </span>
-                                )}
+                    invoice.items.forEach((item, index) => {
+                      if (isCommissionOnlyLine(item) && groups.length > 0) {
+                        groups[groups.length - 1].companions.push({
+                          item,
+                          originalIndex: index,
+                        });
+                      } else {
+                        groups.push({ item, originalIndex: index, companions: [] });
+                      }
+                    });
+
+                    return groups.map((group, rowIndex) => {
+                      const { item, companions } = group;
+                      // Only true for the defensive fallback above (a
+                      // commission-only line with no preceding real line to
+                      // attach to) — in the normal case `item` here is
+                      // always the real, actually-billed line.
+                      const isOrphanCommissionOnly = isCommissionOnlyLine(item);
+
+                      return (
+                        <tr key={group.originalIndex}>
+                          <td className="text-center text-[13px] text-[rgb(var(--color-text-muted))]">
+                            {rowIndex + 1}
+                          </td>
+                          <td>
+                            <div>
+                              <p className="font-medium text-[rgb(var(--color-text))] text-[13px]">
+                                {item.appointmentTypeName}
                               </p>
-                            )}
-                          {item.commission > 0 && (
-                            <p className="text-[11px] text-[rgb(var(--color-text-muted))] mt-0.5">
-                              Commission: {item.commission}%
-                              {isCommissionOnly
-                                ? ` of ${formatCurrency(item.amount)} — not separately billed, see the matching line above`
-                                : ""}
-                            </p>
-                          )}
-                        </div>
-                      </td>
-                      <td className="text-center text-[13px]">
-                        {(item as any).hsCode || "—"}
-                      </td>
-                      <td className="text-center text-[13px]">
-                        {item.quantity}
-                      </td>
-                      <td className="text-right text-[13px]">
-                        {isCommissionOnly ? "—" : formatCurrency(item.price)}
-                      </td>
-                      <td className="text-right text-[13px]">
-                        {isCommissionOnly
-                          ? formatCurrency(0)
-                          : formatCurrency(item.amount)}
-                      </td>
-                    </tr>
-                    );
-                  })}
+                              {item.doctorName &&
+                                item.doctorName !== "Unknown Doctor" &&
+                                item.doctorName !== "Expert Cabin" && (
+                                  <p className="text-[12px] text-mountain-500 mt-0.5">
+                                    Assigned: {item.doctorName}
+                                  </p>
+                                )}
+                              {item.commission > 0 && (
+                                <p className="text-[11px] text-[rgb(var(--color-text-muted))] mt-0.5">
+                                  Commission: {item.commission}%
+                                </p>
+                              )}
+                              {companions.map((c) => {
+                                const name =
+                                  c.item.doctorName &&
+                                  c.item.doctorName !== "Unknown Doctor" &&
+                                  c.item.doctorName !== "Expert Cabin"
+                                    ? c.item.doctorName
+                                    : "Another clinician";
+
+                                return (
+                                  <p
+                                    key={c.originalIndex}
+                                    className="text-[11px] text-[rgb(var(--color-text-muted))] mt-0.5"
+                                  >
+                                    + {name}: {c.item.commission}% commission (
+                                    {formatCurrency(c.item.amount)}) — not
+                                    separately billed
+                                  </p>
+                                );
+                              })}
+                            </div>
+                          </td>
+                          <td className="text-center text-[13px]">
+                            {(item as any).hsCode || "—"}
+                          </td>
+                          <td className="text-center text-[13px]">
+                            {item.quantity}
+                          </td>
+                          <td className="text-right text-[13px]">
+                            {isOrphanCommissionOnly
+                              ? "—"
+                              : formatCurrency(item.price)}
+                          </td>
+                          <td className="text-right text-[13px]">
+                            {isOrphanCommissionOnly
+                              ? formatCurrency(0)
+                              : formatCurrency(item.amount)}
+                          </td>
+                        </tr>
+                      );
+                    });
+                  })()}
                 </tbody>
               </table>
             </div>
