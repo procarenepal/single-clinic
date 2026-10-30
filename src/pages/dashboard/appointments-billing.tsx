@@ -2946,41 +2946,90 @@ export default function AppointmentBillingPage() {
                 Items
               </h4>
               <div className="space-y-1">
-                {selectedBilling.items.map((i, idx) => {
+                {(() => {
                   // See the identical note in appointments-billing/[id].tsx:
                   // a service shared by more than one clinician bills the
                   // patient once; every OTHER clinician assigned to it gets
                   // a price-0 line whose amount is only their own
-                  // commission base, not a second charge. Shown plainly as
-                  // a commission-only line here instead of a confusing
-                  // "0 × qty" row with a nonzero total.
-                  const isCommissionOnly = isCommissionOnlyLine(i);
+                  // commission base, not a second charge. That used to
+                  // render as its own full row here too, which still read
+                  // as the same service billed twice at a glance — folding
+                  // each commission-only companion into the real line's own
+                  // card as a sub-line instead, same grouping-by-array-
+                  // adjacency approach as the detail page. Display only —
+                  // the underlying items/commission data is untouched.
+                  const groups: {
+                    item: (typeof selectedBilling.items)[number];
+                    originalIndex: number;
+                    companions: {
+                      item: (typeof selectedBilling.items)[number];
+                      originalIndex: number;
+                    }[];
+                  }[] = [];
 
-                  return (
-                  <div
-                    key={idx}
-                    className="flex justify-between items-center bg-surface border border-border-base p-2 rounded"
-                  >
-                    <div>
-                      <p className="font-medium">{i.appointmentTypeName}</p>
-                      {i.doctorName &&
-                        i.doctorName !== "Unknown Doctor" &&
-                        i.doctorName !== "Expert Cabin" && (
-                          <p className="text-[12px] text-mountain-500 my-0.5">
-                            Assigned: {i.doctorName}
-                            {isCommissionOnly && " (commission only)"}
+                  selectedBilling.items.forEach((item, idx) => {
+                    if (isCommissionOnlyLine(item) && groups.length > 0) {
+                      groups[groups.length - 1].companions.push({
+                        item,
+                        originalIndex: idx,
+                      });
+                    } else {
+                      groups.push({ item, originalIndex: idx, companions: [] });
+                    }
+                  });
+
+                  return groups.map((group) => {
+                    const { item: i, companions } = group;
+                    // Only true for the defensive fallback (a commission-
+                    // only line with no preceding real line to attach to).
+                    const isOrphanCommissionOnly = isCommissionOnlyLine(i);
+
+                    return (
+                      <div
+                        key={group.originalIndex}
+                        className="flex justify-between items-center bg-surface border border-border-base p-2 rounded"
+                      >
+                        <div>
+                          <p className="font-medium">{i.appointmentTypeName}</p>
+                          {i.doctorName &&
+                            i.doctorName !== "Unknown Doctor" &&
+                            i.doctorName !== "Expert Cabin" && (
+                              <p className="text-[12px] text-mountain-500 my-0.5">
+                                Assigned: {i.doctorName}
+                              </p>
+                            )}
+                          <p className="text-[11.5px] text-text-muted">
+                            {isOrphanCommissionOnly
+                              ? `Commission ${i.commission}% of ${fmtCur(i.amount)} — not separately billed`
+                              : `${fmtCur(i.price)} × ${i.quantity}`}
                           </p>
-                        )}
-                      <p className="text-[11.5px] text-text-muted">
-                        {isCommissionOnly
-                          ? `Commission ${i.commission}% of ${fmtCur(i.amount)} — not separately billed`
-                          : `${fmtCur(i.price)} × ${i.quantity}`}
-                      </p>
-                    </div>
-                    <span>{fmtCur(isCommissionOnly ? 0 : i.amount)}</span>
-                  </div>
-                  );
-                })}
+                          {companions.map((c) => {
+                            const name =
+                              c.item.doctorName &&
+                              c.item.doctorName !== "Unknown Doctor" &&
+                              c.item.doctorName !== "Expert Cabin"
+                                ? c.item.doctorName
+                                : "Another clinician";
+
+                            return (
+                              <p
+                                key={c.originalIndex}
+                                className="text-[11.5px] text-text-muted"
+                              >
+                                + {name}: {c.item.commission}% commission (
+                                {fmtCur(c.item.amount)}) — not separately
+                                billed
+                              </p>
+                            );
+                          })}
+                        </div>
+                        <span>
+                          {fmtCur(isOrphanCommissionOnly ? 0 : i.amount)}
+                        </span>
+                      </div>
+                    );
+                  });
+                })()}
               </div>
             </div>
 
