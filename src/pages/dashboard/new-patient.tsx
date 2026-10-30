@@ -11,7 +11,7 @@ import React, {
   useRef,
 } from "react";
 import { createPortal } from "react-dom";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 
 // Auth & services
 import {
@@ -774,6 +774,7 @@ interface ConversionProgress {
 // ═════════════════════════════════════════════════════════════════════════════
 const NewPatientPage: React.FC = () => {
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
   const {
     clinicId,
     currentUser,
@@ -841,11 +842,14 @@ const NewPatientPage: React.FC = () => {
   } | null>(null);
 
   // ── Patient profile form
-  const [profile, setProfile] = useState({
+  // Pre-filled from ?name=&mobile= when arriving from "Register Patient" on
+  // an enquiry lead (src/pages/dashboard/enquiry/index.tsx) — staff no
+  // longer have to retype what was already captured there.
+  const [profile, setProfile] = useState(() => ({
     regNumber: "",
-    name: "",
+    name: searchParams.get("name") || "",
     address: "",
-    mobile: "",
+    mobile: searchParams.get("mobile") || "",
     email: "",
     gender: "",
     dob: "",
@@ -864,7 +868,7 @@ const NewPatientPage: React.FC = () => {
     doctor: "",
     expert: "",
     medicalConditions: [] as string[],
-  });
+  }));
 
   const referralSources = React.useMemo(() => {
     return [

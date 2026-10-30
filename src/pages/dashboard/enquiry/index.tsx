@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { useSearchParams } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import { createPortal } from "react-dom";
 import { format, startOfToday, addDays, subDays, startOfDay } from "date-fns";
 // xlsx's open CVEs are parse-side only and unreachable here — see the
@@ -16,6 +16,7 @@ import {
   IoTrashOutline,
   IoCreateOutline,
   IoCloseOutline,
+  IoPersonAddOutline,
 } from "react-icons/io5";
 
 import { useAuthContext } from "@/context/AuthContext";
@@ -88,6 +89,7 @@ export default function EnquiriesPage() {
   const [form, setForm] = useState(defaultForm);
   const [editingEnquiry, setEditingEnquiry] = useState<Enquiry | null>(null);
   const [searchParams, setSearchParams] = useSearchParams();
+  const navigate = useNavigate();
 
   const [search, setSearch] = useState("");
   const filteredEnquiries = useMemo(() => {
@@ -713,6 +715,22 @@ export default function EnquiriesPage() {
                               onClick={() => handleDelete(enquiry.id)}
                             >
                               <IoTrashOutline className="w-4 h-4" />
+                            </Button>
+                            <Button
+                              className="h-8 min-w-0 px-2"
+                              variant="light"
+                              title="Register Patient"
+                              onClick={() =>
+                                navigate(
+                                  `/dashboard/patients/new?name=${encodeURIComponent(
+                                    enquiry.fullName || "",
+                                  )}&mobile=${encodeURIComponent(
+                                    enquiry.phone || "",
+                                  )}`,
+                                )
+                              }
+                            >
+                              <IoPersonAddOutline className="w-4 h-4 text-success" />
                             </Button>
                           </div>
                           <div className="flex items-center gap-2">
