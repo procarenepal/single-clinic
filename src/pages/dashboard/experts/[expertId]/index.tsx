@@ -89,6 +89,14 @@ export default function ExpertProfilePage() {
   // fixed, a raw Firestore document id).
   const [specialityLabel, setSpecialityLabel] = useState<string>("");
   const [commissions, setCommissions] = useState<ExpertCommission[]>([]);
+  const [commissionStats, setCommissionStats] = useState({
+    totalCommission: 0,
+    paidCommission: 0,
+    pendingCommission: 0,
+    totalInvoices: 0,
+    paidInvoices: 0,
+    pendingInvoices: 0,
+  });
   const [appointments, setAppointments] = useState<Appointment[]>([]);
   const [patients, setPatients] = useState<Patient[]>([]);
   const [appointmentTypeNames, setAppointmentTypeNames] = useState<
@@ -203,12 +211,13 @@ export default function ExpertProfilePage() {
     if (!clinicId || !expertId) return;
     try {
       setCommissionsLoading(true);
-      const data = await expertCommissionService.getCommissionsByExpert(
-        expertId,
-        clinicId,
-      );
+      const [data, statsData] = await Promise.all([
+        expertCommissionService.getCommissionsByExpert(expertId, clinicId),
+        expertCommissionService.getCommissionStats(expertId, clinicId),
+      ]);
 
       setCommissions(data);
+      setCommissionStats(statsData);
     } finally {
       setCommissionsLoading(false);
     }
@@ -1508,6 +1517,38 @@ export default function ExpertProfilePage() {
 
           {selectedTab === "commissions" && (
             <div className="space-y-4">
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                {[
+                  {
+                    val: commissionStats.totalCommission,
+                    label: "Total Commission",
+                    color: "text-blue-500",
+                  },
+                  {
+                    val: commissionStats.paidCommission,
+                    label: "Paid Commission",
+                    color: "text-green-500",
+                  },
+                  {
+                    val: commissionStats.pendingCommission,
+                    label: "Pending Commission",
+                    color: "text-amber-500",
+                  },
+                ].map((s, i) => (
+                  <div
+                    key={i}
+                    className="p-5 text-center border border-border-base rounded-[10px] shadow-sm bg-surface-2/50"
+                  >
+                    <p className={`text-stat-sm leading-none ${s.color}`}>
+                      NPR {s.val.toLocaleString()}
+                    </p>
+                    <p className="text-[13px] text-text-muted font-medium mt-1">
+                      {s.label}
+                    </p>
+                  </div>
+                ))}
+              </div>
+
               <div className="flex flex-col gap-4">
                 <div className="flex justify-between items-center">
                   <h3 className="text-[16px] font-bold text-text-main">

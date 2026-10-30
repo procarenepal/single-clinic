@@ -11,6 +11,11 @@ import {
   reduceCommissionAmount as reduceCommissionAmountCore,
   getCommissionsByBillingId as getCommissionsByBillingIdCore,
 } from "@/services/clinicianCommissionService";
+import {
+  earnedAmount,
+  isClawback,
+  summarizeCommissions,
+} from "./core/commissionAggregatesCore";
 
 const EXPERT_CONFIG: ClinicianCommissionConfig = {
   entityType: "expert",
@@ -102,6 +107,81 @@ class ExpertCommissionService {
   ): Promise<ExpertCommission[]> {
     const records = await getCommissionsByEntity(EXPERT_CONFIG, expertId, clinicId);
     return records.map(toExpertCommission);
+  }
+
+  // Get commission statistics for an expert — mirrors
+  // doctorCommissionService.getCommissionStats exactly (this was the one
+  // piece missing for experts: getCommissionsByExpert already existed, but
+  // nothing aggregated it into totals, so the expert profile's Commissions
+  // tab had no "Total/Paid/Pending Commission" summary row at all).
+  async getCommissionStats(
+    expertId: string,
+    clinicId: string,
+  ): Promise<{
+    totalCommission: number;
+    paidCommission: number;
+    pendingCommission: number;
+    totalInvoices: number;
+    paidInvoices: number;
+    pendingInvoices: number;
+  }> {
+    try {
+      const commissions = await this.getCommissionsByExpert(expertId, clinicId);
+
+      // Cancelled/reversed commissions must not count toward totals — they
+      // were never actually earned/collected (updateCommissionStatus already
+      // reverses the expert's own totalCommissionEarned/Balance fields for
+      // these; this stats aggregate needs to agree with that, not include
+      // reversed records as if they were still live).
+      const liveCommissions = commissions.filter(
+        (c) => c.status !== "cancelled",
+      );
+
+      const stats = liveCommissions.reduce(
+        (acc, commission) => {
+          // A clawback (negative, owed back on a reversed invoice) is a
+          // receivable, not earnings or an invoice — see
+          // commissionAggregatesCore. It shows up in pendingCommission.
+          if (isClawback(commission)) return acc;
+
+          acc.totalCommission += earnedAmount(commission);
+          acc.paidCommission += commission.paidAmount || 0;
+          acc.totalInvoices += 1;
+
+          if (commission.status === "paid") {
+            acc.paidInvoices += 1;
+          } else if (commission.status === "pending") {
+            acc.pendingInvoices += 1;
+          }
+
+          return acc;
+        },
+        {
+          totalCommission: 0,
+          paidCommission: 0,
+          pendingCommission: 0,
+          totalInvoices: 0,
+          paidInvoices: 0,
+          pendingInvoices: 0,
+        },
+      );
+
+      // Net of anything owed back: this is what the clinic still owes.
+      stats.pendingCommission = summarizeCommissions(commissions).outstanding;
+
+      return stats;
+    } catch (error) {
+      console.error("Error getting expert commission stats:", error);
+
+      return {
+        totalCommission: 0,
+        paidCommission: 0,
+        pendingCommission: 0,
+        totalInvoices: 0,
+        paidInvoices: 0,
+        pendingInvoices: 0,
+      };
+    }
   }
 
   // Pay commission to expert
