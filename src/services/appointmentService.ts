@@ -17,6 +17,7 @@ import {
   DocumentSnapshot,
   runTransaction,
   increment,
+  FieldValue,
 } from "firebase/firestore";
 
 import { db } from "@/config/firebase";
@@ -44,6 +45,17 @@ const deepCleanUndefined = <T,>(value: T): T => {
   }
 
   if (value instanceof Date || value instanceof Timestamp) {
+    return value;
+  }
+
+  // A Firestore sentinel (arrayUnion/arrayRemove/increment/serverTimestamp/
+  // deleteField) is a FieldValue instance, not plain data — walking its own
+  // enumerable fields and rebuilding a plain object from them (as the
+  // branch below does) strips the prototype Firestore relies on to
+  // recognize it as a transform, and the SDK then rejects the write as an
+  // "unsupported field value". Must be passed through untouched, same as
+  // Date/Timestamp above.
+  if (value instanceof FieldValue) {
     return value;
   }
 
