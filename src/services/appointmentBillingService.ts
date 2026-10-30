@@ -10,6 +10,7 @@ import {
   Timestamp,
   runTransaction,
   onSnapshot,
+  FieldValue,
 } from "firebase/firestore";
 
 import { db, auth } from "../config/firebase";
@@ -820,8 +821,18 @@ export const appointmentBillingService = {
 
       if (value !== undefined) {
         if (value !== null && typeof value === "object") {
-          // Keep Date and Timestamp objects as is (don't treat as regular objects)
-          if (value instanceof Date || value instanceof Timestamp) {
+          // Keep Date/Timestamp objects, and Firestore sentinels
+          // (arrayUnion/arrayRemove/increment/serverTimestamp/deleteField),
+          // as-is — recursing into a FieldValue's own fields rebuilds it as
+          // a plain object and strips the prototype Firestore needs to
+          // recognize it as a transform, so the write gets rejected. See
+          // appointmentService.ts's deepCleanUndefined, which hit exactly
+          // this with arrayUnion() before this same guard was added there.
+          if (
+            value instanceof Date ||
+            value instanceof Timestamp ||
+            value instanceof FieldValue
+          ) {
             cleaned[key] = value;
           } else {
             cleaned[key] = this.deepClean(value);
