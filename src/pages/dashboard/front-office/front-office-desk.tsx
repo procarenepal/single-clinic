@@ -6458,9 +6458,17 @@ export default function FrontOfficeDesk() {
           (p) => p.appointmentId === appt.id,
         );
 
+        // Same reasoning as the Expert Cabin's equivalent button: when no
+        // expert is assigned, handleCompleteConsultation's
+        // hasDoctor && hasExpert && ... check can never be true, so this
+        // always takes the "standard completion" branch — mark the whole
+        // visit done, ready for billing. It already sent the patient
+        // straight to billing either way; it just didn't say so, leaving
+        // staff unable to find a "send to billing" action at all when no
+        // expert was involved.
         if (hasPrescription) {
           return {
-            label: hasExpert ? "Send to Expert Cabin" : "Complete Consultation",
+            label: hasExpert ? "Send to Expert Cabin" : "Send to Billing",
             icon: <IoCheckmarkCircleOutline className="w-4 h-4" />,
             colorClass: "bg-primary text-white hover:bg-primary/90",
             onClick: () => handleCompleteConsultation(appt.id),
@@ -6468,9 +6476,7 @@ export default function FrontOfficeDesk() {
         }
 
         return {
-          label: hasExpert
-            ? "Send to Expert Cabin"
-            : "Complete (No Prescription)",
+          label: hasExpert ? "Send to Expert Cabin" : "Send to Billing",
           icon: <IoCheckmarkCircleOutline className="w-4 h-4" />,
           colorClass: "bg-primary text-white hover:bg-primary/90",
           onClick: () => handleCompleteConsultation(appt.id),
