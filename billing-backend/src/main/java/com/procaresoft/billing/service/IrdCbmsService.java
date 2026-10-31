@@ -11,6 +11,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.web.client.RestTemplate;
+import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.http.HttpEntity;
@@ -54,8 +55,28 @@ public class IrdCbmsService {
 
     private final ClinicIrdConfigService clinicIrdConfigService;
     private final IrdSyncLogRepository irdSyncLogRepository;
-    private final RestTemplate restTemplate = new RestTemplate();
+    // A default RestTemplate has NO connect/read timeout (0 = wait forever).
+    // syncInvoice() runs inside InvoiceCreationService's @Transactional
+    // method, which holds the invoice_sequence row lock for its whole
+    // duration (the sequence increment and the invoice insert must commit
+    // together — see InvoiceSequenceService's javadoc) — so a slow or
+    // hung IRD response didn't just make one request wait, it held that
+    // single clinic-wide counter row locked for as long as IRD took,
+    // queuing every other concurrent invoice/credit-note/pharmacy-sale
+    // creation behind it until MySQL's own lock_wait_timeout (50s) killed
+    // them with "Lock wait timeout exceeded" — surfaced to staff as an
+    // opaque "Failed to submit invoice". Bounding these timeouts caps the
+    // worst case instead of letting one slow government-API call stall
+    // the whole clinic's billing.
+    private final RestTemplate restTemplate = buildRestTemplate();
     private final ObjectMapper objectMapper = new ObjectMapper();
+
+    private static RestTemplate buildRestTemplate() {
+        SimpleClientHttpRequestFactory factory = new SimpleClientHttpRequestFactory();
+        factory.setConnectTimeout(10_000);
+        factory.setReadTimeout(20_000);
+        return new RestTemplate(factory);
+    }
 
     public SyncResult syncInvoice(Invoice invoice, String fiscalYear, boolean isReturn) {
         Optional<ClinicIrdConfig> configOpt = clinicIrdConfigService.resolveForClinic(invoice.getClinicId());
