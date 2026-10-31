@@ -206,16 +206,19 @@ export const generateUnifiedInvoiceHTML = (
   // existing subtext line there instead of adding a column that would
   // overflow the paper.
   const itemsHtml = invoice.items
+    // A service shared by more than one clinician bills the patient on
+    // exactly one line (price > 0); every OTHER clinician assigned to it
+    // gets a line with price 0 — nothing added to this invoice — whose
+    // amount instead carries their OWN commission base (see
+    // asCommissionOnlyLine / buildPackageSessionLine). That's an internal
+    // payout detail, not a patient-facing charge, so it's dropped from the
+    // printed invoice entirely (not even as a "Price: -, Amount: 0" row,
+    // which read as a billing error / duplicate line to patients and
+    // staff) — the on-screen invoice views already do the same. This only
+    // changes what's rendered here; the commission records themselves are
+    // created from this billing's own items elsewhere and are untouched.
+    .filter((item) => !isCommissionOnlyLine(item))
     .map((item, index) => {
-      // A service shared by more than one clinician bills the patient on
-      // exactly one line (price > 0); every OTHER clinician assigned to it
-      // gets a line with price 0 — nothing added to this invoice — whose
-      // amount instead carries their OWN commission base (see
-      // asCommissionOnlyLine / buildPackageSessionLine). Printing that raw
-      // "Price: -, Amount: 1,200" pairing on a document a PATIENT receives
-      // reads as a billing error, not the deliberate zero-charge line it
-      // is, so it prints as a plain NPR 0 line here instead.
-      const isCommissionOnly = isCommissionOnlyLine(item);
       const thermalSubtext = isThermal
         ? [item.subtext, `HS: ${item.hsCode || "-"}`]
             .filter(Boolean)
@@ -230,8 +233,8 @@ export const generateUnifiedInvoiceHTML = (
           </td>
           ${!isThermal ? `<td class="text-center" style="text-align: center; white-space: nowrap;">${item.hsCode || "-"}</td>` : ""}
           <td class="text-center" style="text-align: center; white-space: nowrap;">${item.quantity}</td>
-          ${!isThermal ? `<td style="text-align: right; white-space: nowrap;">${isCommissionOnly ? "-" : item.price !== undefined ? formatCurrency(item.price) : '-'}</td>` : ""}
-          <td style="text-align: right; white-space: nowrap; font-weight: 600;">${formatCurrency(isCommissionOnly ? 0 : item.amount)}</td>
+          ${!isThermal ? `<td style="text-align: right; white-space: nowrap;">${item.price !== undefined ? formatCurrency(item.price) : '-'}</td>` : ""}
+          <td style="text-align: right; white-space: nowrap; font-weight: 600;">${formatCurrency(item.amount)}</td>
         </tr>`;
     })
     .join("");
