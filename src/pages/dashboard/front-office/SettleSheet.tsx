@@ -270,7 +270,22 @@ export const SettleSheet: React.FC<SettleSheetProps> = ({
                         type="number"
                         value={discountValueText}
                         onBlur={commitDiscount}
-                        onChange={(e) => setDiscountValueText(e.target.value)}
+                        onChange={(e) => {
+                          const raw = e.target.value;
+
+                          setDiscountValueText(raw);
+                          // Recompute the plan (totals/due now) as the
+                          // clinician types, instead of only on blur/Enter
+                          // — parsed straight from the event's own value,
+                          // not the (stale, same-tick) discountValueText
+                          // state, so this can't lag a keystroke behind.
+                          const parsed = parseFloat(raw);
+
+                          onDiscountChange(
+                            discountType,
+                            isNaN(parsed) ? 0 : Math.max(0, parsed),
+                          );
+                        }}
                         onKeyDown={(e) => e.key === "Enter" && commitDiscount()}
                       />
                     </div>

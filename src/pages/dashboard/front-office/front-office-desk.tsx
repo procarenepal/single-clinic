@@ -7335,7 +7335,7 @@ export default function FrontOfficeDesk() {
           onPrint={() => {
             if (!settleSheet.result) return;
             const win = window.open(
-              `/dashboard/appointments-billing/${settleSheet.result.billingId}?from=front-office&tab=${activeTab}&print=1`,
+              `/dashboard/appointments-billing/${settleSheet.result.billingId}?from=front-office&tab=${activeTab}&print=true`,
               "_blank",
             );
 
