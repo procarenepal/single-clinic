@@ -386,6 +386,85 @@ export async function createDispensingBill(
     return { outboxId: outboxRef.id, payload };
   });
 
+  // Auto-create/update a pharmacy follow-up for this dispense, the same
+  // best-effort step pharmacyService.createPurchase has always done for the
+  // legacy standalone pharmacy sale screen. Medicine sold through Billing
+  // Counter (this function) never went through that screen at all, so every
+  // dispense here was silently invisible to the Pharmacy tab on Patient
+  // Follow-ups — this is the fix for that gap, not a new feature.
+  if (billingData.paymentStatus === "paid" && billingData.patientName) {
+    try {
+      const { followupService } = await import("./followupService");
+
+      const products = billingData.items
+        .filter((item) => item.lineKind === "medicine")
+        .map((item) => item.appointmentTypeName)
+        .filter(Boolean)
+        .join(", ");
+
+      // billing-counter.tsx uses the literal "walk-in" for every walk-in
+      // customer's patientId — a shared id would collapse every walk-in's
+      // follow-up into one record (the exact bug already fixed for the
+      // legacy pharmacy screen's own walk-in path — see its
+      // "walk-in-pharmacy" comment). Scope to this invoice instead.
+      const isRealPatient = Boolean(
+        billingData.patientId && billingData.patientId !== "walk-in",
+      );
+      const followupPatientId = isRealPatient
+        ? billingData.patientId
+        : `walk-in-pharmacy-${billingRef.id}`;
+
+      let patientMobile = "";
+
+      if (isRealPatient) {
+        const { patientService } = await import("./patientService");
+        const pat = await patientService
+          .getPatientById(billingData.patientId)
+          .catch(() => null);
+
+        patientMobile = pat?.mobile || "";
+      }
+
+      const existing = isRealPatient
+        ? await followupService.findPendingFollowup(
+            followupPatientId,
+            "pharmacy",
+          )
+        : null;
+      const nextFollowupDate = new Date();
+
+      nextFollowupDate.setDate(nextFollowupDate.getDate() + 7);
+
+      if (existing) {
+        await followupService.updateFollowup(existing.id, {
+          billingId: billingRef.id,
+          visitDate: new Date(),
+          product: products,
+          nextFollowupDate: existing.nextFollowupDate || nextFollowupDate,
+        });
+      } else {
+        await followupService.createFollowup({
+          clinicId: billingData.clinicId,
+          branchId: billingData.branchId || "",
+          category: "pharmacy",
+          patientId: followupPatientId,
+          patientName: billingData.patientName,
+          patientMobile,
+          billingId: billingRef.id,
+          visitDate: new Date(),
+          session: "1st",
+          initStatus: "good",
+          overallStatus: "pending",
+          product: products,
+          nextFollowupDate,
+          createdBy: billingData.createdBy || "system",
+        } as any);
+      }
+    } catch (e) {
+      console.error("Failed to auto-create pharmacy followup:", e);
+    }
+  }
+
   // The sale is now durable either way. Try to file it immediately so the
   // invoice shows its ledger id straight away; the outbox is the fallback, not
   // the normal path.
