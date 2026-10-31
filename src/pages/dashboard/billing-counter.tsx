@@ -642,7 +642,21 @@ export default function BillingCounterPage() {
     // carries no invoice id, so billing the same patient here produced a
     // second, independent IRD filing for charges that were already going
     // to be billed (often with a deposit already collected against them).
-    if (!isWalkIn && patient) {
+    //
+    // Scoped to a "service" line only: front-office's pendingVisitItems
+    // are consultation/procedure charges, never pharmacy medicine or lab
+    // tests (those are their own separate, always-immediate sale/dispense
+    // flows that never touch the visit's accumulated items) — so a
+    // medicine- or lab-only cart (e.g. fulfilling a prescription) can
+    // never actually collide with what the open visit will invoice at
+    // checkout. Blocking it anyway stopped legitimate, unrelated pharmacy
+    // sales just because the same patient happened to also have an open
+    // front-desk visit for something else that day.
+    const hasServiceLine = items.some(
+      (it) => (it.lineKind || "service") === "service",
+    );
+
+    if (!isWalkIn && patient && hasServiceLine) {
       try {
         const { appointmentService } = await import(
           "@/services/appointmentService"
