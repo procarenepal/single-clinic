@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button";
 import { addToast } from "@/components/ui/toast";
 import { printHtmlViaIframe } from "@/utils/printHtmlViaIframe";
 import { generateNextVisitSlipHTML } from "@/utils/nextVisitSlipPrinting";
+import { formatLocalDate, parseLocalDate } from "@/utils/localDate";
 
 /**
  * Set (or clear) a PatientPackage's next-session visit date, with a
@@ -33,8 +34,13 @@ export default function ScheduleNextVisitModal({
   onScheduled?: () => void;
 }) {
   const { currentUser } = useAuthContext();
+  // toISOString() reads the UTC date, which is the PREVIOUS day once past
+  // local midnight minus the UTC offset (e.g. any time before 5:45 AM in
+  // Nepal) — formatLocalDate reads the Date's own local y/m/d instead, so
+  // reopening this modal shows the date that was actually set, not one day
+  // earlier.
   const [dateValue, setDateValue] = useState(
-    pkg.nextVisitDate ? new Date(pkg.nextVisitDate).toISOString().slice(0, 10) : "",
+    pkg.nextVisitDate ? formatLocalDate(new Date(pkg.nextVisitDate)) : "",
   );
   const [submitting, setSubmitting] = useState(false);
 
@@ -59,7 +65,12 @@ export default function ScheduleNextVisitModal({
           completedSessionNumber: pkg.usedSessions > 0 ? pkg.usedSessions : undefined,
           nextSessionNumber,
           totalSessions: pkg.totalSessions,
-          nextVisitDate: new Date(dateStr),
+          // dateStr is a bare "YYYY-MM-DD" from the <input type="date">
+          // picker — new Date() parses that as UTC midnight, which rolls
+          // back to the PREVIOUS day once rendered in a timezone ahead of
+          // UTC (e.g. Nepal, UTC+5:45): picking Nov 1 printed/saved as Oct
+          // 31. parseLocalDate reads it as local midnight instead.
+          nextVisitDate: parseLocalDate(dateStr),
           performedBy: lastCompleted?.clinicianName,
           issuedBy: currentUser?.displayName || undefined,
         },
@@ -87,14 +98,16 @@ export default function ScheduleNextVisitModal({
       setSubmitting(true);
       await patientPackageService.setNextVisitDate(
         pkg.id,
-        dateValue ? new Date(dateValue) : null,
+        // Same UTC-midnight pitfall as printSlip above — parse the
+        // "YYYY-MM-DD" input value as local time, not UTC.
+        dateValue ? parseLocalDate(dateValue) : null,
         currentUser.uid,
       );
 
       addToast({
         title: dateValue ? "Next Visit Scheduled" : "Next Visit Date Cleared",
         description: dateValue
-          ? `Next session for ${pkg.packageName} set for ${new Date(dateValue).toLocaleDateString()}.`
+          ? `Next session for ${pkg.packageName} set for ${parseLocalDate(dateValue).toLocaleDateString()}.`
           : undefined,
         color: "success",
         action: dateValue
@@ -142,7 +155,7 @@ export default function ScheduleNextVisitModal({
             </label>
             <input
               className="w-full px-3 py-2 text-[13px] border border-border-base rounded focus:outline-none focus:border-primary bg-white"
-              min={new Date().toISOString().slice(0, 10)}
+              min={formatLocalDate()}
               type="date"
               value={dateValue}
               onChange={(e) => setDateValue(e.target.value)}

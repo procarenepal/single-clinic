@@ -25,6 +25,7 @@ import { db } from "@/config/firebase";
 import { REFUND_METHOD_OPTIONS } from "@/components/billing/ItemizedCreditNoteModal";
 import { printHtmlViaIframe } from "@/utils/printHtmlViaIframe";
 import { generateNextVisitSlipHTML } from "@/utils/nextVisitSlipPrinting";
+import { formatLocalDate, parseLocalDate } from "@/utils/localDate";
 import ScheduleNextVisitModal from "@/components/packages/ScheduleNextVisitModal";
 
 export default function PatientWalletTab({ patient }: { patient: Patient }) {
@@ -143,7 +144,12 @@ export default function PatientWalletTab({ patient }: { patient: Patient }) {
         try {
           await patientPackageService.setNextVisitDate(
             logSessionPkg.id,
-            new Date(logNextVisitDate),
+            // logNextVisitDate is a bare "YYYY-MM-DD" from the date picker
+            // — new Date() parses that as UTC midnight, which rolls back to
+            // the previous day once rendered in a timezone ahead of UTC
+            // (Nepal is UTC+5:45). parseLocalDate reads it as local
+            // midnight instead — same fix as ScheduleNextVisitModal.
+            parseLocalDate(logNextVisitDate),
             currentUser.uid,
           );
         } catch (nextVisitError) {
@@ -990,7 +996,7 @@ export default function PatientWalletTab({ patient }: { patient: Patient }) {
                   </label>
                   <input
                     className="w-full px-3 py-2 text-[13px] border border-border-base rounded focus:outline-none focus:border-primary bg-white"
-                    min={new Date().toISOString().slice(0, 10)}
+                    min={formatLocalDate()}
                     type="date"
                     value={logNextVisitDate}
                     onChange={(e) => setLogNextVisitDate(e.target.value)}
