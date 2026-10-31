@@ -188,7 +188,7 @@ export default function NewReferralPartnerPage() {
                 onChange={handleChange}
               />
               <Input
-                label="Default Commission (%)"
+                label="Default Incentive (%)"
                 max="100"
                 min="0"
                 name="defaultCommission"

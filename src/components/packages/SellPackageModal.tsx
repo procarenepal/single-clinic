@@ -371,9 +371,9 @@ export default function SellPackageModal({
             sessionLineErr,
           );
           addToast({
-            title: "Session Started, but Not Logged for Commission",
+            title: "Session Started, but Not Logged for Incentive",
             description:
-              "The package session visit was created, but its commission line could not be recorded — add it from the queue before Settle.",
+              "The package session visit was created, but its incentive line could not be recorded — add it from the queue before Settle.",
             color: "warning",
             duration: 15000,
           });

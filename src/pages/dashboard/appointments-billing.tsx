@@ -1820,7 +1820,7 @@ export default function AppointmentBillingPage() {
                       </div>
                       <div className="md:col-span-1">
                         <FlatInput
-                          label="Comm."
+                          label="Inc."
                           suffixText="%"
                           type="number"
                           value={item.commission.toString()}
@@ -3000,7 +3000,7 @@ export default function AppointmentBillingPage() {
                             )}
                           <p className="text-[11.5px] text-text-muted">
                             {isOrphanCommissionOnly
-                              ? `Commission ${i.commission}% of ${fmtCur(i.amount)} — not separately billed`
+                              ? `Incentive ${i.commission}% of ${fmtCur(i.amount)} — not separately billed`
                               : `${fmtCur(i.price)} × ${i.quantity}`}
                           </p>
                           {companions.map((c) => {
@@ -3016,7 +3016,7 @@ export default function AppointmentBillingPage() {
                                 key={c.originalIndex}
                                 className="text-[11.5px] text-text-muted"
                               >
-                                + {name}: {c.item.commission}% commission (
+                                + {name}: {c.item.commission}% incentive (
                                 {fmtCur(c.item.amount)}) — not separately
                                 billed
                               </p>

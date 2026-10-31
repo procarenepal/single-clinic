@@ -978,7 +978,7 @@ export default function StaffManagementPage() {
                     <SelectItem key="visiting">Visiting</SelectItem>
                   </Select>
                   <Input
-                    label="Default Commission (%)"
+                    label="Default Incentive (%)"
                     max="100"
                     min="0"
                     placeholder="Enter %"

@@ -106,7 +106,7 @@ const settingsSections: SettingsSection[] = [
   {
     id: "referral-partners",
     title: "Referral Partners",
-    description: "Manage external referral sources and commission rates",
+    description: "Manage external referral sources and incentive rates",
     icon: <IoLinkOutline className="w-6 h-6" />,
     href: "/dashboard/settings/referral-partners",
     category: "clinic",

@@ -264,7 +264,7 @@ export default function DemoPage() {
                   </label>
                   <textarea
                     className="w-full p-3 bg-[rgb(var(--color-surface))] border border-[rgb(var(--color-border))] rounded text-sm text-[rgb(var(--color-text))] focus:outline-none focus:border-[rgb(var(--color-primary))] focus:ring-1 focus:ring-[rgb(var(--color-primary))] transition-colors min-h-[100px] resize-y"
-                    placeholder="Briefly describe what issues you are trying to solve (e.g. slow patient intake, untracked medicine expiry, complex commission splitting...)"
+                    placeholder="Briefly describe what issues you are trying to solve (e.g. slow patient intake, untracked medicine expiry, complex incentive splitting...)"
                   />
                 </div>
 

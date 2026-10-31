@@ -1131,15 +1131,15 @@ function AppointmentTypeModal({
                 }))
               }
             >
-              Calculate Commission
+              Calculate Incentive
             </Checkbox>
             <p className="text-xs text-text-muted ml-7 leading-relaxed">
-              If checked, this service will be included in doctor/expert commission calculations. Uncheck to exclude (e.g., for basic registration fees).
+              If checked, this service will be included in doctor/expert incentive calculations. Uncheck to exclude (e.g., for basic registration fees).
             </p>
             {formData.calculateCommission && (
               <div className="ml-7 mt-2 max-w-[200px]">
                 <Input
-                  label="Default Commission % (optional)"
+                  label="Default Incentive % (optional)"
                   min="0"
                   max="100"
                   placeholder="Uses clinician's own default"

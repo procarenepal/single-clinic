@@ -979,7 +979,7 @@ export default function ExpertProfilePage() {
             "overview",
             "appointments",
             "patients",
-            "commissions",
+            "incentives",
             "target-setting",
           ].map((t) => (
             <button
@@ -1079,8 +1079,8 @@ export default function ExpertProfilePage() {
                   <span className="text-text-muted">
                     {(earningsDateRange.start && earningsDateRange.end) ||
                     (globalDateRange.start && globalDateRange.end)
-                      ? "Filtered Commission"
-                      : "Lifetime Commission"}
+                      ? "Filtered Incentive"
+                      : "Lifetime Incentive"}
                   </span>
                   <span className="font-semibold text-text-main">
                     NPR {getSelectedRangeCommissionEarned().toLocaleString()}
@@ -1091,7 +1091,7 @@ export default function ExpertProfilePage() {
                     {(earningsDateRange.start && earningsDateRange.end) ||
                     (globalDateRange.start && globalDateRange.end)
                       ? "Filtered Balance"
-                      : "Commission Balance"}
+                      : "Incentive Balance"}
                   </span>
                   <span className="font-bold text-success">
                     NPR {getSelectedRangeCommissionBalance().toLocaleString()}
@@ -1515,23 +1515,23 @@ export default function ExpertProfilePage() {
             </div>
           )}
 
-          {selectedTab === "commissions" && (
+          {selectedTab === "incentives" && (
             <div className="space-y-4">
               <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                 {[
                   {
                     val: commissionStats.totalCommission,
-                    label: "Total Commission",
+                    label: "Total Incentive",
                     color: "text-blue-500",
                   },
                   {
                     val: commissionStats.paidCommission,
-                    label: "Paid Commission",
+                    label: "Paid Incentive",
                     color: "text-green-500",
                   },
                   {
                     val: commissionStats.pendingCommission,
-                    label: "Pending Commission",
+                    label: "Pending Incentive",
                     color: "text-amber-500",
                   },
                 ].map((s, i) => (
@@ -1552,7 +1552,7 @@ export default function ExpertProfilePage() {
               <div className="flex flex-col gap-4">
                 <div className="flex justify-between items-center">
                   <h3 className="text-[16px] font-bold text-text-main">
-                    Commission Records
+                    Incentive Records
                   </h3>
                   <Button
                     isLoading={commissionsLoading}
@@ -1613,7 +1613,7 @@ export default function ExpertProfilePage() {
               {commissionsLoading ? (
                 <Spinner size="sm" />
               ) : filteredCommissions.length === 0 ? (
-                <p className="text-text-muted">No commissions found.</p>
+                <p className="text-text-muted">No incentives found.</p>
               ) : (
                 <div className="border border-border-base rounded overflow-hidden">
                   <table className="w-full text-left border-collapse">
@@ -1749,7 +1749,7 @@ export default function ExpertProfilePage() {
           <ModalHeader>
             {selectedIsClawback
               ? "Record recovery"
-              : "Record Commission Payment"}
+              : "Record Incentive Payment"}
           </ModalHeader>
           <ModalBody className="p-5 flex flex-col gap-4">
             {selectedIsClawback && (

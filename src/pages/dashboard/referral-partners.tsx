@@ -145,7 +145,7 @@ export default function ReferralPartnersPage() {
             Referral Partners
           </h1>
           <p className="text-[13.5px] text-text-muted mt-1">
-            Manage external referral sources and commission rates
+            Manage external referral sources and incentive rates
           </p>
         </div>
         <div className="flex flex-wrap gap-3 items-center">
@@ -215,7 +215,7 @@ export default function ReferralPartnersPage() {
                     Contact
                   </th>
                   <th className="px-5 py-3 text-[11px] font-bold text-text-muted uppercase tracking-wider">
-                    Commission
+                    Incentive
                   </th>
                   <th className="px-5 py-3 text-[11px] font-bold text-text-muted uppercase tracking-wider">
                     Status

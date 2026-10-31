@@ -625,17 +625,17 @@ export default function PackagesSettingsPage() {
                     }))
                   }
                 >
-                  Calculate Commission
+                  Calculate Incentive
                 </Checkbox>
                 <p className="text-xs text-text-muted ml-7 leading-relaxed">
                   If checked, consuming a session of this package earns the
-                  performing doctor/expert a commission. Uncheck to exclude
-                  this package's sessions from commission entirely.
+                  performing doctor/expert an incentive. Uncheck to exclude
+                  this package's sessions from incentives entirely.
                 </p>
                 {formData.calculateCommission && (
                   <div className="ml-7 mt-2 max-w-[200px]">
                     <Input
-                      label="Default Commission % (optional)"
+                      label="Default Incentive % (optional)"
                       max="100"
                       min="0"
                       placeholder="Uses clinician's own default"
@@ -746,7 +746,7 @@ export default function PackagesSettingsPage() {
                         Per-session value: NPR {perSession.toLocaleString()} (
                         {credit.toLocaleString()} credit ÷ {sessions} sessions).
                         Used for the wallet deduction, the refund cap and the
-                        commission base alike.
+                        incentive base alike.
                       </p>
                     )}
                     {Math.abs(credit - price) >= 0.005 && price > 0 && (

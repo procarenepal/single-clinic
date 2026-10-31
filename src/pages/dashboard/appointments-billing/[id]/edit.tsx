@@ -1109,7 +1109,7 @@ export default function EditInvoicePage() {
                         <CustomInput
                           endContent="%"
                           hideLabelDesktop={true}
-                          label="Comm."
+                          label="Inc."
                           type="number"
                           value={item.commission.toString()}
                           onChange={(e: any) =>

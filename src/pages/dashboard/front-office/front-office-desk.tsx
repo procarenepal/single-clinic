@@ -1438,7 +1438,7 @@ export default function FrontOfficeDesk() {
           addToast({
             title: "Live Updates Interrupted",
             description:
-              "Lost connection to live service/category settings — tax and commission on new invoices may be stale. Please refresh.",
+              "Lost connection to live service/category settings — tax and incentive on new invoices may be stale. Please refresh.",
             color: "danger",
           });
         },
@@ -4408,7 +4408,7 @@ export default function FrontOfficeDesk() {
 
     if (totalReferralSplit > 100) {
       addToast({
-        title: "Invalid Commission Split",
+        title: "Invalid Incentive Split",
         description: `Referral Split % totals ${totalReferralSplit}%, which exceeds 100%. Adjust the values before continuing.`,
         color: "danger",
       });
@@ -4716,9 +4716,9 @@ export default function FrontOfficeDesk() {
                 billErr,
               );
               addToast({
-                title: "Session Started, but Not Logged for Commission",
+                title: "Session Started, but Not Logged for Incentive",
                 description:
-                  "The package session visit was created, but its commission line could not be recorded — add it from the queue before Settle.",
+                  "The package session visit was created, but its incentive line could not be recorded — add it from the queue before Settle.",
                 color: "warning",
                 duration: 15000,
               });
@@ -5976,9 +5976,9 @@ export default function FrontOfficeDesk() {
       } catch (payErr) {
         console.error("Error closing out zero-total visit invoice:", payErr);
         addToast({
-          title: "Commission Not Generated",
+          title: "Incentive Not Generated",
           description:
-            "The visit was invoiced, but its commission could not be recorded — check Commissions for this clinician.",
+            "The visit was invoiced, but its incentive could not be recorded — check Incentives for this clinician.",
           color: "warning",
         });
       }
@@ -7688,7 +7688,7 @@ export default function FrontOfficeDesk() {
                                     ?.price ?? 0
                                 ).toLocaleString()}
                                 ; each of the {itemExperts[item.id].length}{" "}
-                                selected earns their own commission on that
+                                selected earns their own incentive on that
                                 full amount.
                               </p>
                             )}

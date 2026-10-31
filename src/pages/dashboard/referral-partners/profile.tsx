@@ -480,7 +480,7 @@ export default function ReferralPartnerProfilePage() {
             bg: "bg-teal-50 border-teal-100",
           },
           {
-            label: "Total Commission",
+            label: "Total Incentive",
             val: formatCurrency(stats.total),
             icon: <IoWalletOutline className="w-6 h-6 text-green-600" />,
             bg: "bg-green-50 border-green-100",
@@ -516,7 +516,7 @@ export default function ReferralPartnerProfilePage() {
             { key: "overview", label: "Overview" },
             { key: "invoices", label: "Invoices" },
             { key: "patients", label: "Patients" },
-            { key: "commission", label: "Commission" },
+            { key: "commission", label: "Incentive" },
           ].map((t) => (
             <button
               key={t.key}
@@ -546,7 +546,7 @@ export default function ReferralPartnerProfilePage() {
                   </span>
                 </div>
                 <div className="flex justify-between text-[14px] border-b border-mountain-50 pb-2">
-                  <span className="text-mountain-500">Commission Rate</span>
+                  <span className="text-mountain-500">Incentive Rate</span>
                   <span className="font-semibold text-mountain-900">
                     {partner.defaultCommission}%
                   </span>
@@ -705,7 +705,7 @@ export default function ReferralPartnerProfilePage() {
             <div className="space-y-6">
               <div className="flex justify-between items-center">
                 <h3 className="text-[16px] font-bold text-mountain-900 flex items-center gap-2">
-                  <IoReceiptOutline className="text-teal-600" /> Commission
+                  <IoReceiptOutline className="text-teal-600" /> Incentive
                   Records
                 </h3>
                 <Button
@@ -812,7 +812,7 @@ export default function ReferralPartnerProfilePage() {
                 </div>
               ) : (
                 <div className="p-12 text-center text-mountain-400 bg-mountain-50 rounded">
-                  No commissions recorded yet.
+                  No incentives recorded yet.
                 </div>
               )}
             </div>
@@ -825,7 +825,7 @@ export default function ReferralPartnerProfilePage() {
         hideCloseButton={paymentProcessing}
         isDismissable={!paymentProcessing}
         isOpen={isPaymentModalOpen}
-        title={selectedIsClawback ? "Record Recovery" : "Pay Commission"}
+        title={selectedIsClawback ? "Record Recovery" : "Pay Incentive"}
         onClose={() => !paymentProcessing && setIsPaymentModalOpen(false)}
       >
         <div className="p-6">

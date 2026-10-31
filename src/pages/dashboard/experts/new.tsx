@@ -308,7 +308,7 @@ export default function NewExpertPage() {
                 <SelectItem value="visiting">Visiting</SelectItem>
               </Select>
               <Input
-                label="Default Commission (%)"
+                label="Default Incentive (%)"
                 max="100"
                 min="0"
                 name="defaultCommission"

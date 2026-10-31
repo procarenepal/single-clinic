@@ -369,7 +369,7 @@ export default function ExpertsPage() {
                     Type
                   </th>
                   <th className="px-5 py-3 text-[12.5px] font-semibold text-text-muted uppercase tracking-wider">
-                    Commission
+                    Incentive
                   </th>
                   <th className="px-5 py-3 text-[12.5px] font-semibold text-text-muted uppercase tracking-wider">
                     Status

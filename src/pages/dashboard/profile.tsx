@@ -427,7 +427,7 @@ export default function ProfilePage() {
                 { key: "overview", label: "Overview" },
                 { key: "appointments", label: "Appointments" },
                 { key: "patients", label: "Patients" },
-                { key: "commission", label: "Commission" },
+                { key: "commission", label: "Incentive" },
               ].map((t) => (
                 <button
                   key={t.key}
@@ -519,7 +519,7 @@ export default function ProfilePage() {
                     </div>
                     <div className="flex justify-between text-[14px] pb-2">
                       <span className="text-text-muted">
-                        Default Commission
+                        Default Incentive
                       </span>
                       <span className="font-semibold text-text-main">
                         {doctor.defaultCommission}%
@@ -666,17 +666,17 @@ export default function ProfilePage() {
                     {[
                       {
                         val: `NPR ${doctorCommissionStats.totalCommission.toLocaleString()}`,
-                        label: "Total Commission",
+                        label: "Total Incentive",
                         color: "text-blue-500",
                       },
                       {
                         val: `NPR ${doctorCommissionStats.paidCommission.toLocaleString()}`,
-                        label: "Paid Commission",
+                        label: "Paid Incentive",
                         color: "text-green-500",
                       },
                       {
                         val: `NPR ${doctorCommissionStats.pendingCommission.toLocaleString()}`,
-                        label: "Pending Commission",
+                        label: "Pending Incentive",
                         color: "text-amber-500",
                       },
                     ].map((s, i) => (
@@ -698,7 +698,7 @@ export default function ProfilePage() {
 
                   <div className="flex justify-between items-center mt-6">
                     <h3 className="text-[16px] font-bold text-text-main">
-                      Commission Records
+                      Incentive Records
                     </h3>
                     <Button
                       isLoading={commissionsLoading}
@@ -795,7 +795,7 @@ export default function ProfilePage() {
                   ) : (
                     <div className="flex flex-col items-center justify-center p-12 text-center text-text-muted bg-surface-2 rounded-2xl">
                       <IoWalletOutline className="text-3xl mb-2 text-text-muted/30" />
-                      <p>No commissions attached yet.</p>
+                      <p>No incentives attached yet.</p>
                     </div>
                   )}
                 </div>
@@ -810,7 +810,7 @@ export default function ProfilePage() {
             <div className="flex border-b border-border-base bg-surface-2/30">
               {[
                 { key: "overview", label: "Overview" },
-                { key: "commissions", label: "Commissions" },
+                { key: "commissions", label: "Incentives" },
               ].map((t) => (
                 <button
                   key={t.key}
@@ -891,7 +891,7 @@ export default function ProfilePage() {
                     </div>
                     <div className="flex justify-between">
                       <span className="text-text-muted">
-                        Default Commission
+                        Default Incentive
                       </span>
                       <span className="font-semibold text-text-main">
                         {expert.defaultCommission}%
@@ -918,7 +918,7 @@ export default function ProfilePage() {
                 <div className="space-y-4">
                   <div className="flex justify-between items-center">
                     <h3 className="text-[16px] font-bold text-text-main">
-                      Commission Records
+                      Incentive Records
                     </h3>
                     <Button
                       isLoading={expertCommissionsLoading}
@@ -930,7 +930,7 @@ export default function ProfilePage() {
                     </Button>
                   </div>
                   {expertCommissions.length === 0 ? (
-                    <p className="text-text-muted">No commissions recorded.</p>
+                    <p className="text-text-muted">No incentives recorded.</p>
                   ) : (
                     <div className="border border-border-base rounded-2xl overflow-hidden">
                       <table className="w-full text-left border-collapse">

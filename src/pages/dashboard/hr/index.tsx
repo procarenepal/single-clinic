@@ -1411,8 +1411,8 @@ export default function HRPage() {
       addToast({
         title: "Success",
         description: selectedCommission.clawbackOf
-          ? "Commission recovery recorded successfully"
-          : "Commission paid successfully",
+          ? "Incentive recovery recorded successfully"
+          : "Incentive paid successfully",
         color: "success",
       });
       setIsCommissionPayModalOpen(false);
@@ -1423,7 +1423,7 @@ export default function HRPage() {
       addToast({
         title: "Error",
         description:
-          error instanceof Error ? error.message : "Failed to pay commission",
+          error instanceof Error ? error.message : "Failed to pay incentive",
         color: "danger",
       });
     } finally {
@@ -3593,7 +3593,7 @@ export default function HRPage() {
                   </div>
                   <div className="col-span-6 md:col-span-2">
                     <label className="text-[11px] font-bold text-primary uppercase tracking-wider mb-1.5 block">
-                      Default Commission (%)
+                      Default Incentive (%)
                     </label>
                     <Input
                       endContent={
@@ -4486,7 +4486,7 @@ export default function HRPage() {
                         key="commissions"
                         title={
                           <div className="flex items-center gap-2">
-                            <span>Referral Commissions</span>
+                            <span>Referral Incentives</span>
                             {(selectedStaff.totalCommissionBalance || 0) >=
                               0.005 && (
                               <span className="bg-primary text-white text-[9px] px-1.5 py-0.5 rounded-full">
@@ -4511,7 +4511,7 @@ export default function HRPage() {
                               <CardBody className="p-4 flex flex-row items-center justify-between">
                                 <div>
                                   <p className="text-[10px] font-bold text-primary uppercase tracking-widest opacity-70 mb-1">
-                                    Total Commission Earned
+                                    Total Incentive Earned
                                   </p>
                                   <h4 className="text-[20px] font-bold text-primary">
                                     Rs.{" "}
@@ -4554,7 +4554,7 @@ export default function HRPage() {
                           </div>
 
                           <Table
-                            aria-label="Referral commissions"
+                            aria-label="Referral incentives"
                             classNames={{
                               th: "text-[10px] uppercase",
                               td: "text-[12px]",
@@ -4565,12 +4565,12 @@ export default function HRPage() {
                               <TableColumn>Date</TableColumn>
                               <TableColumn>Patient</TableColumn>
                               <TableColumn>Service</TableColumn>
-                              <TableColumn>Commission</TableColumn>
+                              <TableColumn>Incentive</TableColumn>
                               <TableColumn>Amount</TableColumn>
                               <TableColumn>Status</TableColumn>
                               <TableColumn align="center">Action</TableColumn>
                             </TableHeader>
-                            <TableBody emptyContent="No referral commissions documented">
+                            <TableBody emptyContent="No referral incentives documented">
                               {staffCommissions.map((comm, index) => (
                                 <TableRow key={comm.id || `comm-${index}`}>
                                   <TableCell>
@@ -4670,8 +4670,8 @@ export default function HRPage() {
                                                 (comm.paidAmount || 0),
                                             paymentMethod: "Cash",
                                             notes: comm.clawbackOf
-                                              ? `Commission recovery for patient: ${comm.patientName}`
-                                              : `Commission for patient: ${comm.patientName}`,
+                                              ? `Incentive recovery for patient: ${comm.patientName}`
+                                              : `Incentive for patient: ${comm.patientName}`,
                                             reference: "",
                                           });
                                           setIsCommissionPayModalOpen(true);
@@ -5476,8 +5476,8 @@ export default function HRPage() {
                 <div className="flex flex-col">
                   <h2 className="text-[16px] font-bold text-[rgb(var(--color-text))] tracking-tight">
                     {selectedCommission?.clawbackOf
-                      ? "Record Commission Recovery"
-                      : "Pay Referral Commission"}
+                      ? "Record Incentive Recovery"
+                      : "Pay Referral Incentive"}
                   </h2>
                   <p className="text-[11px] text-[rgb(var(--color-text-muted))] font-normal">
                     {selectedCommission?.clawbackOf
@@ -5485,7 +5485,7 @@ export default function HRPage() {
                           (selectedCommission.commissionAmount || 0) -
                             (selectedCommission.paidAmount || 0),
                         ).toLocaleString()}`
-                      : `Recording commission payment for ${selectedStaff?.name}`}
+                      : `Recording incentive payment for ${selectedStaff?.name}`}
                   </p>
                   {selectedCommission?.clawbackOf &&
                     selectedCommission.clawbackReason && (

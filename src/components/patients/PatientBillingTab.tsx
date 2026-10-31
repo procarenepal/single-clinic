@@ -1540,7 +1540,7 @@ export default function PatientBillingTab({
                         </div>
                         <div className="sm:col-span-3">
                           <FlatInput
-                            label="Commission (%)"
+                            label="Incentive (%)"
                             suffixText="%"
                             type="number"
                             value={item.commission.toString()}

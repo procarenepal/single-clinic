@@ -2313,14 +2313,14 @@ const NewPatientPage: React.FC = () => {
               <div className="bg-surface border border-border-base rounded overflow-hidden mt-4">
                 <SectionHeader
                   icon={<IoRefreshOutline className="w-4 h-4" />}
-                  subtitle="Associate this patient registration with one or more referrers for commission calculations."
-                  title="Referral Sources & Commission Splits"
+                  subtitle="Associate this patient registration with one or more referrers for incentive calculations."
+                  title="Referral Sources & Incentive Splits"
                 />
                 <div className="p-4 space-y-4">
                   <div className="flex items-center justify-between border-b border-border-base pb-2 mb-2">
                     <div>
                       <label className="text-[12px] font-bold text-text-main">
-                        Referral Sources & Commission Splits
+                        Referral Sources & Incentive Splits
                       </label>
                       <p className="text-[11px] text-text-muted">
                         Assign split percentages to referral partners, doctors,

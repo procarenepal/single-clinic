@@ -451,7 +451,7 @@ export default function NewDoctorPage() {
                 onChange={handleDoctorProfileChange}
               />
               <CustomInput
-                label="Default Commission (%)"
+                label="Default Incentive (%)"
                 max="100"
                 min="0"
                 name="defaultCommission"

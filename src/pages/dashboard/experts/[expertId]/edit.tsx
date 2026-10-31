@@ -204,7 +204,7 @@ export default function EditExpertPage() {
           </SelectItem>
         </Select>
         <Input
-          label="Default Commission (%)"
+          label="Default Incentive (%)"
           max="100"
           min="0"
           name="defaultCommission"

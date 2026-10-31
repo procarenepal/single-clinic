@@ -1184,7 +1184,7 @@ export default function DoctorProfilePage() {
             { key: "overview", label: "Overview" },
             { key: "appointments", label: "Appointments" },
             { key: "patients", label: "Patients" },
-            { key: "commission", label: "Commission" },
+            { key: "commission", label: "Incentive" },
             { key: "target-setting", label: "Target Setting" },
           ].map((t) => (
             <button
@@ -1236,7 +1236,7 @@ export default function DoctorProfilePage() {
                   </span>
                 </div>
                 <div className="flex justify-between text-[14px] pb-2">
-                  <span className="text-text-muted">Default Commission</span>
+                  <span className="text-text-muted">Default Incentive</span>
                   <span className="font-semibold text-text-main">
                     {doctor.defaultCommission}%
                   </span>
@@ -1304,8 +1304,8 @@ export default function DoctorProfilePage() {
                   <span className="text-text-muted">
                     {(earningsDateRange.start && earningsDateRange.end) ||
                     (globalDateRange.start && globalDateRange.end)
-                      ? "Filtered Commission"
-                      : "Total Commission Earned"}
+                      ? "Filtered Incentive"
+                      : "Total Incentive Earned"}
                   </span>
                   <span className="font-semibold text-text-main">
                     NPR {getSelectedRangeCommissionEarned().toLocaleString()}
@@ -1316,7 +1316,7 @@ export default function DoctorProfilePage() {
                     {(earningsDateRange.start && earningsDateRange.end) ||
                     (globalDateRange.start && globalDateRange.end)
                       ? "Filtered Balance"
-                      : "Commission Balance"}
+                      : "Incentive Balance"}
                   </span>
                   <span className="font-bold text-success">
                     NPR {getSelectedRangeCommissionBalance().toLocaleString()}
@@ -1761,17 +1761,17 @@ export default function DoctorProfilePage() {
                 {[
                   {
                     val: formatCurrency(commissionStats.totalCommission),
-                    label: "Total Commission",
+                    label: "Total Incentive",
                     color: "text-blue-500",
                   },
                   {
                     val: formatCurrency(commissionStats.paidCommission),
-                    label: "Paid Commission",
+                    label: "Paid Incentive",
                     color: "text-green-500",
                   },
                   {
                     val: formatCurrency(commissionStats.pendingCommission),
-                    label: "Pending Commission",
+                    label: "Pending Incentive",
                     color: "text-amber-500",
                   },
                 ].map((s, i) => (
@@ -1792,7 +1792,7 @@ export default function DoctorProfilePage() {
               <div className="flex flex-col gap-4">
                 <div className="flex justify-between items-center">
                   <h3 className="text-[16px] font-bold text-text-main">
-                    Commission Records
+                    Incentive Records
                   </h3>
                   <Button
                     isLoading={commissionsLoading}
@@ -1961,7 +1961,7 @@ export default function DoctorProfilePage() {
               ) : (
                 <div className="flex flex-col items-center justify-center p-12 text-center text-text-muted bg-surface-2 rounded-[10px]">
                   <IoWalletOutline className="text-stat mb-2 text-text-muted/30" />
-                  <p>No commissions attached yet.</p>
+                  <p>No incentives attached yet.</p>
                 </div>
               )}
             </div>
@@ -1974,7 +1974,7 @@ export default function DoctorProfilePage() {
         isDismissable={!paymentProcessing}
         isOpen={isPaymentModalOpen}
         title={
-          selectedCommission?.clawbackOf ? "Record Recovery" : "Pay Commission"
+          selectedCommission?.clawbackOf ? "Record Recovery" : "Pay Incentive"
         }
         onClose={() => setIsPaymentModalOpen(false)}
       >

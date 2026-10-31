@@ -1039,7 +1039,7 @@ export default function BillingCounterPage() {
                       "Item",
                       "HS Code",
                       "Clinician / pool",
-                      "Comm. %",
+                      "Inc. %",
                       "Qty",
                       "Rate",
                       "Discount",
@@ -1250,11 +1250,11 @@ export default function BillingCounterPage() {
         </CardHeader>
         <CardBody className="space-y-3">
           <p className="text-xs text-text-muted">
-            A referrer earns their commission when the invoice is paid, not when
+            A referrer earns their incentive when the invoice is paid, not when
             it is raised — the same rule every other billing screen follows. It
             is calculated on the discounted amount excluding VAT, and never on
             lines the referrer treated themselves, since that work already earns
-            them a treating commission.
+            them a treating incentive.
           </p>
           <div className="flex flex-wrap items-end gap-3">
             <div className="min-w-[240px] flex-1">

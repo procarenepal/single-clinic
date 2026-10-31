@@ -1599,7 +1599,7 @@ export default function PathologyBillingTab({
       addToast({
         title: "Invoice Finalized",
         description:
-          "Commission details have been synced to referral profiles.",
+          "Incentive details have been synced to referral profiles.",
         color: "success",
       });
 
@@ -2499,7 +2499,7 @@ export default function PathologyBillingTab({
                           <div className="col-span-12 md:col-span-7 flex flex-wrap items-center gap-3">
                             <div className="flex items-center gap-2 bg-surface-2 p-1.5 rounded-lg border border-border-base/50">
                               <Select
-                                aria-label="Commission Type"
+                                aria-label="Incentive Type"
                                 className="w-28"
                                 selectedKeys={[refDoc.commissionType]}
                                 size="sm"
@@ -2522,7 +2522,7 @@ export default function PathologyBillingTab({
                                 </SelectItem>
                               </Select>
                               <Input
-                                aria-label="Commission Value"
+                                aria-label="Incentive Value"
                                 className="w-20"
                                 size="sm"
                                 type="number"

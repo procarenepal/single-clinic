@@ -1208,7 +1208,7 @@ export default function InvoiceDetailPage() {
                                 )}
                               {item.commission > 0 && (
                                 <p className="text-[11px] text-[rgb(var(--color-text-muted))] mt-0.5">
-                                  Commission: {item.commission}%
+                                  Incentive: {item.commission}%
                                 </p>
                               )}
                               {companions.map((c) => {
@@ -1224,7 +1224,7 @@ export default function InvoiceDetailPage() {
                                     key={c.originalIndex}
                                     className="text-[11px] text-[rgb(var(--color-text-muted))] mt-0.5"
                                   >
-                                    + {name}: {c.item.commission}% commission (
+                                    + {name}: {c.item.commission}% incentive (
                                     {formatCurrency(c.item.amount)}) — not
                                     separately billed
                                   </p>

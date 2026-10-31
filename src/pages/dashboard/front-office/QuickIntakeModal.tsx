@@ -1030,7 +1030,7 @@ export const QuickIntakeModal: React.FC<QuickIntakeModalProps> = ({
                               fee = {
                                 status: "charge",
                                 label:
-                                  "Shared with another clinician above — commission only, nothing added",
+                                  "Shared with another clinician above — incentive only, nothing added",
                                 collectNow: 0,
                               };
                             }
@@ -1377,14 +1377,14 @@ export const QuickIntakeModal: React.FC<QuickIntakeModalProps> = ({
                 <div className="space-y-4 flex flex-col justify-between">
                   <div className="space-y-3">
                     <h4 className="text-[12px] font-bold text-primary uppercase tracking-wider border-b border-border-base pb-1">
-                      Referral Sources & Commissions
+                      Referral Sources & Incentives
                     </h4>
 
                     <div className="border border-border-base rounded p-3 bg-surface-2/30 space-y-3">
                       <div className="flex items-center justify-between">
                         <div>
                           <label className="block text-[11.5px] font-bold text-text-main">
-                            Referral Sources & Commission Splits
+                            Referral Sources & Incentive Splits
                           </label>
                           <p className="text-[10px] text-text-muted">
                             Associate this patient check-in with one or more

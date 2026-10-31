@@ -1257,7 +1257,7 @@ export const UserManagement: React.FC<UserManagementProps> = ({ clinicId }) => {
                   </Select>
 
                   <Input
-                    label="Default Commission (%)"
+                    label="Default Incentive (%)"
                     max="100"
                     min="0"
                     placeholder="Enter %"
@@ -1426,7 +1426,7 @@ export const UserManagement: React.FC<UserManagementProps> = ({ clinicId }) => {
             </div>
             <p className="text-sm text-default-500 mt-3">
               This does not delete their clinical profile (if they're a
-              doctor or expert) — appointment, billing, and commission
+              doctor or expert) — appointment, billing, and incentive
               history tied to that profile is kept.
             </p>
           </ModalBody>

@@ -875,7 +875,7 @@ export default function ReportsPage() {
       Phone: doctor.phone || "N/A",
       Speciality: doctor.speciality || "N/A",
       Type: doctor.doctorType || "N/A",
-      Commission: `${doctor.defaultCommission || 0}%`,
+      Incentive: `${doctor.defaultCommission || 0}%`,
       Status: doctor.isActive ? "Active" : "Inactive",
       "Joining Date": formatDate(doctor.createdAt),
     }));

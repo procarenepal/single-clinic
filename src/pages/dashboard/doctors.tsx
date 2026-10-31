@@ -435,7 +435,7 @@ export default function DoctorsPage() {
                   <th className="px-5 py-3">Contact</th>
                   <th className="px-5 py-3">Speciality</th>
                   <th className="px-5 py-3">Type</th>
-                  <th className="px-5 py-3">Commission</th>
+                  <th className="px-5 py-3">Incentive</th>
                   <th className="px-5 py-3">Status</th>
                   <th className="px-5 py-3 text-right">Actions</th>
                 </tr>
