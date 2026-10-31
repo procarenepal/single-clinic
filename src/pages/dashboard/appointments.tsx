@@ -65,6 +65,24 @@ import {
 } from "@/utils/appointmentColors";
 import { withDoctorPrefix } from "@/utils/clinicianName";
 
+/**
+ * A package's scheduled next-visit date, shaped to fit this page's existing
+ * Appointment-driven filtering/sorting/rendering so it needs no parallel
+ * pipeline — never written to Firestore, built fresh from PatientPackage on
+ * load. Carries just enough of Appointment's shape for getTodayAppointments/
+ * getUpcomingAppointments/getPastAppointments and both render paths to treat
+ * it like a normal row; isPackageFollowUp is what they branch on to skip the
+ * actions a synthetic entry can't actually support (status change, edit,
+ * cancel — there's no real appointment underneath to apply those to).
+ */
+interface PackageFollowUpAppointment extends Appointment {
+  isPackageFollowUp: true;
+  packageId: string;
+  packageName: string;
+  /** Denormalized from the package's last completed session, if any. */
+  lastClinicianName?: string;
+}
+
 // Status color helper
 const getStatusColorCls = (status: string) => {
   switch (status?.toLowerCase()) {
@@ -222,6 +240,15 @@ export default function AppointmentsPage() {
   const [appointmentTypes, setAppointmentTypes] = useState<AppointmentType[]>(
     [],
   );
+  // A package's "Next Visit Date" (set from the Wallet tab / front-office
+  // checkout) is a plain reminder field on the PatientPackage — no real
+  // Appointment is ever booked for it, so it was invisible here, which made
+  // it easy for staff to lose track of a scheduled follow-up. These are
+  // synthetic, Appointment-shaped rows (never written to Firestore) merged
+  // into the same list purely for visibility — see PackageFollowUpAppointment.
+  const [packageFollowUps, setPackageFollowUps] = useState<
+    PackageFollowUpAppointment[]
+  >([]);
   const itemsPerPage = 6;
 
   const isClinicAdmin = checkAdmin() || checkOwner();
@@ -262,17 +289,50 @@ export default function AppointmentsPage() {
           setCurrentDoctorId(null);
         }
 
-        const [patientsData, doctorsData, appointmentTypesData] =
+        const [patientsData, doctorsData, appointmentTypesData, packagesData] =
           await Promise.all([
             patientService.getPatients(clinicId),
             doctorService.getDoctors(clinicId),
             appointmentTypeService.getAppointmentTypesByClinic(clinicId),
+            patientPackageService
+              .getPatientPackagesByClinic(clinicId)
+              .catch(() => []),
           ]);
 
         if (!cancelled) {
           setPatients(patientsData);
           setDoctors(doctorsData);
           setAppointmentTypes(appointmentTypesData);
+          setPackageFollowUps(
+            packagesData
+              .filter((pkg) => pkg.status === "active" && pkg.nextVisitDate)
+              .map((pkg): PackageFollowUpAppointment => {
+                const lastCompleted = [...(pkg.sessions || [])]
+                  .reverse()
+                  .find((s) => s.status === "completed");
+
+                return {
+                  id: `pkgvisit:${pkg.id}`,
+                  patientId: pkg.patientId,
+                  clinicId: pkg.clinicId,
+                  branchId: pkg.branchId || pkg.clinicId,
+                  doctorId: "unknown",
+                  appointmentDate: pkg.nextVisitDate as Date,
+                  appointmentTypeId: "unknown",
+                  appointmentType: "followup",
+                  status: "scheduled",
+                  reason: `Package Follow-up — ${pkg.packageName} (session ${pkg.usedSessions + 1} of ${pkg.totalSessions})`,
+                  registrationDate: pkg.nextVisitDate as Date,
+                  createdAt: pkg.updatedAt || pkg.createdAt,
+                  updatedAt: pkg.updatedAt || pkg.createdAt,
+                  createdBy: "system",
+                  isPackageFollowUp: true,
+                  packageId: pkg.id,
+                  packageName: pkg.packageName,
+                  lastClinicianName: lastCompleted?.clinicianName,
+                };
+              }),
+          );
         }
       } catch (err) {
         console.error("Error loading appointments data:", err);
@@ -402,14 +462,20 @@ export default function AppointmentsPage() {
     { id: "no-show", name: "No Show" },
   ];
 
+  // Real appointments plus the synthetic package-follow-up rows — every
+  // date-based view (tab counts, the lists themselves) reads from this
+  // combined list so a scheduled next-visit shows up right alongside real
+  // appointments on its date, instead of needing its own parallel UI.
+  const allAppointments: Appointment[] = [...appointments, ...packageFollowUps];
+
   const getTodayAppointments = () =>
-    appointments.filter((appt) => isToday(appt.appointmentDate));
+    allAppointments.filter((appt) => isToday(appt.appointmentDate));
   const getUpcomingAppointments = () =>
-    appointments.filter((appt) => isFuture(startOfDay(appt.appointmentDate)));
+    allAppointments.filter((appt) => isFuture(startOfDay(appt.appointmentDate)));
   const getPastAppointments = () => {
     const monthStart = startOfMonth(new Date());
 
-    return appointments.filter((appt) => {
+    return allAppointments.filter((appt) => {
       const d = startOfDay(appt.appointmentDate);
 
       return isPast(d) && !isToday(d) && d >= monthStart;
@@ -601,11 +667,11 @@ export default function AppointmentsPage() {
         case "past":
           return getPastAppointments();
         default:
-          return appointments;
+          return allAppointments;
       }
     }
 
-    return appointments;
+    return allAppointments;
   };
 
   const filteredAppointments = getBaseAppointments().filter((appt) => {
@@ -727,6 +793,9 @@ export default function AppointmentsPage() {
       return (
         <div className="space-y-3">
           {appointmentsToRender.map((appointment) => {
+            const isPkgFollowUp = Boolean(
+              (appointment as PackageFollowUpAppointment).isPackageFollowUp,
+            );
             const patientName = getPatientNameById(appointment.patientId);
             const doctorName = getDoctorNameById(appointment.doctorId);
             const { date, time } = formatAppointmentTime(appointment);
@@ -737,7 +806,7 @@ export default function AppointmentsPage() {
             return (
               <div
                 key={appointment.id}
-                className={`flex flex-col md:flex-row md:items-center justify-between p-4 bg-surface border border-border-base rounded shadow-none hover:border-primary transition-colors relative group ${getBlinkingCssClass(apptTypeColor)}`}
+                className={`flex flex-col md:flex-row md:items-center justify-between p-4 bg-surface border rounded shadow-none hover:border-primary transition-colors relative group ${isPkgFollowUp ? "border-violet-200 bg-violet-50/30" : "border-border-base"} ${getBlinkingCssClass(apptTypeColor)}`}
                 onMouseEnter={() => setHoveredAppointment(appointment.id)}
                 onMouseLeave={() => setHoveredAppointment(null)}
               >
@@ -753,141 +822,188 @@ export default function AppointmentsPage() {
                       </p>
                     </div>
                     <div>
-                      <p className="text-[13px] font-medium text-text-main leading-none mb-1">
-                        {doctorName === "Unassigned"
-                          ? "Unassigned"
-                          : withDoctorPrefix(doctorName)}
-                      </p>
-                      <p className="text-[11.5px] text-text-muted">
-                        {getDoctorSpecialityById(appointment.doctorId)}
-                      </p>
+                      {isPkgFollowUp ? (
+                        <>
+                          <p className="text-[13px] font-medium text-text-main leading-none mb-1">
+                            {(appointment as PackageFollowUpAppointment)
+                              .lastClinicianName || "Unassigned"}
+                          </p>
+                          <p className="text-[11.5px] text-text-muted">
+                            Last seen by
+                          </p>
+                        </>
+                      ) : (
+                        <>
+                          <p className="text-[13px] font-medium text-text-main leading-none mb-1">
+                            {doctorName === "Unassigned"
+                              ? "Unassigned"
+                              : withDoctorPrefix(doctorName)}
+                          </p>
+                          <p className="text-[11.5px] text-text-muted">
+                            {getDoctorSpecialityById(appointment.doctorId)}
+                          </p>
+                        </>
+                      )}
                     </div>
                     <div>
                       <p className="text-[13px] font-medium text-text-main leading-none mb-1">
                         {date}
                       </p>
-                      <p className="text-[11.5px] text-text-muted">{time}</p>
+                      <p className="text-[11.5px] text-text-muted">
+                        {isPkgFollowUp ? "Any time" : time}
+                      </p>
                     </div>
                     <div>
                       <div className="flex items-center gap-1.5 mb-1">
-                        {apptTypeColor && apptTypeColor !== "none" && (
-                          <div
-                            className="w-2.5 h-2.5 rounded-full border border-border-base shrink-0"
-                            style={{
-                              backgroundColor:
-                                getAppointmentColorById(apptTypeColor)
-                                  .lightColor,
-                            }}
-                          />
+                        {isPkgFollowUp ? (
+                          <div className="w-2.5 h-2.5 rounded-full border border-border-base shrink-0 bg-violet-400" />
+                        ) : (
+                          apptTypeColor &&
+                          apptTypeColor !== "none" && (
+                            <div
+                              className="w-2.5 h-2.5 rounded-full border border-border-base shrink-0"
+                              style={{
+                                backgroundColor:
+                                  getAppointmentColorById(apptTypeColor)
+                                    .lightColor,
+                              }}
+                            />
+                          )
                         )}
                         <p className="text-[13px] font-medium text-text-main leading-none truncate">
-                          {getAppointmentTypeNameById(
-                            appointment.appointmentTypeId,
-                          )}
+                          {isPkgFollowUp
+                            ? "Package Follow-up"
+                            : getAppointmentTypeNameById(
+                                appointment.appointmentTypeId,
+                              )}
                         </p>
                       </div>
                       <p className="text-[11.5px] text-text-muted truncate">
-                        {appointment.reason || appointment.notes || "No reason"}
+                        {isPkgFollowUp
+                          ? (appointment as PackageFollowUpAppointment)
+                              .packageName
+                          : appointment.reason ||
+                            appointment.notes ||
+                            "No reason"}
                       </p>
                     </div>
                   </div>
                 </div>
                 <div className="flex items-center gap-3 mt-4 md:mt-0 ml-0 md:ml-4 self-end md:self-auto border-t md:border-t-0 border-border-base pt-3 md:pt-0 w-full md:w-auto">
-                  <Dropdown placement="bottom-end">
-                    <DropdownTrigger>
-                      <button
-                        className={`text-[11px] font-medium px-2 py-1 rounded border flex items-center gap-1 transition-colors ${getStatusColorCls(appointment.status)} outline-none focus:ring-2 focus:ring-teal-500 focus:ring-offset-1`}
-                        disabled={updatingStatus === appointment.id}
-                        type="button"
-                      >
-                        {updatingStatus === appointment.id ? (
-                          <Spinner size="sm" />
-                        ) : (
-                          <IoRefreshOutline className="w-3.5 h-3.5" />
-                        )}
-                        {appointment.status || "Change"}
-                      </button>
-                    </DropdownTrigger>
-                    <DropdownMenu>
-                      {getStatusOptions(appointment.status).map((status) => (
+                  {isPkgFollowUp ? (
+                    <span className="text-[11px] font-medium px-2 py-1 rounded border flex items-center gap-1 bg-violet-500/10 text-violet-700 border-violet-500/20">
+                      Scheduled
+                    </span>
+                  ) : (
+                    <Dropdown placement="bottom-end">
+                      <DropdownTrigger>
+                        <button
+                          className={`text-[11px] font-medium px-2 py-1 rounded border flex items-center gap-1 transition-colors ${getStatusColorCls(appointment.status)} outline-none focus:ring-2 focus:ring-teal-500 focus:ring-offset-1`}
+                          disabled={updatingStatus === appointment.id}
+                          type="button"
+                        >
+                          {updatingStatus === appointment.id ? (
+                            <Spinner size="sm" />
+                          ) : (
+                            <IoRefreshOutline className="w-3.5 h-3.5" />
+                          )}
+                          {appointment.status || "Change"}
+                        </button>
+                      </DropdownTrigger>
+                      <DropdownMenu>
+                        {getStatusOptions(appointment.status).map((status) => (
+                          <DropdownItem
+                            key={status.id}
+                            onClick={() =>
+                              handleStatusChange(appointment.id, status.id)
+                            }
+                          >
+                            <span className="capitalize text-[13px]">
+                              {status.name}
+                            </span>
+                          </DropdownItem>
+                        ))}
+                      </DropdownMenu>
+                    </Dropdown>
+                  )}
+
+                  {isPkgFollowUp ? (
+                    <button
+                      className="p-1.5 text-text-muted hover:text-text-main border border-transparent hover:border-border-base rounded transition flex items-center justify-center"
+                      title="Patient Profile"
+                      type="button"
+                      onClick={() =>
+                        navigate(`/dashboard/patients/${appointment.patientId}`)
+                      }
+                    >
+                      <IoPersonOutline className="w-4 h-4" />
+                    </button>
+                  ) : (
+                    <Dropdown placement="bottom-end">
+                      <DropdownTrigger>
+                        <button className="p-1.5 text-text-muted hover:text-text-main border border-transparent hover:border-border-base rounded transition flex items-center justify-center">
+                          <IoEllipsisVertical className="w-4 h-4" />
+                        </button>
+                      </DropdownTrigger>
+                      <DropdownMenu>
                         <DropdownItem
-                          key={status.id}
+                          key="view"
                           onClick={() =>
-                            handleStatusChange(appointment.id, status.id)
+                            navigate(`/dashboard/appointments/${appointment.id}`)
                           }
                         >
-                          <span className="capitalize text-[13px]">
-                            {status.name}
+                          <span className="flex items-center gap-2">
+                            <IoEyeOutline className="text-text-muted/50" /> View
+                            Details
                           </span>
                         </DropdownItem>
-                      ))}
-                    </DropdownMenu>
-                  </Dropdown>
-
-                  <Dropdown placement="bottom-end">
-                    <DropdownTrigger>
-                      <button className="p-1.5 text-text-muted hover:text-text-main border border-transparent hover:border-border-base rounded transition flex items-center justify-center">
-                        <IoEllipsisVertical className="w-4 h-4" />
-                      </button>
-                    </DropdownTrigger>
-                    <DropdownMenu>
-                      <DropdownItem
-                        key="view"
-                        onClick={() =>
-                          navigate(`/dashboard/appointments/${appointment.id}`)
-                        }
-                      >
-                        <span className="flex items-center gap-2">
-                          <IoEyeOutline className="text-text-muted/50" /> View
-                          Details
-                        </span>
-                      </DropdownItem>
-                      {appointment.status.toLowerCase() !== "cancelled" &&
-                        appointment.status.toLowerCase() !== "completed" ? (
+                        {appointment.status.toLowerCase() !== "cancelled" &&
+                          appointment.status.toLowerCase() !== "completed" ? (
+                          <DropdownItem
+                            key="edit"
+                            onClick={() =>
+                              navigate(
+                                `/dashboard/appointments/${appointment.id}/edit`,
+                              )
+                            }
+                          >
+                            <span className="flex items-center gap-2">
+                              <IoPencilOutline className="text-text-muted/50" />{" "}
+                              Edit
+                            </span>
+                          </DropdownItem>
+                        ) : null}
                         <DropdownItem
-                          key="edit"
+                          key="patient"
                           onClick={() =>
                             navigate(
-                              `/dashboard/appointments/${appointment.id}/edit`,
+                              `/dashboard/patients/${appointment.patientId}`,
                             )
                           }
                         >
                           <span className="flex items-center gap-2">
-                            <IoPencilOutline className="text-text-muted/50" />{" "}
-                            Edit
+                            <IoPersonOutline className="text-text-muted/50" />{" "}
+                            Patient Profile
                           </span>
                         </DropdownItem>
-                      ) : null}
-                      <DropdownItem
-                        key="patient"
-                        onClick={() =>
-                          navigate(
-                            `/dashboard/patients/${appointment.patientId}`,
-                          )
-                        }
-                      >
-                        <span className="flex items-center gap-2">
-                          <IoPersonOutline className="text-text-muted/50" />{" "}
-                          Patient Profile
-                        </span>
-                      </DropdownItem>
-                      {appointment.status.toLowerCase() !== "cancelled" &&
-                        appointment.status.toLowerCase() !== "completed" ? (
-                        <DropdownItem
-                          key="cancel"
-                          onClick={() => {
-                            setSelectedAppointment(appointment);
-                            setIsCancelModalOpen(true);
-                          }}
-                        >
-                          <span className="flex items-center gap-2 text-red-600">
-                            <IoTrashOutline className="text-red-500" /> Cancel
-                            Appt
-                          </span>
-                        </DropdownItem>
-                      ) : null}
-                    </DropdownMenu>
-                  </Dropdown>
+                        {appointment.status.toLowerCase() !== "cancelled" &&
+                          appointment.status.toLowerCase() !== "completed" ? (
+                          <DropdownItem
+                            key="cancel"
+                            onClick={() => {
+                              setSelectedAppointment(appointment);
+                              setIsCancelModalOpen(true);
+                            }}
+                          >
+                            <span className="flex items-center gap-2 text-red-600">
+                              <IoTrashOutline className="text-red-500" /> Cancel
+                              Appt
+                            </span>
+                          </DropdownItem>
+                        ) : null}
+                      </DropdownMenu>
+                    </Dropdown>
+                  )}
                 </div>
               </div>
             );
@@ -1119,6 +1235,9 @@ export default function AppointmentsPage() {
                 </thead>
                 <tbody className="divide-y divide-border-base">
                   {currentAppointments.map((app) => {
+                    const isPkgFollowUp = Boolean(
+                      (app as PackageFollowUpAppointment).isPackageFollowUp,
+                    );
                     const { date, time } = formatAppointmentTime(app);
                     const patName = getPatientNameById(app.patientId);
                     const dName = getDoctorNameById(app.doctorId);
@@ -1129,7 +1248,7 @@ export default function AppointmentsPage() {
                     return (
                       <tr
                         key={app.id}
-                        className="hover:bg-surface-2 transition-colors"
+                        className={`hover:bg-surface-2 transition-colors ${isPkgFollowUp ? "bg-violet-50/30" : ""}`}
                       >
                         <td className="py-3 px-4 whitespace-nowrap">
                           <div className="flex items-center gap-3">
@@ -1140,99 +1259,139 @@ export default function AppointmentsPage() {
                           </div>
                         </td>
                         <td className="py-3 px-4">
-                          <div className="text-[13px] text-text-main font-medium">
-                            {dName}
-                          </div>
-                          <div className="text-[11.5px] text-text-muted">
-                            {getDoctorSpecialityById(app.doctorId)}
-                          </div>
+                          {isPkgFollowUp ? (
+                            <>
+                              <div className="text-[13px] text-text-main font-medium">
+                                {(app as PackageFollowUpAppointment)
+                                  .lastClinicianName || "Unassigned"}
+                              </div>
+                              <div className="text-[11.5px] text-text-muted">
+                                Last seen by
+                              </div>
+                            </>
+                          ) : (
+                            <>
+                              <div className="text-[13px] text-text-main font-medium">
+                                {dName}
+                              </div>
+                              <div className="text-[11.5px] text-text-muted">
+                                {getDoctorSpecialityById(app.doctorId)}
+                              </div>
+                            </>
+                          )}
                         </td>
                         <td className="py-3 px-4 whitespace-nowrap text-[13px] text-text-main">
                           <div>{date}</div>
                           <div className="text-[11.5px] text-text-muted">
-                            {time}
+                            {isPkgFollowUp ? "Any time" : time}
                           </div>
                         </td>
                         <td className="py-3 px-4 whitespace-nowrap">
-                          <Dropdown placement="bottom-start">
-                            <DropdownTrigger>
-                              <button
-                                className={`text-[10.5px] font-semibold px-2 py-0.5 rounded border flex items-center gap-1 transition-colors ${getStatusColorCls(app.status)} outline-none`}
-                              >
-                                {app.status || "Change"}
-                              </button>
-                            </DropdownTrigger>
-                            <DropdownMenu>
-                              {getStatusOptions(app.status).map((s) => (
-                                <DropdownItem
-                                  key={s.id}
-                                  onClick={() =>
-                                    handleStatusChange(app.id, s.id)
-                                  }
+                          {isPkgFollowUp ? (
+                            <span className="text-[10.5px] font-semibold px-2 py-0.5 rounded border flex items-center gap-1 w-fit bg-violet-500/10 text-violet-700 border-violet-500/20">
+                              Scheduled
+                            </span>
+                          ) : (
+                            <Dropdown placement="bottom-start">
+                              <DropdownTrigger>
+                                <button
+                                  className={`text-[10.5px] font-semibold px-2 py-0.5 rounded border flex items-center gap-1 transition-colors ${getStatusColorCls(app.status)} outline-none`}
                                 >
-                                  {s.name}
-                                </DropdownItem>
-                              ))}
-                            </DropdownMenu>
-                          </Dropdown>
+                                  {app.status || "Change"}
+                                </button>
+                              </DropdownTrigger>
+                              <DropdownMenu>
+                                {getStatusOptions(app.status).map((s) => (
+                                  <DropdownItem
+                                    key={s.id}
+                                    onClick={() =>
+                                      handleStatusChange(app.id, s.id)
+                                    }
+                                  >
+                                    {s.name}
+                                  </DropdownItem>
+                                ))}
+                              </DropdownMenu>
+                            </Dropdown>
+                          )}
                         </td>
                         <td className="py-3 px-4 whitespace-nowrap text-[13px] text-text-main">
-                          <div className="flex items-center gap-1.5">
-                            {typeColor && typeColor !== "none" && (
-                              <div
-                                className="w-2.5 h-2.5 rounded-full border border-border-base"
-                                style={{
-                                  backgroundColor:
-                                    getAppointmentColorById(typeColor)
-                                      .lightColor,
-                                }}
-                              />
-                            )}
-                            {getAppointmentTypeNameById(app.appointmentTypeId)}
-                          </div>
+                          {isPkgFollowUp ? (
+                            <div className="flex items-center gap-1.5">
+                              <div className="w-2.5 h-2.5 rounded-full border border-border-base bg-violet-400" />
+                              <span>Package Follow-up</span>
+                            </div>
+                          ) : (
+                            <div className="flex items-center gap-1.5">
+                              {typeColor && typeColor !== "none" && (
+                                <div
+                                  className="w-2.5 h-2.5 rounded-full border border-border-base"
+                                  style={{
+                                    backgroundColor:
+                                      getAppointmentColorById(typeColor)
+                                        .lightColor,
+                                  }}
+                                />
+                              )}
+                              {getAppointmentTypeNameById(app.appointmentTypeId)}
+                            </div>
+                          )}
                         </td>
                         <td className="py-3 px-4 text-right">
-                          <Dropdown placement="bottom-end">
-                            <DropdownTrigger>
-                              <button className="p-1.5 text-text-muted/50 hover:text-text-main rounded outline-none border border-transparent hover:border-border-base transition">
-                                <IoEllipsisVertical className="w-4 h-4" />
-                              </button>
-                            </DropdownTrigger>
-                            <DropdownMenu>
-                              <DropdownItem
-                                key="view"
-                                onClick={() =>
-                                  navigate(`/dashboard/appointments/${app.id}`)
-                                }
-                              >
-                                View Details
-                              </DropdownItem>
-                              {app.status.toLowerCase() !== "cancelled" &&
-                                app.status.toLowerCase() !== "completed" ? (
+                          {isPkgFollowUp ? (
+                            <button
+                              className="p-1.5 text-text-muted/50 hover:text-text-main rounded outline-none border border-transparent hover:border-border-base transition"
+                              title="Patient Profile"
+                              type="button"
+                              onClick={() =>
+                                navigate(`/dashboard/patients/${app.patientId}`)
+                              }
+                            >
+                              <IoPersonOutline className="w-4 h-4" />
+                            </button>
+                          ) : (
+                            <Dropdown placement="bottom-end">
+                              <DropdownTrigger>
+                                <button className="p-1.5 text-text-muted/50 hover:text-text-main rounded outline-none border border-transparent hover:border-border-base transition">
+                                  <IoEllipsisVertical className="w-4 h-4" />
+                                </button>
+                              </DropdownTrigger>
+                              <DropdownMenu>
                                 <DropdownItem
-                                  key="edit"
+                                  key="view"
                                   onClick={() =>
-                                    navigate(
-                                      `/dashboard/appointments/${app.id}/edit`,
-                                    )
+                                    navigate(`/dashboard/appointments/${app.id}`)
                                   }
                                 >
-                                  Edit
+                                  View Details
                                 </DropdownItem>
-                              ) : null}
-                              <DropdownItem
-                                key="cancel"
-                                onClick={() => {
-                                  setSelectedAppointment(app);
-                                  setIsCancelModalOpen(true);
-                                }}
-                              >
-                                <span className="text-red-500">
-                                  Cancel Appt
-                                </span>
-                              </DropdownItem>
-                            </DropdownMenu>
-                          </Dropdown>
+                                {app.status.toLowerCase() !== "cancelled" &&
+                                  app.status.toLowerCase() !== "completed" ? (
+                                  <DropdownItem
+                                    key="edit"
+                                    onClick={() =>
+                                      navigate(
+                                        `/dashboard/appointments/${app.id}/edit`,
+                                      )
+                                    }
+                                  >
+                                    Edit
+                                  </DropdownItem>
+                                ) : null}
+                                <DropdownItem
+                                  key="cancel"
+                                  onClick={() => {
+                                    setSelectedAppointment(app);
+                                    setIsCancelModalOpen(true);
+                                  }}
+                                >
+                                  <span className="text-red-500">
+                                    Cancel Appt
+                                  </span>
+                                </DropdownItem>
+                              </DropdownMenu>
+                            </Dropdown>
+                          )}
                         </td>
                       </tr>
                     );
