@@ -392,7 +392,16 @@ export async function createDispensingBill(
   // Counter (this function) never went through that screen at all, so every
   // dispense here was silently invisible to the Pharmacy tab on Patient
   // Follow-ups — this is the fix for that gap, not a new feature.
-  if (billingData.paymentStatus === "paid" && billingData.patientName) {
+  //
+  // NOT gated on paymentStatus === "paid" the way the legacy screen's own
+  // check is: billing-counter.tsx always creates this invoice with
+  // paymentStatus "unpaid" and paidAmount 0 — payment is recorded as a
+  // separate, later action on the invoice detail page, never part of this
+  // submission. By the time this line runs the stock deduction has already
+  // committed (irreversible), so the medicine has genuinely left the shelf
+  // regardless of payment timing — that dispensing, not the payment, is
+  // what a pharmacy follow-up is tracking.
+  if (billingData.patientName) {
     try {
       const { followupService } = await import("./followupService");
 
