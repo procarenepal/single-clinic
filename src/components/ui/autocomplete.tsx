@@ -272,14 +272,21 @@ export function Autocomplete({
       {/* Dropdown — portaled to document.body so an ancestor card's
           overflow:hidden can't clip it; positioned via coords computed
           from the trigger's own bounding rect, kept in sync on
-          scroll/resize while open. */}
+          scroll/resize while open. z-[9999] matches dropdown.tsx's own
+          portaled menu — anything lower renders BEHIND a Modal (z-[9998],
+          see components/ui/modal.tsx), since both portal to document.body
+          as siblings and stacking is by z-index, not DOM nesting. An
+          Autocomplete opened inside a Modal (e.g. SellPackageModal's
+          patient search) silently showed no results at a lower z-index —
+          not a filtering bug, the list was just rendering invisibly
+          underneath the modal itself. */}
       {open &&
         !isDisabled &&
         coords &&
         createPortal(
           <div
             ref={dropdownRef}
-            className="fixed z-[1100] bg-surface border border-border-base rounded-lg shadow-lg max-h-60 overflow-y-auto"
+            className="fixed z-[9999] bg-surface border border-border-base rounded-lg shadow-lg max-h-60 overflow-y-auto"
             style={{ top: coords.top, left: coords.left, width: coords.width }}
           >
             {filtered.length === 0 ? (
