@@ -1170,7 +1170,7 @@ export default function InvoiceDetailPage() {
                       }[];
                     }[] = [];
 
-                    invoice.items.forEach((item, index) => {
+                    (invoice.items || []).forEach((item, index) => {
                       if (isCommissionOnlyLine(item) && groups.length > 0) {
                         groups[groups.length - 1].companions.push({
                           item,
@@ -1393,7 +1393,7 @@ export default function InvoiceDetailPage() {
                 <h4 className="text-[11px] font-semibold text-[rgb(var(--color-text-muted))] uppercase tracking-wider mb-1.5">
                   {((): boolean => {
                     const docIds = new Set(
-                      invoice.items
+                      (invoice.items || [])
                         .filter((i) => i.doctorId)
                         .map((i) => i.doctorId),
                     );
@@ -1410,7 +1410,7 @@ export default function InvoiceDetailPage() {
                     const uniqueDocs = new Map();
 
                     // Add items' doctors
-                    invoice.items.forEach((item) => {
+                    (invoice.items || []).forEach((item) => {
                       if (item.doctorId && !uniqueDocs.has(item.doctorId)) {
                         uniqueDocs.set(item.doctorId, {
                           id: item.doctorId,
