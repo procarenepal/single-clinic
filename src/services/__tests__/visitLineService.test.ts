@@ -388,6 +388,28 @@ describe("ensureVisitLine", () => {
     expect(result.ok).toBe(true);
     if (result.ok) expect(result.added).toBe(false);
   });
+
+  it("threads a discount through to the resolved line's own amount", async () => {
+    const result = await ensureVisitLine({
+      appointment: { id: "appt_1" },
+      type: apptType(),
+      clinician: doctorAsClinician(doctor as any),
+      origin: "booked",
+      ctx,
+      discountType: "percent",
+      discountValue: 10,
+    });
+
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.line.price).toBe(1000);
+      expect(result.line.discountAmount).toBe(100);
+      expect(result.line.amount).toBe(900);
+    }
+    expect(appendPendingVisitLinesMock).toHaveBeenCalledWith("appt_1", [
+      expect.objectContaining({ discountAmount: 100, amount: 900 }),
+    ]);
+  });
 });
 
 describe("ensureSessionLine", () => {
@@ -757,6 +779,48 @@ describe("appendBookedLines", () => {
     expect(appendPendingVisitLinesMock).toHaveBeenCalledWith("appt_1", [
       expect.objectContaining({ price: 1000, doctorId: "doc_1" }),
     ]);
+  });
+
+  it("threads a row's own discount onto the real charge, never onto a sibling's commission-only line", async () => {
+    getAppointmentByIdMock.mockResolvedValue({
+      pendingVisitItems: [],
+      appointmentTypeId: "type_1",
+    });
+
+    const refusals = await appendBookedLines({
+      appointment: { id: "appt_1" },
+      rows: [
+        {
+          clinicianId: "doc_1",
+          appointmentTypeId: "type_1",
+          discountType: "percent",
+          discountValue: 10,
+        },
+        { clinicianId: "exp_1", clinicianType: "expert", appointmentTypeId: "type_1" },
+      ],
+      lists,
+      ctx,
+    });
+
+    expect(refusals).toEqual([]);
+    expect(appendPendingVisitLinesMock).toHaveBeenCalledTimes(2);
+    // The real charge (first row): discounted.
+    expect(appendPendingVisitLinesMock).toHaveBeenNthCalledWith(1, "appt_1", [
+      expect.objectContaining({ doctorId: "doc_1", discountAmount: 100, amount: 900 }),
+    ]);
+    // The second clinician's commission-only line: price 0, no discount —
+    // a discount on a line nobody is charged is meaningless — and their
+    // commission base is the FULL catalogue price (1000), never the
+    // discounted 900: a discount the patient gets on the real charge must
+    // never also shrink a sibling clinician's payout.
+    const secondCallLine = appendPendingVisitLinesMock.mock.calls[1][1][0];
+
+    expect(secondCallLine).toMatchObject({
+      doctorId: "exp_1",
+      price: 0,
+      amount: 1000,
+    });
+    expect(secondCallLine.discountAmount).toBeUndefined();
   });
 
   it("re-attributes an existing booked line to a new clinician instead of billing it again", async () => {

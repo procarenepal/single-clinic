@@ -135,12 +135,16 @@ export async function ensureVisitLine(input: {
   recommendedBy?: string;
   price?: number;
   commissionOnlyBase?: number;
+  discountType?: "flat" | "percent";
+  discountValue?: number;
 }): Promise<EnsureLineResult> {
   const resolved = resolveVisitLine(input.type, input.clinician, {
     origin: input.origin,
     addedBy: input.ctx.userId,
     now: input.ctx.now || new Date(),
     recommendedBy: input.recommendedBy,
+    discountType: input.discountType,
+    discountValue: input.discountValue,
   });
 
   if (resolved.ok === false) return resolved;
@@ -428,6 +432,9 @@ export interface BookedRow {
   appointmentTypeId?: string;
   /** For a package session: the PatientPackage consumed. */
   patientPackageId?: string;
+  /** This row's own discount — never any other row's. See VisitLine.discountType. */
+  discountType?: "flat" | "percent";
+  discountValue?: number;
 }
 
 export interface CatalogueLists {
@@ -604,6 +611,11 @@ export async function appendBookedLines(input: {
       clinician: clinicians[0],
       origin: "booked",
       ctx: input.ctx,
+      // The real charge is on this one line; the discount follows it.
+      // Every other clinician assigned the same type gets a commission-
+      // only line below (price 0), where a discount is meaningless.
+      discountType: rows[0]?.discountType,
+      discountValue: rows[0]?.discountValue,
     });
 
     if (primary.ok === false) {
@@ -611,6 +623,11 @@ export async function appendBookedLines(input: {
       continue;
     }
     if (primary.added) liveLines.push(primary.line as AppointmentBillingItem);
+    // The FULL catalogue price, before the primary row's own discount —
+    // every other clinician's commission base per the comment above, so a
+    // discount given to the patient on the real charge never also shrinks
+    // a sibling clinician's payout on a line that was never discounted.
+    const primaryGrossAmount = round2(primary.line.price * primary.line.quantity);
 
     for (let i = 1; i < clinicians.length; i++) {
       const result = await ensureVisitLine({
@@ -619,7 +636,7 @@ export async function appendBookedLines(input: {
         clinician: clinicians[i],
         origin: "booked",
         ctx: input.ctx,
-        commissionOnlyBase: primary.line.amount,
+        commissionOnlyBase: primaryGrossAmount,
       });
 
       if (result.ok === false) refusals.push(refusalMessage(result));

@@ -74,6 +74,37 @@ describe("taxEngine", () => {
     expect(result.taxAmount).toBe(180); // 13% of 1000 + 5% of 1000 = 130 + 50
     expect(result.totalAmount).toBe(2180);
   });
+
+  it("a per-item discount never leaks onto sibling items — the client-reported consultation-discount case", () => {
+    // Doctor Consultation Rs.1000 @ 20% -> Rs.800; CBC/LFT/Other must stay
+    // exactly at their own price, with no main (invoice-level) discount at
+    // all — the two are independent mechanisms.
+    const result = calculateTaxBreakdown({
+      items: [
+        {
+          itemName: "Doctor Consultation",
+          quantity: 1,
+          price: 1000,
+          discountType: "percent",
+          discountValue: 20,
+          isTaxable: false,
+        },
+        { itemName: "CBC Test", quantity: 1, price: 500, isTaxable: false },
+        { itemName: "LFT Test", quantity: 1, price: 1200, isTaxable: false },
+        { itemName: "Other Service", quantity: 1, price: 800, isTaxable: false },
+      ],
+      isTaxEnabled: true,
+      defaultTaxPercentage: 13,
+    });
+
+    expect(result.subtotal).toBe(3500); // gross, before any discount
+    expect(result.itemDiscountAmount).toBe(200); // 20% of 1000, only
+    expect(result.mainDiscountAmount).toBe(0);
+    // 800 (discounted consultation) + 500 + 1200 + 800 — none of the
+    // other three lost a single rupee to the consultation's discount.
+    expect(result.exemptAmount).toBe(3300);
+    expect(result.totalAmount).toBe(3300);
+  });
 });
 
 describe("taxEngine — calculateTaxInclusiveBreakdown (pharmacy MRP-inclusive pricing)", () => {

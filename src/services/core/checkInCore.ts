@@ -259,6 +259,7 @@ export function planCollectDue(input: {
       isTaxable: owed > price,
       collectAtCheckIn: true,
       isFree: false,
+      discountAmount: 0,
     },
     due,
     standingCredit,

@@ -44,6 +44,12 @@ export interface RowFee {
   label: string;
   /** VAT-inclusive amount this row collects at check-in, when it does. */
   collectNow: number;
+  /** This row's own discount, in money — 0 when none was given. Only ever
+   * set on a "charge" row; every other status never has one to apply. */
+  discountAmount?: number;
+  /** This row's own pre-discount, pre-VAT unit price — the base a per-row
+   * discount cap is checked against. Only ever set on a "charge" row. */
+  grossPrice?: number;
 }
 
 const money = (n: number) => `NPR ${n.toLocaleString()}`;
@@ -59,6 +65,9 @@ export const describeRowFee = (
     clinicianType: "doctor" | "expert";
     clinicianId: string;
     appointmentTypeId: string;
+    /** This row's own discount — see BookedRow.discountType. */
+    discountType?: "flat" | "percent";
+    discountValue?: number;
   },
   lists: {
     appointmentTypes: any[];
@@ -154,7 +163,10 @@ export const describeRowFee = (
         defaultCommission: person.defaultCommission,
       }
     : null;
-  const preview = previewLineCharge(type, clinician, pricing);
+  const preview = previewLineCharge(type, clinician, pricing, {
+    type: row.discountType,
+    value: row.discountValue,
+  });
 
   if (preview.ok === false) {
     return { status: "refused", label: refusalMessage(preview), collectNow: 0 };
@@ -166,11 +178,15 @@ export const describeRowFee = (
     preview.vat > 0
       ? ` (${money(preview.price)} + VAT ${money(preview.vat)})`
       : "";
+  const discountNote =
+    preview.discountAmount > 0 ? ` − discount ${money(preview.discountAmount)}` : "";
 
   return {
     status: "charge",
-    label: `${money(preview.total)}${breakdown} · ${preview.collectAtCheckIn ? "collected at check-in" : "collected at settle"}`,
+    label: `${money(preview.total)}${breakdown}${discountNote} · ${preview.collectAtCheckIn ? "collected at check-in" : "collected at settle"}`,
     collectNow: preview.collectAtCheckIn ? preview.total : 0,
+    discountAmount: preview.discountAmount,
+    grossPrice: preview.price,
   };
 };
 
@@ -368,6 +384,34 @@ export const QuickIntakeModal: React.FC<QuickIntakeModalProps> = ({
       quickIntakeSubtotal,
       discountCapPercent,
     );
+  // Each row's OWN discount, checked against that row's own gross price —
+  // never the whole visit's subtotal, so one generously-discounted service
+  // can never borrow headroom from another's cap.
+  const quickIntakeRowDiscountCapExceeded =
+    canDiscount &&
+    quickIntakeValidRows.some(({ c, index }: any) => {
+      if (!c.discountValue || c.discountValue <= 0) return false;
+      const fee = describeRowFee(
+        { ...c, appointmentTypeId: c.appointmentTypeId || quickIntakeForm.appointmentTypeId },
+        { appointmentTypes, packages, doctors, experts },
+        { taxPercentage: defaultTaxPercentage, isTaxEnabled: enableTax },
+        {
+          index,
+          firstRowIsPackage: quickIntakeFirstRowIsPackage,
+          startSessionInstantly: Boolean(quickIntakeForm.startSessionInstantly),
+        },
+      );
+
+      return (
+        fee.status === "charge" &&
+        discountExceedsCap(
+          c.discountType,
+          c.discountValue,
+          fee.grossPrice || 0,
+          discountCapPercent,
+        )
+      );
+    });
   const modalRoot = document.body;
 
   return createPortal(
@@ -1023,10 +1067,11 @@ export const QuickIntakeModal: React.FC<QuickIntakeModalProps> = ({
                                 ),
                               },
                             );
-                            if (
+                            const isSharedAdditional =
                               fee.status === "charge" &&
-                              sharedTypeAdditional.has(idx)
-                            ) {
+                              sharedTypeAdditional.has(idx);
+
+                            if (isSharedAdditional) {
                               fee = {
                                 status: "charge",
                                 label:
@@ -1043,15 +1088,78 @@ export const QuickIntakeModal: React.FC<QuickIntakeModalProps> = ({
                                     fee.status === "package"
                                   ? "text-text-main"
                                   : "text-text-muted";
+                            // This row's own discount — independent of the
+                            // visit-level discount below and of every other
+                            // row's. Only offered where there is something
+                            // of THIS row's own to discount.
+                            const canDiscountRow =
+                              canDiscount &&
+                              fee.status === "charge" &&
+                              !isSharedAdditional;
 
                             return (
-                              <p
-                                className={`mt-2 text-[11.5px] font-medium ${tone}`}
-                                data-testid="row-fee"
-                              >
-                                {fee.status === "refused" ? "⚠ " : ""}
-                                {fee.label}
-                              </p>
+                              <>
+                                <p
+                                  className={`mt-2 text-[11.5px] font-medium ${tone}`}
+                                  data-testid="row-fee"
+                                >
+                                  {fee.status === "refused" ? "⚠ " : ""}
+                                  {fee.label}
+                                </p>
+                                {canDiscountRow && (
+                                  <div className="mt-1.5 flex items-center gap-1.5">
+                                    <span className="text-[11px] text-text-muted">
+                                      Discount this service
+                                    </span>
+                                    <input
+                                      className="h-7 w-16 px-2 text-[11.5px] border border-border-base rounded bg-surface text-right"
+                                      min={0}
+                                      type="number"
+                                      value={row.discountValue || ""}
+                                      onChange={(e) => {
+                                        const parsed = parseFloat(e.target.value);
+
+                                        setQuickIntakeForm((prev: any) => ({
+                                          ...prev,
+                                          clinicians: prev.clinicians.map(
+                                            (c: any) =>
+                                              c.id === row.id
+                                                ? {
+                                                    ...c,
+                                                    discountValue: isNaN(parsed)
+                                                      ? 0
+                                                      : Math.max(0, parsed),
+                                                  }
+                                                : c,
+                                          ),
+                                        }));
+                                      }}
+                                    />
+                                    <select
+                                      className="h-7 px-1.5 text-[11.5px] border border-border-base rounded bg-surface"
+                                      value={row.discountType || "flat"}
+                                      onChange={(e) => {
+                                        const nextType = e.target.value as
+                                          | "flat"
+                                          | "percent";
+
+                                        setQuickIntakeForm((prev: any) => ({
+                                          ...prev,
+                                          clinicians: prev.clinicians.map(
+                                            (c: any) =>
+                                              c.id === row.id
+                                                ? { ...c, discountType: nextType }
+                                                : c,
+                                          ),
+                                        }));
+                                      }}
+                                    >
+                                      <option value="flat">NPR</option>
+                                      <option value="percent">%</option>
+                                    </select>
+                                  </div>
+                                )}
+                              </>
                             );
                           })()}
                         </div>
@@ -1690,9 +1798,13 @@ export const QuickIntakeModal: React.FC<QuickIntakeModalProps> = ({
               </button>
               <button
                 className="h-9 px-4 rounded bg-primary text-white text-[12.5px] font-medium hover:bg-primary/95 flex items-center justify-center gap-1.5 disabled:opacity-50 transition-colors w-full sm:w-auto"
-                disabled={quickIntakeSaving || quickIntakeDiscountCapExceeded}
+                disabled={
+                  quickIntakeSaving ||
+                  quickIntakeDiscountCapExceeded ||
+                  quickIntakeRowDiscountCapExceeded
+                }
                 title={
-                  quickIntakeDiscountCapExceeded
+                  quickIntakeDiscountCapExceeded || quickIntakeRowDiscountCapExceeded
                     ? "This discount is over your role's limit."
                     : undefined
                 }

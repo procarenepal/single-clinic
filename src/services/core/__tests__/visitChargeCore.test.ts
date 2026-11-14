@@ -185,6 +185,43 @@ describe("resolveVisitLine — the one price/tax/commission path", () => {
 
     expect(lineOf(r).recommendedBy).toBe("doc1");
   });
+
+  it("this line's own percent discount reduces its own amount only, clamped to its own gross", () => {
+    const r = resolveVisitLine(consult, drBhusal, {
+      ...input,
+      discountType: "percent",
+      discountValue: 20,
+    });
+    const line = lineOf(r);
+
+    expect(line.price).toBe(700); // unit price unchanged
+    expect(line.discountType).toBe("percent");
+    expect(line.discountValue).toBe(20);
+    expect(line.discountAmount).toBe(140); // 20% of 700
+    expect(line.amount).toBe(560); // 700 - 140
+  });
+
+  it("a flat discount larger than the line's own gross clamps to the gross, never goes negative", () => {
+    const r = resolveVisitLine(consult, drBhusal, {
+      ...input,
+      discountType: "flat",
+      discountValue: 5000,
+    });
+    const line = lineOf(r);
+
+    expect(line.discountAmount).toBe(700);
+    expect(line.amount).toBe(0);
+  });
+
+  it("no discountValue at all leaves the line exactly as before this feature existed", () => {
+    const r = resolveVisitLine(consult, drBhusal, input);
+    const line = lineOf(r);
+
+    expect(line.discountType).toBeUndefined();
+    expect(line.discountValue).toBeUndefined();
+    expect(line.discountAmount).toBeUndefined();
+    expect(line.amount).toBe(700);
+  });
 });
 
 describe("resolveTypePrice / isCollectableAtCheckIn", () => {
@@ -351,6 +388,35 @@ describe("previewLineCharge — the read-only fee line", () => {
       price: 700,
       vat: 91,
       total: 791,
+      isTaxable: true,
+      collectAtCheckIn: true,
+      isFree: false,
+      discountAmount: 0,
+    });
+  });
+
+  it("previews this line's own discount exactly as resolveVisitLine will apply it", () => {
+    const p = previewLineCharge(
+      {
+        id: "c",
+        name: "Doctor Consultation",
+        pricedBy: "doctor",
+        performerKind: "doctor",
+        billAtFrontDesk: true,
+        isTaxable: true,
+        taxRate: 13,
+      },
+      { id: "d1", name: "Dr. A", kind: "doctor", consultationCharge: 700 },
+      pricing,
+      { type: "percent", value: 20 },
+    );
+
+    expect(p).toEqual({
+      ok: true,
+      price: 700, // unit price unchanged
+      discountAmount: 140, // 20% of 700
+      vat: 72.8, // 13% of the discounted 560 base
+      total: 632.8, // 560 + 72.8
       isTaxable: true,
       collectAtCheckIn: true,
       isFree: false,

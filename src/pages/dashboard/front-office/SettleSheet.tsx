@@ -34,11 +34,18 @@ import { discountExceedsCap } from "@/services/core/frontOfficePermissionCore";
  * same split CheckInSheet already uses for its own plan prop.
  */
 export interface SettleSheetLine {
+  /** Stable id of the underlying visit line — required to edit this
+   * line's own discount; a line without one (legacy data) shows read-only. */
+  id?: string;
   name: string;
   performerName?: string;
   price: number;
   quantity: number;
   isTaxable: boolean;
+  /** This line's OWN discount — independent of the invoice-level discount
+   * below and of every other line's. Absent/zero means undiscounted. */
+  discountType?: "flat" | "percent";
+  discountValue?: number;
 }
 
 export interface SettleSheetResult {
@@ -49,6 +56,7 @@ export interface SettleSheetResult {
 
 const money = (n: number) =>
   `NPR ${n.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+const round2 = (n: number) => Math.round(n * 100) / 100;
 
 export interface SettleSheetProps {
   isOpen: boolean;
@@ -66,6 +74,14 @@ export interface SettleSheetProps {
   onDiscountReasonChange: (reason: string) => void;
   /** This role's discount ceiling as a %, or null when unlimited. */
   discountCapPercent: number | null;
+  /** Edits one line's own discount, keyed by its stable id — absent when
+   * nothing here may edit a per-line discount (role, or no permitted
+   * discount action at all). */
+  onLineDiscountChange?: (
+    id: string,
+    type: "flat" | "percent",
+    value: number,
+  ) => void;
   /** Wallet credit beyond this visit's own deposit, when the patient has any. */
   standingCreditAvailable: number;
   applyStandingCredit: boolean;
@@ -95,6 +111,7 @@ export const SettleSheet: React.FC<SettleSheetProps> = ({
   discountReason,
   onDiscountReasonChange,
   discountCapPercent,
+  onLineDiscountChange,
   standingCreditAvailable,
   applyStandingCredit,
   onApplyStandingCreditChange,
@@ -181,6 +198,20 @@ export const SettleSheet: React.FC<SettleSheetProps> = ({
     plan.totals.subtotal,
     discountCapPercent,
   );
+  // Each line's OWN discount, checked against that line's own gross —
+  // never the whole invoice's subtotal, so one line can't borrow headroom
+  // from another's cap.
+  const anyLineCapExceeded = lines.some(
+    (l) =>
+      l.discountValue &&
+      l.discountValue > 0 &&
+      discountExceedsCap(
+        l.discountType || "flat",
+        l.discountValue,
+        (l.price || 0) * (l.quantity || 1),
+        discountCapPercent,
+      ),
+  );
   const commitDiscount = () => {
     const parsed = parseFloat(discountValueText);
 
@@ -215,28 +246,82 @@ export const SettleSheet: React.FC<SettleSheetProps> = ({
               <div className="space-y-1 border border-border-base rounded-lg p-3">
                 {lines
                   .filter((l) => l.price > 0)
-                  .map((l, i) => (
-                    <div
-                      key={i}
-                      className="flex justify-between text-[12.5px] gap-2"
-                    >
-                      <span className="text-text-main">
-                        {l.name}
-                        {l.performerName && (
-                          <span className="text-text-muted">
-                            {" "}
-                            · {l.performerName}
+                  .map((l, i) => {
+                    const lineGross = round2((l.price || 0) * (l.quantity || 1));
+                    const lineCapExceeded =
+                      Boolean(l.discountValue && l.discountValue > 0) &&
+                      discountExceedsCap(
+                        l.discountType || "flat",
+                        l.discountValue || 0,
+                        lineGross,
+                        discountCapPercent,
+                      );
+
+                    return (
+                      <div key={l.id || i} className="space-y-0.5">
+                        <div className="flex justify-between text-[12.5px] gap-2">
+                          <span className="text-text-main">
+                            {l.name}
+                            {l.performerName && (
+                              <span className="text-text-muted">
+                                {" "}
+                                · {l.performerName}
+                              </span>
+                            )}
                           </span>
+                          <span className="text-text-main font-medium whitespace-nowrap">
+                            {l.quantity} × {money(l.price)}
+                            <span className="text-text-muted ml-1">
+                              {l.isTaxable ? "VAT ✓" : "VAT –"}
+                            </span>
+                          </span>
+                        </div>
+                        {canDiscount && onLineDiscountChange && l.id && (
+                          <div className="flex items-center justify-end gap-1.5">
+                            <span className="text-[11px] text-text-muted">
+                              Discount this line
+                            </span>
+                            <input
+                              className="h-6 w-14 px-1.5 text-[11px] border border-border-base rounded bg-surface text-right"
+                              disabled={saving}
+                              min={0}
+                              type="number"
+                              value={l.discountValue || ""}
+                              onChange={(e) => {
+                                const parsed = parseFloat(e.target.value);
+
+                                onLineDiscountChange(
+                                  l.id!,
+                                  l.discountType || "flat",
+                                  isNaN(parsed) ? 0 : Math.max(0, parsed),
+                                );
+                              }}
+                            />
+                            <select
+                              className="h-6 px-1 text-[11px] border border-border-base rounded bg-surface"
+                              disabled={saving}
+                              value={l.discountType || "flat"}
+                              onChange={(e) =>
+                                onLineDiscountChange(
+                                  l.id!,
+                                  e.target.value as "flat" | "percent",
+                                  l.discountValue || 0,
+                                )
+                              }
+                            >
+                              <option value="flat">NPR</option>
+                              <option value="percent">%</option>
+                            </select>
+                          </div>
                         )}
-                      </span>
-                      <span className="text-text-main font-medium whitespace-nowrap">
-                        {l.quantity} × {money(l.price)}
-                        <span className="text-text-muted ml-1">
-                          {l.isTaxable ? "VAT ✓" : "VAT –"}
-                        </span>
-                      </span>
-                    </div>
-                  ))}
+                        {lineCapExceeded && (
+                          <p className="text-[10.5px] text-danger text-right">
+                            Over your role's {discountCapPercent}% limit on this line.
+                          </p>
+                        )}
+                      </div>
+                    );
+                  })}
                 <div className="border-t border-border-base my-1.5" />
                 <div className="flex justify-between text-[12.5px]">
                   <span className="text-text-muted">Subtotal</span>
@@ -436,10 +521,12 @@ export const SettleSheet: React.FC<SettleSheetProps> = ({
           </button>
           <button
             className="h-9 px-4 rounded bg-primary text-white text-[12.5px] font-semibold hover:bg-primary/95 transition-colors disabled:opacity-50"
-            disabled={saving || Boolean(problem) || capExceeded}
+            disabled={saving || Boolean(problem) || capExceeded || anyLineCapExceeded}
             title={
               problem ||
-              (capExceeded ? "This discount is over your role's limit." : undefined)
+              (capExceeded || anyLineCapExceeded
+                ? "This discount is over your role's limit."
+                : undefined)
             }
             type="button"
             onClick={() => onConfirm()}

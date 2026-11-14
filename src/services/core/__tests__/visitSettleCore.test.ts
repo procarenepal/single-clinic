@@ -80,6 +80,30 @@ describe("the worked example from the spec", () => {
     expect(t.totalAmount).toBe(2609.1);
   });
 
+  it("a discount on one line's own discountType/discountValue never leaks onto the others — no main discount involved at all", () => {
+    // Doctor Consultation discounted 20% on its OWN line; the laser and
+    // dressing lines carry no discountType/discountValue and must come
+    // through at their full price, same as the client-reported complaint.
+    const discountedConsult: SettleLine = {
+      ...consult,
+      discountType: "percent",
+      discountValue: 20,
+    };
+    const t = computeSettleTotals(
+      [discountedConsult, laser, dressing],
+      { pendingVisitDiscountType: "flat", pendingVisitDiscountValue: 0 },
+      pricing,
+    );
+
+    expect(t.subtotal).toBe(2600); // 700 + 1600 + 300, gross
+    expect(t.discountAmount).toBe(140); // 20% of 700, only
+    // taxable: (700 - 140) + 1600 = 2160; exempt: 300, untouched
+    expect(t.taxableAmount).toBe(2160);
+    expect(t.exemptAmount).toBe(300);
+    expect(t.taxAmount).toBe(280.8); // 13% of 2160
+    expect(t.totalAmount).toBe(2740.8); // 2160 + 300 + 280.8
+  });
+
   it("plans: deposit applied, residual due, truthful funding, ordered steps", () => {
     const plan = buildSettlePlan({
       visit: visit({

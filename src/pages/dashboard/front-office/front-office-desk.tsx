@@ -143,6 +143,7 @@ import { printHtmlViaIframe } from "@/utils/printHtmlViaIframe";
 import {
   previewLineCharge,
   refusalMessage,
+  resolveLineDiscount,
   typePerformerKind,
   type ChargeClinician,
 } from "@/services/core/visitChargeCore";
@@ -4235,6 +4236,53 @@ export default function FrontOfficeDesk() {
     }));
   };
 
+  /**
+   * A clinician row's own discount, re-validated server-side the same way
+   * the visit-level discount already is just below (role permission, then
+   * the role's cap — checked against THIS row's own gross price, never the
+   * whole visit's subtotal). The client-side gate in QuickIntakeModal
+   * mirrors this exactly, but that only disables the button; this is the
+   * authoritative check before anything is written. Silently drops the
+   * discount rather than refusing the whole check-in — the button is
+   * already disabled for this case, so reaching here means a stale read;
+   * failing safe to "no discount" costs the patient nothing.
+   */
+  const sanitizeRowDiscount = (
+    c: any,
+  ): { discountType?: "flat" | "percent"; discountValue?: number } => {
+    if (!c.discountValue || c.discountValue <= 0) return {};
+    if (
+      !canDoFrontOfficeAction(
+        userData?.role,
+        "discount",
+        billingSettings?.frontOffice,
+      )
+    ) {
+      return {};
+    }
+    const fee = describeRowFee(
+      {
+        ...c,
+        appointmentTypeId: c.appointmentTypeId || quickIntakeForm.appointmentTypeId,
+      },
+      catalogueLists(),
+      {
+        taxPercentage: billingSettings?.defaultTaxPercentage || 0,
+        isTaxEnabled: Boolean(billingSettings?.enableTax),
+      },
+      { index: 0, firstRowIsPackage: false, startSessionInstantly: false },
+    );
+
+    if (fee.status !== "charge") return {};
+    const cap = discountCapForRole(userData?.role, billingSettings?.frontOffice);
+
+    if (discountExceedsCap(c.discountType, c.discountValue, fee.grossPrice || 0, cap)) {
+      return {};
+    }
+
+    return { discountType: c.discountType || "flat", discountValue: c.discountValue };
+  };
+
   const handleQuickIntakeSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
 
@@ -4743,6 +4791,7 @@ export default function FrontOfficeDesk() {
                     clinicianId: c.clinicianId,
                     clinicianType: c.clinicianType,
                     appointmentTypeId: c.appointmentTypeId,
+                    ...sanitizeRowDiscount(c),
                   })),
               ]);
             } catch (billErr) {
@@ -4937,6 +4986,37 @@ export default function FrontOfficeDesk() {
           }
         }
 
+        // Each row's own discount — never the visit-level one above —
+        // gets its own audit entry naming the service it was given on, so
+        // "who discounted what, and by how much" survives independently
+        // per line even though the schema has one discount pair per entry.
+        for (const c of validClinicianRows) {
+          const rowDiscount = sanitizeRowDiscount(c);
+
+          if (!rowDiscount.discountValue) continue;
+          const typeName =
+            appointmentTypes.find((t) => t.id === c.appointmentTypeId)?.name ||
+            "service";
+
+          try {
+            await auditLogService.logDiscountTaxChange({
+              performedBy: currentUser?.uid || "system",
+              performedByName: userData?.displayName,
+              clinicId: clinicId || "standalone",
+              branchId: branchId || clinicId || "standalone",
+              billingId: newApptId,
+              source: "intake",
+              after: {
+                discountType: rowDiscount.discountType,
+                discountValue: rowDiscount.discountValue,
+                reason: `Per-service discount on "${typeName}"`,
+              },
+            });
+          } catch (auditErr) {
+            console.error("Error logging per-row intake discount audit event:", auditErr);
+          }
+        }
+
         if (quickIntakeForm.appointmentTypeId.startsWith("consume_pkg_")) {
           const patientPkgId = quickIntakeForm.appointmentTypeId.replace(
             "consume_pkg_",
@@ -4960,6 +5040,7 @@ export default function FrontOfficeDesk() {
                 clinicianType: c.clinicianType,
                 appointmentTypeId:
                   c.appointmentTypeId || quickIntakeForm.appointmentTypeId,
+                ...sanitizeRowDiscount(c),
               })),
             );
           } catch (billErr: any) {
@@ -5670,6 +5751,12 @@ export default function FrontOfficeDesk() {
       residualCapture: PaymentCaptureValue | null;
       /** Wallet credit beyond this visit's own deposit, already capped by the caller (buildSettlePlan). */
       standingCreditToApply?: number;
+      /** Each line's OWN discount, keyed by its stable id — the sheet's
+       * local edit, applied onto whatever fresh lines resolveSettleContext
+       * returns below. Mirrors discountType/discountValue above: a
+       * decision made right now by whoever is settling, not visit data
+       * that could itself have changed concurrently. */
+      lineDiscounts?: Record<string, { type: "flat" | "percent"; value: number }>;
     },
   ): Promise<
     SettleRefusal
@@ -5687,12 +5774,31 @@ export default function FrontOfficeDesk() {
       existingPendingReferrals,
       depositedAmount,
       depositFromCredit,
-      billingItems,
       clinicianId,
       isExpert,
       docInfo,
       pat,
     } = ctx;
+    // Fresh lines (resolveSettleContext just re-fetched them, so a line
+    // added by another desk since the sheet opened is never missed), with
+    // each line's OWN discount edit from the sheet laid on top by id — the
+    // one thing about a line that genuinely is this settle's own choice,
+    // not visit-accumulated data.
+    const billingItems = ctx.billingItems.map((item: any) => {
+      const override = item.id ? opts.lineDiscounts?.[item.id] : undefined;
+
+      if (!override) return item;
+      const gross = round2((item.price || 0) * (item.quantity || 1));
+      const discountAmount = resolveLineDiscount(gross, override.type, override.value);
+
+      return {
+        ...item,
+        discountType: override.type,
+        discountValue: override.value,
+        discountAmount,
+        amount: round2(gross - discountAmount),
+      };
+    });
 
     const settleTaxPercentage = billingSettings?.enableTax
       ? billingSettings.defaultTaxPercentage || 0
@@ -5775,6 +5881,33 @@ export default function FrontOfficeDesk() {
 
     const { id: newBillingId, invoiceNumber } =
       await appointmentBillingService.createBilling(billingData);
+
+    // Each line's own discount — never the invoice-level one above — gets
+    // its own audit entry naming the service it was given on.
+    if (opts.lineDiscounts) {
+      for (const [itemId, discount] of Object.entries(opts.lineDiscounts)) {
+        const item = billingItems.find((i: any) => i.id === itemId);
+
+        try {
+          await auditLogService.logDiscountTaxChange({
+            performedBy: currentUser?.uid || "system",
+            performedByName: userData?.displayName,
+            clinicId: clinicId || "standalone",
+            branchId: branchId || clinicId || "standalone",
+            billingId: newBillingId,
+            invoiceNumber,
+            source: "settle",
+            after: {
+              discountType: discount.type,
+              discountValue: discount.value,
+              reason: `Per-service discount on "${item?.appointmentTypeName || "service"}"`,
+            },
+          });
+        } catch (auditErr) {
+          console.error("Error logging per-line settle discount audit event:", auditErr);
+        }
+      }
+    }
 
     const historyEntry = discountHistoryEntry(
       opts.previousDiscount,
@@ -6270,6 +6403,7 @@ export default function FrontOfficeDesk() {
         const performer = asDoctor || experts.find((e) => e.id === item.doctorId);
 
         return {
+          id: item.id,
           name: item.appointmentTypeName || "Service",
           performerName: performer
             ? asDoctor
@@ -6279,6 +6413,8 @@ export default function FrontOfficeDesk() {
           price: item.price || 0,
           quantity: item.quantity ?? 1,
           isTaxable: item.isTaxable === true,
+          discountType: item.discountType,
+          discountValue: item.discountValue,
         };
       });
 
@@ -6327,6 +6463,49 @@ export default function FrontOfficeDesk() {
     });
   };
 
+  /**
+   * One line's own discount, edited from the sheet — independent of every
+   * other line and of the invoice-level discount above. Updates both the
+   * live preview's lines and the plan's source items (pendingVisitItems),
+   * the same object settleSheetConfirm reads lineDiscounts back out of for
+   * executeSettle — see its own comment for why that round-trips by id
+   * instead of trusting this local copy directly.
+   */
+  const updateSettleLineDiscount = (
+    id: string,
+    type: "flat" | "percent",
+    value: number,
+  ) => {
+    setSettleSheet((prev) => {
+      if (!prev) return prev;
+      const items = ((prev.appt as any).pendingVisitItems || []).map(
+        (item: any) => {
+          if (item.id !== id) return item;
+          const gross = round2((item.price || 0) * (item.quantity || 1));
+          const discountAmount = resolveLineDiscount(gross, type, value);
+
+          return {
+            ...item,
+            discountType: type,
+            discountValue: value,
+            discountAmount,
+            amount: round2(gross - discountAmount),
+          };
+        },
+      );
+      const lines = prev.lines.map((l) =>
+        l.id === id ? { ...l, discountType: type, discountValue: value } : l,
+      );
+      const next = {
+        ...prev,
+        appt: { ...prev.appt, pendingVisitItems: items } as Appointment,
+        lines,
+      };
+
+      return { ...next, plan: recomputeSettlePlan(next) };
+    });
+  };
+
   const settleSheetConfirm = async () => {
     if (!settleSheet) return;
     const {
@@ -6349,6 +6528,36 @@ export default function FrontOfficeDesk() {
 
       return;
     }
+    // Each line's own discount, re-checked against its own gross — the
+    // authoritative gate; the sheet's own disabled Confirm button mirrors
+    // this but must never be the only thing standing between a stale
+    // client read and money moving.
+    const pendingItems = ((appt as any).pendingVisitItems || []) as any[];
+    const lineDiscounts: Record<string, { type: "flat" | "percent"; value: number }> =
+      {};
+
+    for (const item of pendingItems) {
+      if (!item.id || !item.discountValue || item.discountValue <= 0) continue;
+      const gross = round2((item.price || 0) * (item.quantity || 1));
+
+      if (discountExceedsCap(item.discountType || "flat", item.discountValue, gross, cap)) {
+        setSettleSheet((prev) =>
+          prev
+            ? {
+                ...prev,
+                error: `This line's discount is over your role's ${cap}% limit.`,
+              }
+            : prev,
+        );
+
+        return;
+      }
+      lineDiscounts[item.id] = {
+        type: item.discountType || "flat",
+        value: item.discountValue,
+      };
+    }
+
     setSettleSaving(true);
     try {
       const result = await executeSettle(appt, {
@@ -6358,6 +6567,7 @@ export default function FrontOfficeDesk() {
         previousDiscount: initialDiscount,
         residualCapture: plan.dueNow > 0 ? settleSheet.capture : null,
         standingCreditToApply: plan.standingCreditToApply,
+        lineDiscounts,
       });
 
       if (result.ok === false) {
@@ -7371,6 +7581,7 @@ export default function FrontOfficeDesk() {
           onDiscountReasonChange={(reason) =>
             updateSettleSheet({ discountReason: reason })
           }
+          onLineDiscountChange={updateSettleLineDiscount}
           onDone={settleSheetDone}
           onPrint={() => {
             if (!settleSheet.result) return;

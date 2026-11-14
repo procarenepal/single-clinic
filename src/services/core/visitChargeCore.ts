@@ -85,6 +85,15 @@ export interface VisitLine extends VisitBillingItem {
   addedBy: string;
   addedAt: Date;
   categoryId?: string;
+  /** This line's OWN discount — independent of any other line or the
+   * visit/invoice-level discount. Absent on every line that predates this
+   * field, and on every line nobody discounted. */
+  discountType?: "flat" | "percent";
+  discountValue?: number;
+  /** Computed once here, in money: min(the entered discount, this line's
+   * own gross). Never derived again from discountValue downstream, so a
+   * stored line's discount never silently changes if the formula does. */
+  discountAmount?: number;
 }
 
 export interface ChargeRefused {
@@ -105,12 +114,37 @@ export interface ResolveLineInput {
   id?: string;
   quantity?: number;
   recommendedBy?: string;
+  /** This line's own discount, independent of every other line — see
+   * VisitLine.discountType. Absent/zero leaves the line undiscounted. */
+  discountType?: "flat" | "percent";
+  discountValue?: number;
 }
 
 const round2 = (n: number) => Math.round(n * 100) / 100;
 
 const isMoney = (v: unknown): v is number =>
   typeof v === "number" && Number.isFinite(v) && v >= 0;
+
+/**
+ * One line's own discount, in money, clamped to never exceed (or go below
+ * zero against) that line's own gross — a line can never end up discounted
+ * past free, no matter what a flat value a caller supplies. Mirrors
+ * billing-counter.tsx's patchLine, the proven reference for this clamp.
+ */
+export function resolveLineDiscount(
+  gross: number,
+  discountType?: "flat" | "percent",
+  discountValue?: number,
+): number {
+  if (!discountValue || discountValue <= 0) return 0;
+  const safeGross = Math.max(0, gross || 0);
+  const raw =
+    discountType === "percent"
+      ? (safeGross * discountValue) / 100
+      : discountValue;
+
+  return round2(Math.min(Math.max(raw, 0), safeGross));
+}
 
 export const APPOINTMENT_TYPES_SETTINGS = "Settings › Appointment Types";
 export const DOCTOR_EDIT_SETTINGS =
@@ -232,13 +266,19 @@ export function resolveVisitLine(
     type,
     clinician,
   );
+  const gross = round2(priced.price * quantity);
+  const discountAmount = resolveLineDiscount(
+    gross,
+    input.discountType,
+    input.discountValue,
+  );
   const line: VisitLine = {
     id: input.id || `${input.origin}-${type.id}-${clinician.id}`,
     appointmentTypeId: type.id,
     appointmentTypeName: type.name,
     price: priced.price,
     quantity,
-    amount: round2(priced.price * quantity),
+    amount: round2(gross - discountAmount),
     commission,
     calculateCommission,
     isTaxable: type.isTaxable === true,
@@ -253,6 +293,13 @@ export function resolveVisitLine(
     ...(type.categoryId ? { categoryId: type.categoryId } : {}),
     addedBy: input.addedBy,
     addedAt: input.now,
+    ...(discountAmount > 0
+      ? {
+          discountType: input.discountType || "flat",
+          discountValue: input.discountValue,
+          discountAmount,
+        }
+      : {}),
   };
 
   return { ok: true, line };
@@ -399,6 +446,8 @@ export interface LineChargePreview {
   isTaxable: boolean;
   collectAtCheckIn: boolean;
   isFree: boolean;
+  /** This line's own discount, in money — 0 when none was given. */
+  discountAmount: number;
 }
 
 /**
@@ -407,11 +456,16 @@ export interface LineChargePreview {
  * collect-at-check-in answers resolveVisitLine gives, or its refusal. The
  * clinician may still be blank while a row is being filled in; a
  * doctor-priced type then reports the refusal the desk would hit.
+ *
+ * `discount`, when given, is this ONE line's own discount — never any other
+ * line's, and never the separate invoice-level discount — so the preview
+ * matches exactly what resolveVisitLine will put on the line.
  */
 export function previewLineCharge(
   type: ChargeableType,
   clinician: ChargeClinician | null | undefined,
   pricing: Pick<VisitPricingContext, "taxPercentage" | "isTaxEnabled">,
+  discount?: { type?: "flat" | "percent"; value?: number },
 ): LineChargePreview | ChargeRefused {
   const refused = performerRefusal(type, clinician);
 
@@ -421,13 +475,19 @@ export function previewLineCharge(
 
   if (priced.ok === false) return priced;
 
+  const discountAmount = resolveLineDiscount(
+    priced.price,
+    discount?.type,
+    discount?.value,
+  );
+  const netPrice = round2(priced.price - discountAmount);
   const probe: VisitLine = {
     id: "preview",
     appointmentTypeId: type.id,
     appointmentTypeName: type.name,
     price: priced.price,
     quantity: 1,
-    amount: priced.price,
+    amount: netPrice,
     commission: 0,
     calculateCommission: false,
     isTaxable: type.isTaxable === true,
@@ -439,6 +499,12 @@ export function previewLineCharge(
     collectAtCheckIn: isCollectableAtCheckIn(type, priced.price),
     addedBy: "",
     addedAt: new Date(0),
+    ...(discountAmount > 0
+      ? {
+          discountType: discount?.type || "flat",
+          discountValue: discount?.value,
+        }
+      : {}),
   };
   const total = round2(
     computeVisitPayableTotal([probe], {
@@ -450,11 +516,12 @@ export function previewLineCharge(
   return {
     ok: true,
     price: priced.price,
-    vat: round2(total - priced.price),
+    vat: round2(total - netPrice),
     total,
     isTaxable: type.isTaxable === true,
     collectAtCheckIn: probe.collectAtCheckIn,
     isFree: priced.price === 0,
+    discountAmount,
   };
 }
 
