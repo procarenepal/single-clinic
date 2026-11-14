@@ -463,8 +463,8 @@ export default function InvoiceDetailPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [loading, invoice, searchParams]);
 
-  const formatCurrency = (amount: number) => {
-    return `NPR ${amount.toLocaleString()}`;
+  const formatCurrency = (amount: number | null | undefined) => {
+    return `NPR ${(amount || 0).toLocaleString()}`;
   };
 
   const formatDateWithBS = (date: Date | string) => {

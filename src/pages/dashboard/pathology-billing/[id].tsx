@@ -294,7 +294,8 @@ export default function PathologyInvoiceDetailPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [loading, invoice, searchParams]);
 
-  const formatCurrency = (amount: number) => `NPR ${Math.round(amount).toLocaleString()}`;
+  const formatCurrency = (amount: number | null | undefined) =>
+    `NPR ${Math.round(amount || 0).toLocaleString()}`;
 
   const formatDateWithBS = (date: Date | string) => {
     const dateObj = typeof date === "string" ? parseLocalDate(date) : date;
