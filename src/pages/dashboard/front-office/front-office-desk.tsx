@@ -97,6 +97,7 @@ import {
 import { withDoctorPrefix } from "@/utils/clinicianName";
 import { parseLocalDate } from "@/utils/localDate";
 import { patientPackageService } from "@/services/patientPackageService";
+import { usePaymentIdempotencyKey } from "@/hooks/usePaymentIdempotencyKey";
 import {
   Appointment,
   Patient,
@@ -973,6 +974,14 @@ export default function FrontOfficeDesk() {
   // Quick walk-in intake modal state
   const [isQuickIntakeOpen, setIsQuickIntakeOpen] = useState(false);
   const [quickIntakeSaving, setQuickIntakeSaving] = useState(false);
+  // Stable per-attempt identity for a package sale through this modal — a
+  // slow network response + a legitimate retry (not just a same-tick
+  // double-click) previously minted a second invoice/payment/wallet-credit/
+  // package for one sale, since the old saleId was a fresh crypto.randomUUID()
+  // on every call. Same hook SellPackageModal already uses correctly; reset
+  // in openQuickIntake below so two deliberately separate sales still get
+  // distinct keys.
+  const quickIntakePaymentKey = usePaymentIdempotencyKey();
   const [intakeMode, setIntakeMode] = useState<"new" | "existing">("new");
   const [patientSearchQuery, setPatientSearchQuery] = useState("");
   const [selectedExistingPatient, setSelectedExistingPatient] =
@@ -1131,6 +1140,8 @@ export default function FrontOfficeDesk() {
   // `existing` pre-selects a known patient (the profile page's "Check In"
   // deep link lands here); null is the plain toolbar button.
   const openQuickIntake = (existing: Patient | null) => {
+    quickIntakePaymentKey.reset();
+
     // The first row's service comes from Settings › Front Office, same as
     // every row added after it (see getClinicianTypeDefaults).
     const doctorDefaults = getClinicianTypeDefaults(
@@ -3083,6 +3094,16 @@ export default function FrontOfficeDesk() {
     if (e) e.preventDefault();
     if (!selectedAppointment || !clinicId) return;
 
+    // Same synchronous reentrancy guard as runGuarded, reusing its own
+    // in-flight set — a same-tick double-click/double-submit on "Save
+    // Procedure" (this consumes a package session and can deduct the
+    // wallet) landed before procedureSaving's re-render was flushed.
+    const procedureGuardKey = `save-procedure-${selectedAppointment.id}`;
+
+    if (inFlightActionsRef.current.has(procedureGuardKey)) return;
+    inFlightActionsRef.current.add(procedureGuardKey);
+    setInFlightActions(new Set(inFlightActionsRef.current));
+
     // selectedAppointment is a snapshot captured when this modal opened —
     // on a routing round-trip (doctor->expert->doctor etc.) a newer
     // recommendedProcedure may already be live in Firestore by the time
@@ -3558,6 +3579,8 @@ export default function FrontOfficeDesk() {
       });
     } finally {
       setProcedureSaving(false);
+      inFlightActionsRef.current.delete(procedureGuardKey);
+      setInFlightActions(new Set(inFlightActionsRef.current));
     }
   };
 
@@ -4548,10 +4571,18 @@ export default function FrontOfficeDesk() {
             pkg.isTaxable === true && Boolean(billingSettings?.enableTax),
           defaultTaxPercentage: billingSettings?.defaultTaxPercentage,
           createdBy: currentUser?.uid || "system",
-          // Identity for this one sale, so two genuinely distinct sales of
-          // the same package to the same patient cannot collapse into a
-          // single invoice via the content-plus-time-bucket fallback.
-          saleId: crypto.randomUUID(),
+          // Identity for this one sale attempt — the SAME value also used
+          // as recordPayment's idempotencyKey below (quickIntakePaymentKey
+          // only generates once until .reset(), called when the modal
+          // re-opens). A genuine retry (slow/dropped response, "Confirm"
+          // clicked again) now reuses both: createBilling's own
+          // (clinicId, idempotencyKey) uniqueness returns the SAME invoice
+          // instead of minting a second one, and recordPayment then sees
+          // that invoice already paid — closing the gap where this used a
+          // fresh crypto.randomUUID() every call and so had no retry
+          // protection at all. Two deliberately separate sales still get
+          // distinct ids since the key only resets when the modal reopens.
+          saleId: quickIntakePaymentKey.next(),
         });
 
         const { id: billingId } =
@@ -4567,6 +4598,8 @@ export default function FrontOfficeDesk() {
             quickIntakeForm.paymentMethod,
             quickIntakeForm.paymentReference,
             `Purchased ${pkg.name}`,
+            0,
+            { idempotencyKey: quickIntakePaymentKey.next() },
           );
         }
 
@@ -4625,6 +4658,13 @@ export default function FrontOfficeDesk() {
             packageName: pkg.name,
             clinicId: clinicId!,
             branchId: branchId || clinicId!,
+            // Links this tracker back to the invoice it was sold on — also
+            // what activates createPatientPackage's own retry-dedup (same
+            // billingId → same tracker, not a second one), and what
+            // refundUnusedSessions requires to reverse commission/issue a
+            // credit note later. SellPackageModal already passes this;
+            // Quick Intake's package sale previously didn't.
+            billingId,
             totalSessions: pkg.totalSessions,
             usedSessions: 0,
             status: "active",

@@ -20,6 +20,13 @@ import { auditLogService } from "./auditLogService";
 
 const PATIENT_PACKAGES_COLLECTION = "patientPackages";
 
+// Thrown from inside consumeSession's transaction to signal "this
+// appointment already consumed a ticket" — distinct from every other
+// error the transaction can throw, which must still refund-and-rethrow.
+// See consumeSession's in-transaction duplicate check for why this can't
+// just be caught before the transaction starts.
+const ALREADY_CONSUMED_SENTINEL = "ALREADY_CONSUMED_FOR_APPOINTMENT";
+
 // Shared mapping/auto-expire logic between getPatientPackages (per-patient)
 // and getPatientPackagesByClinic (clinic-wide) — kept in one place so the
 // auto-expire persistence behavior can't drift between the two.
@@ -149,6 +156,25 @@ export const patientPackageService = {
     pkgData: Omit<PatientPackage, "id" | "createdAt" | "updatedAt">,
   ): Promise<string> {
     try {
+      // Dedup a retried package sale before minting a second tracker — a
+      // slow network response + a legitimate retry of the sale submission
+      // previously granted the patient a full second set of sessions for
+      // one paid invoice. Only fires when the caller supplies billingId
+      // (both real callers — SellPackageModal and Quick Intake's package
+      // sale — intend exactly one package per invoice).
+      if (pkgData.billingId) {
+        const existingSnap = await getDocs(
+          query(
+            collection(db, PATIENT_PACKAGES_COLLECTION),
+            where("billingId", "==", pkgData.billingId),
+          ),
+        );
+
+        if (!existingSnap.empty) {
+          return existingSnap.docs[0].id;
+        }
+      }
+
       const now = new Date();
 
       // Generate explicit session tickets if totalSessions is provided
@@ -421,6 +447,27 @@ export const patientPackageService = {
           const freshTotal = freshData.totalSessions || 0;
           const freshSessions = freshData.sessions || [];
 
+          // Same duplicate check as the pre-transaction one above, but
+          // re-run against freshSessions INSIDE the transaction. The
+          // pre-transaction check alone doesn't close the race: two
+          // genuinely concurrent calls (e.g. consultation-complete and
+          // checkout-complete, which use different runGuarded keys so the
+          // UI guard doesn't block either) can both read "not yet
+          // consumed" before either commits. Firestore's automatic
+          // transaction-retry-on-contention re-runs this callback with
+          // fresh data, so re-checking here (not just the aggregate count
+          // below) is what actually closes it.
+          if (
+            auditData?.appointmentId &&
+            freshSessions.some(
+              (s) =>
+                s.appointmentId === auditData.appointmentId &&
+                s.status === "completed",
+            )
+          ) {
+            throw new Error(ALREADY_CONSUMED_SENTINEL);
+          }
+
           if (freshUsed >= freshTotal) {
             throw new Error("Cannot consume session: No sessions remaining in this package");
           }
@@ -506,6 +553,22 @@ export const patientPackageService = {
               refundErr,
             );
           }
+        }
+
+        // A detected duplicate is not a failure — it's the same "skip
+        // cleanly" outcome the pre-transaction check above already
+        // returns for, just caught one layer later because this time the
+        // race was only visible once we were inside the transaction (the
+        // wallet deduction above already happened and was just refunded).
+        if (
+          consumeErr instanceof Error &&
+          consumeErr.message === ALREADY_CONSUMED_SENTINEL
+        ) {
+          console.warn(
+            `Session already consumed for appointment ${auditData?.appointmentId} on package ${id} — skipping duplicate consumption (caught inside transaction).`,
+          );
+
+          return;
         }
 
         throw consumeErr;

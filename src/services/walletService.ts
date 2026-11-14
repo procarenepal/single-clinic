@@ -2,6 +2,7 @@ import {
   collection,
   doc,
   getDocs,
+  limit,
   query,
   where,
   Timestamp,
@@ -84,6 +85,31 @@ export const walletService = {
     paymentReference?: string,
   ): Promise<string> {
     try {
+      // Dedup a retried deposit before it ever reaches the transaction —
+      // a slow network response + a legitimate retry (not just a
+      // same-tick double-click) previously double-credited the wallet,
+      // since addFundsInTransaction always writes a fresh row. Only
+      // fires when the caller tags the deposit (referenceId+referenceType
+      // — package sales always do; PatientWalletTab's manual top-up never
+      // passes either, so this can never collapse two genuinely distinct
+      // manual top-ups). Mirrors the existence-check pattern createBilling
+      // already uses for invoice replay (see billingLifecycleCore.ts).
+      if (referenceId && referenceType) {
+        const existingSnap = await getDocs(
+          query(
+            collection(db, WALLET_TRANSACTIONS_COLLECTION),
+            where("referenceId", "==", referenceId),
+            where("referenceType", "==", referenceType),
+            where("type", "==", "deposit"),
+            limit(1),
+          ),
+        );
+
+        if (!existingSnap.empty) {
+          return existingSnap.docs[0].id;
+        }
+      }
+
       const patientRef = doc(db, PATIENTS_COLLECTION, patientId);
 
       // The ledger row and the balance move together or not at all. This

@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import {
   IoWalletOutline,
   IoAddOutline,
@@ -67,6 +67,12 @@ export default function PatientWalletTab({ patient }: { patient: Patient }) {
   >([]);
   const [logClinicianKey, setLogClinicianKey] = useState("");
   const [logSubmitting, setLogSubmitting] = useState(false);
+  // Synchronous reentrancy guards for handleAddFunds/handleLogSession — a
+  // same-tick double-click lands before React flushes the submitting
+  // state's re-render, so the button's disabled attribute alone doesn't
+  // block it. Same pattern as front-office-desk.tsx's runGuarded.
+  const addFundsSubmittingRef = useRef(false);
+  const logSessionSubmittingRef = useRef(false);
   // Optional — set alongside Log Session, or left blank and set later from
   // the Session Checklist's "Schedule Next Visit" action.
   const [logNextVisitDate, setLogNextVisitDate] = useState("");
@@ -120,6 +126,7 @@ export default function PatientWalletTab({ patient }: { patient: Patient }) {
   const handleLogSession = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!logSessionPkg || !currentUser || !logClinicianKey) return;
+    if (logSessionSubmittingRef.current) return;
 
     const clinician = clinicians.find(
       (c) => `${c.type}:${c.id}` === logClinicianKey,
@@ -128,6 +135,7 @@ export default function PatientWalletTab({ patient }: { patient: Patient }) {
     if (!clinician) return;
 
     try {
+      logSessionSubmittingRef.current = true;
       setLogSubmitting(true);
       await patientPackageService.logStandaloneSession(
         logSessionPkg,
@@ -178,6 +186,7 @@ export default function PatientWalletTab({ patient }: { patient: Patient }) {
         color: "danger",
       });
     } finally {
+      logSessionSubmittingRef.current = false;
       setLogSubmitting(false);
     }
   };
@@ -385,6 +394,7 @@ export default function PatientWalletTab({ patient }: { patient: Patient }) {
   const handleAddFunds = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!clinicId || !currentUser) return;
+    if (addFundsSubmittingRef.current) return;
 
     const depositAmount = parseFloat(amount);
 
@@ -399,6 +409,7 @@ export default function PatientWalletTab({ patient }: { patient: Patient }) {
     }
 
     try {
+      addFundsSubmittingRef.current = true;
       setSubmitting(true);
       await walletService.addFunds(
         patient.id,
@@ -427,6 +438,7 @@ export default function PatientWalletTab({ patient }: { patient: Patient }) {
         color: "danger",
       });
     } finally {
+      addFundsSubmittingRef.current = false;
       setSubmitting(false);
     }
   };

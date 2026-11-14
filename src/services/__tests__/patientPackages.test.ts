@@ -52,11 +52,25 @@ vi.mock("firebase/firestore", async () => {
     updateDoc: (...args: any[]) => updateDocMock(...args),
     getDoc: (...args: any[]) => getDocMock(...args),
     getDocs: (...args: any[]) => getDocsMock(...args),
-    doc: vi.fn((_db: any, collectionName: string, id: string) => ({
-      id,
-      __collection: collectionName,
-      ref: { id, __collection: collectionName },
-    })),
+    // Two real call shapes: doc(db, collectionName, id) for a specific
+    // reference, and doc(collectionRef) with no id — used by
+    // walletService.addFundsInTransaction to mint a fresh
+    // walletTransactions row — which auto-generates one.
+    doc: vi.fn((...args: any[]) => {
+      if (args.length === 1) {
+        const autoId = `auto_${Math.random().toString(36).slice(2)}`;
+
+        return { id: autoId, ref: { id: autoId } };
+      }
+
+      const [, collectionName, id] = args;
+
+      return {
+        id,
+        __collection: collectionName,
+        ref: { id, __collection: collectionName },
+      };
+    }),
     query: (...args: any[]) => queryMock(...args),
     where: (...args: any[]) => whereMock(...args),
     runTransaction: (...args: any[]) => runTransactionMock(...args),
@@ -198,6 +212,122 @@ describe("consumeSession — duplicate-consumption guard (bug fix)", () => {
     expect(logPackageSessionEventMock).toHaveBeenCalledWith(
       expect.objectContaining({ packageId: "pkg_1", action: "session_consumed" }),
     );
+  });
+});
+
+describe("consumeSession — in-transaction race guard (bug fix, 2026-11-14)", () => {
+  // The pre-transaction check above only catches a duplicate that was
+  // ALREADY completed by the time of the first read. Two genuinely
+  // concurrent calls (e.g. consultation-complete and checkout-complete,
+  // different runGuarded keys so the UI guard doesn't block either) can
+  // both pass that check before either commits. These tests simulate that:
+  // the pre-transaction read shows the session still pending, but the
+  // transaction's own fresh re-read shows a concurrent call already
+  // completed it — the in-transaction check must catch this second layer.
+  it("no-ops (no usedSessions increment) when the transaction's fresh read shows the appointment already consumed, with no wallet deduction involved", async () => {
+    getDocMock.mockResolvedValueOnce({
+      // Pre-transaction read: not yet completed for this appointment.
+      exists: () => true,
+      data: () =>
+        makePackage({
+          usedSessions: 3,
+          sessions: [{ sessionNumber: 4, status: "pending" }],
+        }),
+    });
+    getDocMock.mockResolvedValueOnce({
+      // treatmentPackages lookup — no walletCreditAmount, skip deduction.
+      exists: () => false,
+    });
+    getDocMock.mockResolvedValueOnce({
+      // Transaction's fresh re-read: a concurrent call already completed
+      // this exact appointment in the gap between the two reads.
+      exists: () => true,
+      data: () =>
+        makePackage({
+          usedSessions: 4,
+          sessions: [
+            {
+              sessionNumber: 4,
+              status: "completed",
+              appointmentId: "appt_race",
+            },
+          ],
+        }),
+    });
+
+    await patientPackageService.consumeSession("pkg_1", {
+      appointmentId: "appt_race",
+    });
+
+    // The transaction's own update() must never have been called — no
+    // second increment, no second sessionHistory entry.
+    expect(updateDocMock).not.toHaveBeenCalled();
+  });
+
+  it("refunds the wallet deduction it already made before discovering the duplicate via the transaction", async () => {
+    const refundFundsSpy = vi
+      .spyOn(walletService, "refundFunds")
+      .mockResolvedValue("refund_txn_id");
+
+    getDocMock.mockResolvedValueOnce({
+      // Pre-transaction read: not yet completed for this appointment.
+      exists: () => true,
+      data: () =>
+        makePackage({
+          usedSessions: 3,
+          totalSessions: 10,
+          sessions: [{ sessionNumber: 4, status: "pending" }],
+        }),
+    });
+    getDocMock.mockResolvedValueOnce({
+      // treatmentPackages lookup: walletCreditAmount 1000 / 10 sessions = 100/session.
+      exists: () => true,
+      data: () => ({ walletCreditAmount: 1000 }),
+    });
+    getDocMock.mockResolvedValueOnce({
+      // deductFunds' own in-transaction patient read.
+      exists: () => true,
+      data: () => ({ walletBalance: 500 }),
+    });
+    getDocMock.mockResolvedValueOnce({
+      // consumeSession's own transaction fresh re-read: a concurrent call
+      // already completed this exact appointment.
+      exists: () => true,
+      data: () =>
+        makePackage({
+          usedSessions: 4,
+          totalSessions: 10,
+          sessions: [
+            {
+              sessionNumber: 4,
+              status: "completed",
+              appointmentId: "appt_race",
+            },
+          ],
+        }),
+    });
+
+    await patientPackageService.consumeSession("pkg_1", {
+      appointmentId: "appt_race",
+    });
+
+    // The deduction made before the transaction ran must be reversed —
+    // the duplicate's own transaction update() never ran.
+    expect(refundFundsSpy).toHaveBeenCalledWith(
+      "pat_1",
+      "clinic_1",
+      100,
+      "pkg_1",
+      expect.any(String),
+      "system",
+    );
+
+    // mockResolvedValue replaces the real implementation on the shared
+    // walletService singleton — vi.clearAllMocks() in beforeEach does NOT
+    // undo that (only vi.restoreAllMocks()/.mockRestore() do), so every
+    // later test's genuine walletService.refundFunds call would otherwise
+    // silently hit this mock instead of the real transaction.
+    refundFundsSpy.mockRestore();
   });
 });
 
@@ -1032,6 +1162,145 @@ describe("walletService.refundFunds", () => {
 
     expect(addDocMock).not.toHaveBeenCalled();
     expect(updateDocMock).not.toHaveBeenCalled();
+  });
+});
+
+// ═══════════════════════════════════════════════════════════════════════════
+// 8. walletService.addFunds — retry dedup (bug fix, 2026-11-14)
+// ═══════════════════════════════════════════════════════════════════════════
+describe("walletService.addFunds — dedup by (referenceId, referenceType) (bug fix)", () => {
+  it("returns the existing deposit's id without writing again when one already exists for this reference", async () => {
+    getDocsMock.mockResolvedValueOnce({
+      empty: false,
+      docs: [{ id: "existing_txn_id" }],
+    });
+
+    const result = await walletService.addFunds(
+      "pat_1",
+      "clinic_1",
+      500,
+      "cash",
+      "Package Credit",
+      "staff_1",
+      "billing_1",
+      "package",
+    );
+
+    expect(result).toBe("existing_txn_id");
+    expect(runTransactionMock).not.toHaveBeenCalled();
+    expect(updateDocMock).not.toHaveBeenCalled();
+    expect(logWalletTransactionMock).not.toHaveBeenCalled();
+  });
+
+  it("deposits normally (unchanged) when no existing deposit matches this reference", async () => {
+    getDocsMock.mockResolvedValueOnce({ empty: true, docs: [] });
+    getDocMock.mockResolvedValueOnce({
+      // addFunds' own transaction.get(patientRef)
+      exists: () => true,
+      data: () => ({ walletBalance: 1000 }),
+    });
+
+    const result = await walletService.addFunds(
+      "pat_1",
+      "clinic_1",
+      500,
+      "cash",
+      "Package Credit",
+      "staff_1",
+      "billing_1",
+      "package",
+    );
+
+    expect(result).toBeTruthy();
+    // addFundsInTransaction writes the ledger row (set) and the balance
+    // (update) — both route through updateDocMock in this harness.
+    expect(updateDocMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("never runs the dedup check for a manual top-up with no referenceId/referenceType", async () => {
+    getDocMock.mockResolvedValueOnce({
+      exists: () => true,
+      data: () => ({ walletBalance: 1000 }),
+    });
+
+    await walletService.addFunds(
+      "pat_1",
+      "clinic_1",
+      500,
+      "cash",
+      "Manual top-up",
+      "staff_1",
+      // referenceId/referenceType both omitted — PatientWalletTab's manual
+      // top-up caller.
+    );
+
+    expect(getDocsMock).not.toHaveBeenCalled();
+    expect(updateDocMock).toHaveBeenCalledTimes(2);
+  });
+});
+
+// ═══════════════════════════════════════════════════════════════════════════
+// 9. createPatientPackage — dedup by billingId (bug fix, 2026-11-14)
+// ═══════════════════════════════════════════════════════════════════════════
+describe("createPatientPackage — dedup by billingId (bug fix)", () => {
+  it("returns the existing package's id without creating a second one when billingId already has one", async () => {
+    getDocsMock.mockResolvedValueOnce({
+      empty: false,
+      docs: [{ id: "existing_pkg_id" }],
+    });
+
+    const result = await patientPackageService.createPatientPackage({
+      patientId: "pat_1",
+      packageId: "treatment_pkg_1",
+      packageName: "10x Laser Hair Removal",
+      clinicId: "clinic_1",
+      branchId: "branch_1",
+      totalSessions: 10,
+      usedSessions: 0,
+      status: "active",
+      createdBy: "staff_1",
+      billingId: "billing_1",
+    } as any);
+
+    expect(result).toBe("existing_pkg_id");
+    expect(addDocMock).not.toHaveBeenCalled();
+  });
+
+  it("creates normally (unchanged) when no existing package matches this billingId", async () => {
+    getDocsMock.mockResolvedValueOnce({ empty: true, docs: [] });
+
+    const result = await patientPackageService.createPatientPackage({
+      patientId: "pat_1",
+      packageId: "treatment_pkg_1",
+      packageName: "10x Laser Hair Removal",
+      clinicId: "clinic_1",
+      branchId: "branch_1",
+      totalSessions: 10,
+      usedSessions: 0,
+      status: "active",
+      createdBy: "staff_1",
+      billingId: "billing_1",
+    } as any);
+
+    expect(result).toBe("new_doc_id");
+    expect(addDocMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("never runs the dedup check when billingId is omitted", async () => {
+    await patientPackageService.createPatientPackage({
+      patientId: "pat_1",
+      packageId: "treatment_pkg_1",
+      packageName: "10x Laser Hair Removal",
+      clinicId: "clinic_1",
+      branchId: "branch_1",
+      totalSessions: 10,
+      usedSessions: 0,
+      status: "active",
+      createdBy: "staff_1",
+    } as any);
+
+    expect(getDocsMock).not.toHaveBeenCalled();
+    expect(addDocMock).toHaveBeenCalledTimes(1);
   });
 });
 

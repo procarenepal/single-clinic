@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 
 import {
   Button,
@@ -55,6 +55,11 @@ export default function SellPackageModal({
   const [reference, setReference] = useState("");
   const [notes, setNotes] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
+  // A same-tick double-click/double-fired submit event lands before React
+  // flushes isSubmitting's re-render, so the button's disabled attribute
+  // alone doesn't block it — this ref check is synchronous, same pattern
+  // as front-office-desk.tsx's runGuarded.
+  const submittingRef = useRef(false);
   const [startSessionInstantly, setStartSessionInstantly] = useState(false);
   // "doctor:<id>" or "expert:<id>" — who performs the first session when
   // starting it instantly. There was previously no way to set this at all;
@@ -123,6 +128,8 @@ export default function SellPackageModal({
 
   const handleSellPackage = async (e: React.FormEvent) => {
     e.preventDefault();
+
+    if (submittingRef.current) return;
 
     if (saleMode === "new") {
       if (
@@ -196,6 +203,7 @@ export default function SellPackageModal({
     }
 
     try {
+      submittingRef.current = true;
       setIsSubmitting(true);
 
       let finalPatientId = selectedPatientId;
@@ -395,6 +403,7 @@ export default function SellPackageModal({
         color: "danger",
       });
     } finally {
+      submittingRef.current = false;
       setIsSubmitting(false);
     }
   };
