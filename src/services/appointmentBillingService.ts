@@ -48,6 +48,7 @@ import { resolveClinicId } from "./currentClinic";
 import {
   createDispensingCreditNote,
   hasDispensableLines,
+  restoreDispensedStock,
 } from "./unifiedBillingService";
 import type { FrontOfficeSettings } from "@/types/models";
 
@@ -2701,6 +2702,21 @@ export const appointmentBillingService = {
       await billingApi.cancelInvoice((billing as any).javaInvoiceId, reason);
     }
 
+    // An invoice that dispensed medicine took stock off the shelf when it
+    // was created (unifiedBillingService.createDispensingBill) — cancelling
+    // it outright, with no credit note, left that stock gone forever with
+    // no record distinguishing it from theft. Mirrors issueCreditNote's own
+    // hasDispensableLines check; ordered before any money moves below, same
+    // as there, so a failure here (e.g. no recorded batch allocations)
+    // leaves the invoice NOT cancelled rather than cancelled with the stock
+    // already lost.
+    if (hasDispensableLines(billing.items || [])) {
+      await restoreDispensedStock(billing, {
+        reason,
+        createdBy: auth.currentUser?.uid || "system",
+      });
+    }
+
     const cancellationNote = `Cancelled on ${new Date().toLocaleDateString()}. Reason: ${reason}`;
     const notes = billing.notes
       ? `${billing.notes}\n${cancellationNote}`
@@ -2917,6 +2933,13 @@ export const appointmentBillingService = {
         refundedAmount,
       });
 
+      // Unlike issueCreditNote/issueItemizedCreditNote, this never checks
+      // hasDispensableLines/routes through createDispensingCreditNote — left
+      // as-is because this function's only caller (refundUnusedSessions) is
+      // always against a package-sale invoice, which never carries a
+      // medicine line. Latent, not reachable today; if a future caller ever
+      // partially-reverses a dispensing invoice, mirror the sibling
+      // functions' pattern first.
       const { id: newCreditNoteId, invoiceNumber: newCreditNoteInvoiceNumber } =
         await this.createBilling(creditNoteData);
 

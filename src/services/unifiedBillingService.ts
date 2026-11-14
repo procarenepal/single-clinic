@@ -782,3 +782,137 @@ export async function createDispensingCreditNote(
     return { id: creditNoteRef.id, invoiceNumber, filedImmediately: false };
   }
 }
+
+/**
+ * Put dispensed medicine back on the shelf for an invoice being cancelled
+ * outright — the stock-only half of createDispensingCreditNote's reversal,
+ * with no credit-note document, invoice number, or IRD outbox entry: a
+ * cancelled invoice was never filed with IRD in the first place (cancelBilling
+ * refuses once irdSynced), so there is nothing to return. Throws the same
+ * way createDispensingCreditNote does when a line has no recorded batch
+ * allocations, rather than silently losing stock — the cancel should fail
+ * with a clear next step, not quietly succeed short a few units on the shelf.
+ */
+export async function restoreDispensedStock(
+  billing: Pick<AppointmentBilling, "items" | "clinicId" | "branchId" | "invoiceNumber">,
+  options: { reason: string; createdBy: string },
+): Promise<void> {
+  const medicineLines = (billing.items || []).filter(
+    (item) => item.lineKind === "medicine" && item.quantity > 0,
+  );
+
+  if (medicineLines.length === 0) return;
+
+  const unrecorded = medicineLines.filter(
+    (item) =>
+      planStockRestoration(item.quantity, item.batchAllocations).length === 0,
+  );
+
+  if (unrecorded.length > 0) {
+    const names = unrecorded.map((i) => i.appointmentTypeName).join(", ");
+
+    throw new Error(
+      "Cannot cancel this invoice automatically: " +
+        names +
+        " has no record of which stock batches it was dispensed from, so the " +
+        "quantity cannot be returned to the right batch. Reverse it through " +
+        "the Pharmacy returns flow instead.",
+    );
+  }
+
+  await runTransaction(db, async (transaction) => {
+    const restorations: Array<{
+      item: AppointmentBillingItem;
+      docRef: any;
+      quantity: number;
+      isSchemeStock: boolean;
+      data: any;
+    }> = [];
+
+    for (const item of medicineLines) {
+      const planned = planStockRestoration(
+        item.quantity,
+        item.batchAllocations,
+      );
+
+      for (const r of planned) {
+        const docRef = doc(db, MEDICINE_STOCK_COLLECTION, r.stockDocId);
+        const snap = await transaction.get(docRef);
+
+        if (!snap.exists()) continue;
+
+        restorations.push({
+          item,
+          docRef,
+          quantity: r.quantity,
+          isSchemeStock: r.isSchemeStock,
+          data: snap.data(),
+        });
+      }
+    }
+
+    const parentTotals: Record<
+      string,
+      { regularQty: number; schemeQty: number }
+    > = {};
+
+    for (const r of restorations) {
+      const medicineId = r.item.appointmentTypeId;
+
+      if (!parentTotals[medicineId]) {
+        parentTotals[medicineId] = { regularQty: 0, schemeQty: 0 };
+      }
+      if (r.isSchemeStock) {
+        parentTotals[medicineId].schemeQty += r.quantity;
+      } else {
+        parentTotals[medicineId].regularQty += r.quantity;
+      }
+
+      const pool = r.isSchemeStock ? "schemeStock" : "currentStock";
+      const before = r.data[pool] ?? 0;
+      const after = before + r.quantity;
+
+      transaction.update(r.docRef, {
+        [pool]: after,
+        updatedBy: options.createdBy,
+        updatedAt: serverTimestamp(),
+      });
+      r.data[pool] = after;
+
+      const unit = Math.abs((r.item.amount || 0) / (r.item.quantity || 1));
+
+      transaction.set(doc(collection(db, "stockTransactions")), {
+        medicineId,
+        type: "returned",
+        quantity: r.quantity,
+        previousStock: before,
+        newStock: after,
+        isSchemeStock: r.isSchemeStock,
+        unitPrice: unit,
+        totalAmount: unit * r.quantity,
+        batchNumber: r.data.batchNumber || "DEFAULT",
+        referenceId: billing.invoiceNumber,
+        reason: options.reason,
+        clinicId: billing.clinicId,
+        branchId: billing.branchId || "",
+        createdBy: options.createdBy,
+        createdAt: serverTimestamp(),
+      });
+    }
+
+    for (const [medicineId, qty] of Object.entries(parentTotals)) {
+      const updates: any = {};
+
+      if (qty.regularQty > 0) updates.totalStock = increment(qty.regularQty);
+      if (qty.schemeQty > 0) {
+        updates.totalSchemeStock = increment(qty.schemeQty);
+      }
+      if (Object.keys(updates).length > 0) {
+        transaction.update(
+          doc(collection(db, "medicines"), medicineId),
+          updates,
+        );
+      }
+    }
+  });
+}
