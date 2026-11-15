@@ -932,6 +932,11 @@ export default function AppointmentBillingPage() {
     index: number,
     updates: Partial<AppointmentBillingItem>,
   ) => {
+    // Collected outside setFormData's updater and shown after it returns —
+    // an updater can run more than once for one call (e.g. React Strict
+    // Mode), and a toast is a side effect that must not fire twice for it.
+    let priceWarning: string | null | undefined;
+
     setFormData((p) => {
       const items = [...p.items];
       const item = { ...items[index], ...updates };
@@ -950,18 +955,27 @@ export default function AppointmentBillingPage() {
             (e) => e.id === (item.doctorId || p.doctorId),
           );
           const clinician = doc || exp;
-
-          Object.assign(
-            item,
+          const resolved =
             appointmentBillingService.resolveItemFieldsFromAppointmentType(
               at,
-              clinician?.defaultCommission,
-            ),
-          );
+              clinician
+                ? {
+                    kind: doc ? "doctor" : "expert",
+                    consultationCharge: doc?.consultationCharge,
+                    defaultCommission: clinician.defaultCommission,
+                  }
+                : null,
+            );
+
+          priceWarning = resolved.priceWarning;
+          Object.assign(item, resolved);
         }
       }
 
-      // Auto-fetch commission if clinician changes
+      // Auto-fetch price + commission if clinician changes — a doctor-priced
+      // type (pricedBy: "doctor") bills each doctor's own consultation
+      // charge, so changing WHO performs it can change the price too, not
+      // just the commission.
       if ("doctorId" in updates) {
         const doc = doctors.find((d) => d.id === updates.doctorId);
         const exp = experts.find((e) => e.id === updates.doctorId);
@@ -970,12 +984,25 @@ export default function AppointmentBillingPage() {
           (t) => t.id === item.appointmentTypeId,
         );
 
-        item.commission = at
-          ? appointmentBillingService.resolveItemFieldsFromAppointmentType(
+        if (at) {
+          const resolved =
+            appointmentBillingService.resolveItemFieldsFromAppointmentType(
               at,
-              clinician?.defaultCommission,
-            ).commission
-          : clinician?.defaultCommission || 0;
+              clinician
+                ? {
+                    kind: doc ? "doctor" : "expert",
+                    consultationCharge: doc?.consultationCharge,
+                    defaultCommission: clinician.defaultCommission,
+                  }
+                : null,
+            );
+
+          priceWarning = resolved.priceWarning;
+          item.price = resolved.price;
+          item.commission = resolved.commission;
+        } else {
+          item.commission = clinician?.defaultCommission || 0;
+        }
         item.doctorName = clinician?.name || "";
       }
 
@@ -998,6 +1025,15 @@ export default function AppointmentBillingPage() {
 
       return { ...p, items };
     });
+
+    if (priceWarning) {
+      addToast({
+        title: "Price may be wrong",
+        description: `${priceWarning} Billed at the catalogue price instead.`,
+        color: "warning",
+        duration: 10000,
+      });
+    }
   };
 
   const handleCreateSubmit = async () => {

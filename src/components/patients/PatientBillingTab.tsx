@@ -584,6 +584,11 @@ export default function PatientBillingTab({
     index: number,
     updates: Partial<AppointmentBillingItem>,
   ) => {
+    // Collected outside setFormData's updater and shown after it returns —
+    // an updater can run more than once for one call (e.g. React Strict
+    // Mode), and a toast is a side effect that must not fire twice for it.
+    let priceWarning: string | null | undefined;
+
     setFormData((p) => {
       const items = [...p.items];
       const item = { ...items[index], ...updates };
@@ -601,16 +606,25 @@ export default function PatientBillingTab({
           // Shared with the create/edit invoice forms — also fixes this
           // tab not previously honoring a category's own configured
           // commission override (only the doctor's blanket default was
-          // ever used), and not copying isTaxable/taxRate from the
+          // ever used), not copying isTaxable/taxRate from the
           // Appointment Type at all (e.g. a Skin Test's Taxable setting
-          // was silently ignored).
-          Object.assign(
-            item,
+          // was silently ignored), and not pricing a doctor-priced type
+          // (pricedBy: "doctor") off the selected doctor's own
+          // consultation charge.
+          const resolved =
             appointmentBillingService.resolveItemFieldsFromAppointmentType(
               at,
-              doc?.defaultCommission,
-            ),
-          );
+              doc
+                ? {
+                    kind: "doctor",
+                    consultationCharge: doc.consultationCharge,
+                    defaultCommission: doc.defaultCommission,
+                  }
+                : null,
+            );
+
+          priceWarning = resolved.priceWarning;
+          Object.assign(item, resolved);
         }
       }
 
@@ -632,6 +646,15 @@ export default function PatientBillingTab({
 
       return { ...p, items };
     });
+
+    if (priceWarning) {
+      addToast({
+        title: "Price may be wrong",
+        description: `${priceWarning} Billed at the catalogue price instead.`,
+        color: "warning",
+        duration: 10000,
+      });
+    }
   };
 
   const removeItem = (index: number) =>
@@ -1508,20 +1531,46 @@ export default function PatientBillingTab({
                               // survive a doctor change — this used to
                               // never apply apptType.defaultCommission at
                               // all, only ever the doctor's blanket default
-                              // (or 0 when the category excludes commission).
-                              const commission = apptType
+                              // (or 0 when the category excludes
+                              // commission). A doctor-priced type
+                              // (pricedBy: "doctor") also needs its price
+                              // re-resolved here — it bills each doctor's
+                              // own consultation charge, so changing WHO
+                              // performs it can change the price too.
+                              const resolved = apptType
                                 ? appointmentBillingService.resolveItemFieldsFromAppointmentType(
                                     apptType,
-                                    d?.defaultCommission,
-                                  ).commission
-                                : (d?.defaultCommission ??
-                                  billingSettings?.defaultCommission ??
-                                  0);
+                                    d
+                                      ? {
+                                          kind: "doctor",
+                                          consultationCharge:
+                                            d.consultationCharge,
+                                          defaultCommission:
+                                            d.defaultCommission,
+                                        }
+                                      : null,
+                                  )
+                                : null;
+                              const commission =
+                                resolved?.commission ??
+                                d?.defaultCommission ??
+                                billingSettings?.defaultCommission ??
+                                0;
+
+                              if (resolved?.priceWarning) {
+                                addToast({
+                                  title: "Price may be wrong",
+                                  description: `${resolved.priceWarning} Billed at the catalogue price instead.`,
+                                  color: "warning",
+                                  duration: 10000,
+                                });
+                              }
 
                               updateItem(idx, {
                                 doctorId: id,
                                 doctorName: d?.name || "",
                                 commission,
+                                ...(resolved ? { price: resolved.price } : {}),
                               });
                             }}
                           />

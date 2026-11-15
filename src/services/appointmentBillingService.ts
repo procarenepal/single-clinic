@@ -32,6 +32,8 @@ import { applyPayment, type AppliedPayment } from "./core/paymentApplicationCore
 import {
   buildSyntheticSessionBilling,
   isCommissionOnlyLine,
+  resolveLineCommission,
+  resolveTypePrice,
   type VisitLine,
 } from "./core/visitChargeCore";
 import { sessionAnchorId } from "./core/commissionIdempotencyCore";
@@ -331,6 +333,17 @@ export async function runPostPaymentSideEffects(
 
       const clinician =
         doctors.find((d) => d.id === cId) || experts.find((e) => e.id === cId);
+      // A genuinely missing/non-numeric item.commission must fall back to
+      // this clinician's own default rate — the exact value
+      // createCommissionGrouped's own "typeof item.commission === 'number'"
+      // fallback would apply — not a bare 0. Coercing straight to 0 here
+      // (the previous behavior) made that downstream check read TRUE with
+      // value 0 and silently skip its own fallback entirely: a value
+      // assumed-present (AppointmentBillingItem.commission is typed as a
+      // required number) that's actually absent on some row defaulted to
+      // 0 instead of the clinician's real rate, with no visible symptom —
+      // the same bug class as PatientPackage.perSessionValue.
+      const parsedCommission = parseFloat(item.commission as any);
       const sanitizedItem = {
         ...item,
         doctorId: cId, // FORCE explicit assignment to prevent fallback
@@ -338,7 +351,9 @@ export async function runPostPaymentSideEffects(
         commission:
           typeof item.commission === "number"
             ? item.commission
-            : parseFloat(item.commission as any) || 0,
+            : Number.isNaN(parsedCommission)
+              ? clinician?.defaultCommission || 0
+              : parsedCommission,
         amount:
           typeof item.amount === "number"
             ? item.amount
@@ -2291,11 +2306,15 @@ export const appointmentBillingService = {
 
   /**
    * Resolves the fields an invoice item should take on when a specific
-   * Appointment Type is selected for it: price, commission (the type's own
-   * rate takes priority over the clinician's blanket default), and tax
-   * settings (isTaxable/taxRate copied verbatim — undefined when the type
-   * doesn't configure its own, which the billing/tax engine correctly
-   * treats as NOT taxable, never as "inherit the invoice-level toggle").
+   * Appointment Type is selected for it: price (through the same
+   * resolveTypePrice front-office/billing-counter use, so a type billed by
+   * the performing doctor's own consultation charge — pricedBy: "doctor" —
+   * is priced correctly here too, instead of the catalogue's ignored/stale
+   * price field), commission (the type's own rate takes priority over the
+   * clinician's blanket default), and tax settings (isTaxable/taxRate
+   * copied verbatim — undefined when the type doesn't configure its own,
+   * which the billing/tax engine correctly treats as NOT taxable, never as
+   * "inherit the invoice-level toggle").
    *
    * This exact lookup-and-copy logic used to be reimplemented independently
    * in every place an invoice item gets built from an Appointment Type
@@ -2304,10 +2323,21 @@ export const appointmentBillingService = {
    * over" bug ended up needing to be fixed in four-plus places
    * independently instead of once. New call sites should use this instead
    * of re-deriving these fields by hand.
+   *
+   * A doctor-priced type whose clinician has no consultation charge set (or
+   * no clinician/a non-doctor clinician at all) falls back to the
+   * catalogue price rather than blocking the invoice — these are
+   * after-the-fact paper-invoice screens, not a live checkout gate — but
+   * `priceWarning` is set to why, so the caller can surface it instead of
+   * silently billing a possibly-wrong number.
    */
   resolveItemFieldsFromAppointmentType(
     appointmentType: AppointmentType,
-    clinicianDefaultCommission?: number,
+    clinician?: {
+      kind?: "doctor" | "expert";
+      consultationCharge?: number | null;
+      defaultCommission?: number | null;
+    } | null,
   ): {
     appointmentTypeName: string;
     price: number;
@@ -2317,20 +2347,38 @@ export const appointmentBillingService = {
     isTaxable?: boolean;
     taxRate?: number;
     hsCode?: string;
+    priceWarning?: string | null;
   } {
+    const priced = resolveTypePrice(
+      appointmentType as any,
+      clinician
+        ? ({
+            id: "",
+            name: "",
+            kind: clinician.kind || "expert",
+            consultationCharge: clinician.consultationCharge,
+            defaultCommission: clinician.defaultCommission,
+          } as any)
+        : null,
+    );
+    const { calculateCommission, commission } = resolveLineCommission(
+      appointmentType,
+      { defaultCommission: clinician?.defaultCommission ?? 0 },
+    );
+
     return {
       appointmentTypeName: appointmentType.name,
-      price: appointmentType.price,
+      price: priced.ok ? priced.price : appointmentType.price,
       categoryId: appointmentType.categoryId,
-      commission:
-        appointmentType.calculateCommission !== false &&
-        typeof appointmentType.defaultCommission === "number"
-          ? appointmentType.defaultCommission
-          : clinicianDefaultCommission || 0,
-      calculateCommission: appointmentType.calculateCommission,
+      commission,
+      calculateCommission,
       isTaxable: appointmentType.isTaxable,
       taxRate: appointmentType.taxRate,
       hsCode: appointmentType.hsCode,
+      // Same cast billing-counter.tsx's identical resolveServiceFields
+      // uses — resolveTypePrice's args being `as any` above keeps the
+      // return union from narrowing cleanly on `.ok` here.
+      priceWarning: priced.ok ? null : (priced as { reason: string }).reason,
     };
   },
 

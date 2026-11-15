@@ -45,6 +45,7 @@ import { expertCommissionService } from "@/services/expertCommissionService";
 import { doctorCommissionService } from "@/services/doctorCommissionService";
 import { hrService } from "@/services/hrService";
 import { staffCommissionService } from "@/services/staffCommissionService";
+import { resolveTypePrice } from "@/services/core/visitChargeCore";
 
 // Types
 import {
@@ -1603,7 +1604,26 @@ const NewPatientPage: React.FC = () => {
           );
 
           if (selectedType) {
-            const price = selectedType.price || 0;
+            // Price the referral commission the same way the visit itself
+            // will actually be billed — resolveTypePrice correctly follows
+            // a doctor-priced type (pricedBy: "doctor") to the performing
+            // doctor's own consultation charge instead of the catalogue's
+            // ignored/stale price field, which previously left referral
+            // commissions on such a type computed off the wrong base.
+            const performingDoctor = doctors.find((d) => d.id === appt.doctor);
+            const priced = resolveTypePrice(
+              selectedType as any,
+              performingDoctor
+                ? ({
+                    id: performingDoctor.id,
+                    name: performingDoctor.name,
+                    kind: "doctor",
+                    consultationCharge: performingDoctor.consultationCharge,
+                    defaultCommission: performingDoctor.defaultCommission,
+                  } as any)
+                : null,
+            );
+            const price = priced.ok ? priced.price : selectedType.price || 0;
             const referralsToUse =
               profile.referrals && profile.referrals.length > 0
                 ? profile.referrals
