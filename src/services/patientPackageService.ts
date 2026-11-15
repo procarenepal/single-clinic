@@ -647,6 +647,22 @@ export const patientPackageService = {
         "./appointmentBillingService"
       );
 
+      // Same fallback as ensureSessionLine (front-office checkout): every
+      // real PatientPackage today has perSessionValue undefined (it's
+      // never been populated at sale time), so falling back to 0 here
+      // silently zeroed the commission base for every session logged via
+      // this path — the commission writer then no-ops on commissionAmount
+      // <= 0, so nothing ever got recorded. Derive the legacy whole-rupee
+      // figure the wallet has actually been deducting instead.
+      const sessions = pkg.totalSessions || pkgData?.totalSessions || 0;
+      const credit = pkgData?.walletCreditAmount ?? pkgData?.price ?? 0;
+      const perSessionValue =
+        typeof pkg.perSessionValue === "number"
+          ? pkg.perSessionValue
+          : sessions > 0
+            ? Math.round(credit / sessions)
+            : 0;
+
       const line = buildPackageSessionLine(
         {
           id: pkg.packageId,
@@ -657,7 +673,7 @@ export const patientPackageService = {
         // perSessionValue is the value FROZEN on this patient's own
         // package at sale time — never the catalog package's current
         // price, which can have changed since this patient bought it.
-        { id: pkg.id, perSessionValue: pkg.perSessionValue || 0 },
+        { id: pkg.id, perSessionValue },
         {
           id: clinician.id,
           name: clinician.name,
