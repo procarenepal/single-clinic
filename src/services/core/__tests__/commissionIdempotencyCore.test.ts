@@ -3,6 +3,7 @@ import { describe, it, expect } from "vitest";
 import {
   commissionDocId,
   registrationAnchorId,
+  sessionAnchorId,
 } from "../commissionIdempotencyCore";
 
 describe("commissionDocId", () => {
@@ -62,5 +63,25 @@ describe("registrationAnchorId", () => {
     const registrationAnchor = registrationAnchorId("bill123");
 
     expect(registrationAnchor).not.toBe(realBillingAnchor);
+  });
+});
+
+describe("sessionAnchorId", () => {
+  it("is deterministic per appointment — a retried settle/log-session call collides and no-ops", () => {
+    expect(sessionAnchorId("appt1")).toBe(sessionAnchorId("appt1"));
+  });
+
+  it("differs across appointments, even for the same package", () => {
+    expect(sessionAnchorId("appt1")).not.toBe(sessionAnchorId("appt2"));
+  });
+
+  it("never collides with registrationAnchorId's output for the same string", () => {
+    expect(sessionAnchorId("x")).not.toBe(registrationAnchorId("x"));
+  });
+
+  it("never collides with a real billing id anchor — session_ prefix is reserved", () => {
+    const realBillingAnchor = "bill123";
+
+    expect(sessionAnchorId("bill123")).not.toBe(realBillingAnchor);
   });
 });

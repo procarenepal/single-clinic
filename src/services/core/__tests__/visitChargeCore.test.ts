@@ -7,6 +7,7 @@ import {
   visitLineKey,
   perSessionValue,
   buildPackageSessionLine,
+  buildSyntheticSessionBilling,
   isCollectableAtCheckIn,
   DOCTOR_EDIT_SETTINGS,
   APPOINTMENT_TYPES_SETTINGS,
@@ -293,6 +294,105 @@ describe("package sessions", () => {
     expect(line.isTaxable).toBe(false);
     expect(line.patientPackageId).toBe("pp1");
     expect(line.doctorId).toBe("exp1");
+  });
+});
+
+describe("buildSyntheticSessionBilling — the in-memory, never-persisted invoice a session completion reuses", () => {
+  const sessionLine = buildPackageSessionLine(
+    {
+      id: "pkg1",
+      name: "Laser Hair Removal (6)",
+      calculateCommission: true,
+      defaultCommission: 12,
+    },
+    { id: "pp1", perSessionValue: 1666.67 },
+    rina,
+    { addedBy: "staff1", now: NOW },
+  );
+
+  it("every total is hardcoded to 0 — exact, not approximate, since every line's price is already 0", () => {
+    const billing = buildSyntheticSessionBilling({
+      anchorId: "session_appt1",
+      clinicId: "clinic1",
+      branchId: "branch1",
+      patientId: "pat1",
+      patientName: "Jane Doe",
+      appointmentId: "appt1",
+      doctorId: "exp1",
+      doctorName: "Rina",
+      doctorType: "regular",
+      lines: [sessionLine],
+      createdBy: "staff1",
+      now: NOW,
+    });
+
+    expect(billing.subtotal).toBe(0);
+    expect(billing.itemDiscountAmount).toBe(0);
+    expect(billing.mainDiscountAmount).toBe(0);
+    expect(billing.taxAmount).toBe(0);
+    expect(billing.totalAmount).toBe(0);
+    expect(billing.paidAmount).toBe(0);
+    expect(billing.balanceAmount).toBe(0);
+    expect(billing.status).toBe("paid");
+    expect(billing.paymentStatus).toBe("paid");
+  });
+
+  it("id and invoiceNumber come from the anchor, never a real Firestore doc id", () => {
+    const billing = buildSyntheticSessionBilling({
+      anchorId: "session_appt1",
+      clinicId: "clinic1",
+      branchId: "branch1",
+      patientId: "pat1",
+      patientName: "Jane Doe",
+      doctorId: "exp1",
+      doctorName: "Rina",
+      doctorType: "regular",
+      lines: [sessionLine],
+      createdBy: "staff1",
+      now: NOW,
+    });
+
+    expect(billing.id).toBe("session_appt1");
+    expect(billing.invoiceNumber).toBe("SESSION-COMM");
+  });
+
+  it("preserves the lines verbatim, so clinician-grouping by doctorId still works downstream", () => {
+    const billing = buildSyntheticSessionBilling({
+      anchorId: "session_appt1",
+      clinicId: "clinic1",
+      branchId: "branch1",
+      patientId: "pat1",
+      patientName: "Jane Doe",
+      doctorId: "exp1",
+      doctorName: "Rina",
+      doctorType: "regular",
+      lines: [sessionLine],
+      createdBy: "staff1",
+      now: NOW,
+    });
+
+    expect(billing.items).toHaveLength(1);
+    expect((billing.items[0] as any).doctorId).toBe("exp1");
+    expect((billing.items[0] as any).amount).toBe(1666.67);
+    expect((billing.items[0] as any).commission).toBe(12);
+  });
+
+  it("referrals default to an empty array when omitted", () => {
+    const billing = buildSyntheticSessionBilling({
+      anchorId: "session_appt1",
+      clinicId: "clinic1",
+      branchId: "branch1",
+      patientId: "pat1",
+      patientName: "Jane Doe",
+      doctorId: "exp1",
+      doctorName: "Rina",
+      doctorType: "regular",
+      lines: [sessionLine],
+      createdBy: "staff1",
+      now: NOW,
+    });
+
+    expect(billing.referrals).toEqual([]);
   });
 });
 

@@ -48,11 +48,17 @@ export interface SettleSheetLine {
   discountValue?: number;
 }
 
-export interface SettleSheetResult {
-  billingId: string;
-  invoiceNumber: string;
-  totalAmount: number;
-}
+export type SettleSheetResult =
+  | { billingId: string; invoiceNumber: string; totalAmount: number }
+  | {
+      /** Nothing chargeable — a package session's commission was recorded
+       * with no invoice at all. See recordSessionCompletion. */
+      sessionOnly: true;
+      packageName: string;
+      sessionNumber: number;
+      totalSessions: number;
+      performedBy: string;
+    };
 
 const money = (n: number) =>
   `NPR ${n.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
@@ -150,12 +156,60 @@ export const SettleSheet: React.FC<SettleSheetProps> = ({
   if (!isOpen) return null;
 
   if (result) {
+    if ("sessionOnly" in result) {
+      const sessionResult = result;
+
+      return (
+        <Modal isDismissable isOpen={isOpen} size="md" onClose={onDone}>
+          <ModalContent>
+            <ModalHeader>
+              <p className="text-[14px] font-bold text-text-main">
+                Session Completed
+              </p>
+            </ModalHeader>
+            <ModalBody>
+              <div className="flex flex-col items-center gap-2 py-4">
+                <p className="text-[13px] text-text-muted">
+                  {patientName} — {sessionResult.packageName}
+                </p>
+                <p className="text-[22px] font-bold text-text-main">
+                  Session {sessionResult.sessionNumber} of{" "}
+                  {sessionResult.totalSessions}
+                </p>
+                <p className="text-[12px] text-text-muted">
+                  Already paid for — nothing was due.
+                </p>
+              </div>
+            </ModalBody>
+            <ModalFooter>
+              <button
+                className="h-9 px-4 rounded border border-border-base text-[12.5px] font-medium text-text-muted hover:bg-surface-3 transition-colors"
+                type="button"
+                onClick={onPrint}
+              >
+                Print Receipt
+              </button>
+              <button
+                className="h-9 px-4 rounded bg-primary text-white text-[12.5px] font-semibold hover:bg-primary/95 transition-colors"
+                type="button"
+                onClick={onDone}
+              >
+                Done
+              </button>
+            </ModalFooter>
+          </ModalContent>
+        </Modal>
+      );
+    }
+
+    const invoiceResult = result;
+
     return (
       <Modal isDismissable isOpen={isOpen} size="md" onClose={onDone}>
         <ModalContent>
           <ModalHeader>
             <p className="text-[14px] font-bold text-text-main">
-              Invoice {result.invoiceNumber}
+              Invoice {invoiceResult.invoiceNumber}
             </p>
           </ModalHeader>
           <ModalBody>
@@ -164,7 +218,7 @@ export const SettleSheet: React.FC<SettleSheetProps> = ({
                 Filed and closed for {patientName}.
               </p>
               <p className="text-[22px] font-bold text-text-main">
-                {money(result.totalAmount)}
+                {money(invoiceResult.totalAmount)}
               </p>
             </div>
           </ModalBody>

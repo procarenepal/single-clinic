@@ -120,6 +120,7 @@ export type SettleStepKind =
   | "apply-standing-credit"
   | "collect-residual"
   | "record-zero-payment"
+  | "record-session-commission"
   | "consume-session"
   | "close-appointment"
   | "close-unbilled";
@@ -158,8 +159,10 @@ export interface SettlePlan {
   /** Deposit the visit recorded but the wallet no longer holds. */
   depositShortfall: number;
   filesInvoice: boolean;
-  /** A zero-total session visit that still files to drive commission. */
+  /** A real, chargeable invoice that still totals to 0 (e.g. fully discounted) — distinct from sessionOnly, which never files an invoice at all. */
   zeroPayment: boolean;
+  /** Nothing chargeable — only a prepaid package session's commission to record. See isSessionOnlySettle. */
+  sessionOnly: boolean;
   paymentMethodForInvoice: string;
   fundingMethods: FundingMethod[];
   idempotencyDiscriminator: string;
@@ -184,9 +187,15 @@ function isSessionLine(
 }
 
 /**
- * Whether these lines produce an IRD invoice: anything chargeable, or a
- * commission-bearing session line (the zero-total invoice that drives
- * commission today — see the owner's question on prepaid sessions).
+ * Whether these lines produce an IRD invoice: anything actually chargeable.
+ * A commission-bearing session line with nothing else on the visit no
+ * longer counts — see isSessionOnlySettle and recordSessionCompletion
+ * (appointmentBillingService.ts): the patient already paid at package
+ * sale, so there is nothing to invoice, and commission is recorded without
+ * fabricating a zero-total invoice purely to drive it. A session line
+ * riding alongside a REAL chargeable line is unchanged — that visit still
+ * files one invoice, with the session line on it as a commission-only
+ * line, same as always.
  */
 export function filesInvoiceFor(
   lines: SettleLine[] | undefined,
@@ -194,10 +203,26 @@ export function filesInvoiceFor(
 ): boolean {
   if (!lines || lines.length === 0) return false;
 
+  return lines.some((l) => (l.price || 0) > EPSILON);
+}
+
+/**
+ * A visit whose only reason to file would have been commission on a
+ * prepaid package session — nothing chargeable at all. Mutually exclusive
+ * with filesInvoiceFor by construction: a visit with any real chargeable
+ * line always files normally instead, session line included on it as
+ * before.
+ */
+export function isSessionOnlySettle(
+  lines: SettleLine[] | undefined,
+  appointmentTypeId?: string | null,
+): boolean {
+  if (!lines || lines.length === 0) return false;
+  if (filesInvoiceFor(lines, appointmentTypeId)) return false;
+
   return lines.some(
     (l) =>
-      (l.price || 0) > EPSILON ||
-      (isSessionLine(l, appointmentTypeId) && l.calculateCommission !== false),
+      isSessionLine(l, appointmentTypeId) && l.calculateCommission !== false,
   );
 }
 
@@ -344,6 +369,7 @@ export function buildSettlePlan(input: SettlePlanInput): SettlePlan {
     Math.max(0, Math.min(depositHeld, walletBalance) - total),
   );
   const filesInvoice = filesInvoiceFor(lines, visit.appointmentTypeId);
+  const sessionOnly = isSessionOnlySettle(lines, visit.appointmentTypeId);
   const zeroPayment = filesInvoice && total < EPSILON;
   const { fundingMethods, paymentMethodForInvoice } = deriveFundingMethods(
     input.depositRows,
@@ -388,6 +414,8 @@ export function buildSettlePlan(input: SettlePlanInput): SettlePlan {
     if (zeroPayment) {
       steps.push({ kind: "record-zero-payment", amount: 0, method: "package" });
     }
+  } else if (sessionOnly) {
+    steps.push({ kind: "record-session-commission" });
   } else {
     steps.push({ kind: "close-unbilled" });
   }
@@ -407,6 +435,7 @@ export function buildSettlePlan(input: SettlePlanInput): SettlePlan {
     depositShortfall,
     filesInvoice,
     zeroPayment,
+    sessionOnly,
     paymentMethodForInvoice,
     fundingMethods,
     idempotencyDiscriminator,
@@ -467,6 +496,7 @@ export function discountHistoryEntry(
  * states the effect and the amount before anyone clicks it.
  */
 export function settlePrimaryLabel(plan: SettlePlan): string {
+  if (plan.sessionOnly) return "File session & Close";
   if (!plan.filesInvoice) return "Close Visit · nothing due";
   if (plan.zeroPayment) return "File session & Close";
   if (plan.dueNow < EPSILON) return "Settle · paid by deposit";

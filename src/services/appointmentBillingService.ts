@@ -29,7 +29,12 @@ import {
 import { walletService, PATIENTS_COLLECTION } from "./walletService";
 import { walletRefundableAmount, WALLET_METHOD } from "./core/cashLedgerCore";
 import { applyPayment, type AppliedPayment } from "./core/paymentApplicationCore";
-import { isCommissionOnlyLine } from "./core/visitChargeCore";
+import {
+  buildSyntheticSessionBilling,
+  isCommissionOnlyLine,
+  type VisitLine,
+} from "./core/visitChargeCore";
+import { sessionAnchorId } from "./core/commissionIdempotencyCore";
 import { navigationService } from "./navigationService";
 import {
   isRecordLocked,
@@ -188,6 +193,384 @@ export async function reverseCommissionsForBilling(
   } catch (error) {
     console.error("Error reversing commissions for billing:", billingId, error);
   }
+}
+
+/**
+ * Auto-create a follow-up and dispatch commission for a billing that just
+ * became fully paid — extracted verbatim from recordPayment's own
+ * unpaid/partial -> paid edge so recordSessionCompletion (below) can reuse
+ * it against a billing that was never written to Firestore at all. Every
+ * read/write in here is scoped to `billing` as an in-memory object (never
+ * re-fetched by id) plus the doctor/expert/patient/commission/follow-up
+ * collections — nothing here depends on `billing` itself existing as a
+ * real `appointmentBilling` document. IRD sync is deliberately NOT part of
+ * this function — it is invoice-specific and must never run for a
+ * synthetic billing; recordPayment keeps that step inline, after calling
+ * this.
+ */
+export async function runPostPaymentSideEffects(
+  billing: AppointmentBilling,
+  createdBy: string,
+): Promise<void> {
+  // 1. Follow-up Logic
+  if (billing.patientId) {
+    try {
+      const { followupService } = await import("./followupService");
+      const { patientService } = await import("./patientService");
+
+      const patient = await patientService.getPatientById(billing.patientId);
+
+      if (patient) {
+        const services = billing.items
+          .map((item) => item.appointmentTypeName)
+          .join(" | ");
+
+        // Reuse an existing pending follow-up for this patient
+        // (matching the dedup FollowupModal already does for manual
+        // creation) instead of always inserting a new one — otherwise
+        // a patient with several paid visits accumulates a separate
+        // fragmented pending follow-up per visit.
+        const existing = await followupService.findPendingFollowup(
+          billing.patientId,
+          "appointment",
+        );
+        // Default the next follow-up 7 days out so this actually
+        // surfaces under the Today/Tomorrow filters eventually —
+        // previously auto-created follow-ups never got a date at
+        // all, so they were only ever visible under "All Dates".
+        const nextFollowupDate = new Date();
+
+        nextFollowupDate.setDate(nextFollowupDate.getDate() + 7);
+
+        if (existing) {
+          await followupService.updateFollowup(existing.id, {
+            billingId: billing.id,
+            visitDate: new Date(),
+            service: services,
+            nextFollowupDate: existing.nextFollowupDate || nextFollowupDate,
+          });
+        } else {
+          await followupService.createFollowup({
+            clinicId: billing.clinicId,
+            branchId: billing.branchId || "",
+            category: "appointment",
+            patientId: billing.patientId,
+            patientName: patient.name,
+            patientMobile: patient.mobile || patient.phone || "",
+            billingId: billing.id,
+            visitDate: new Date(),
+            session: "1st",
+            initStatus: "good",
+            overallStatus: "pending",
+            service: services,
+            nextFollowupDate,
+            createdBy,
+          } as any);
+        }
+        console.log(
+          "Auto-created/updated appointment followup for billing",
+          billing.id,
+        );
+      }
+    } catch (e) {
+      console.error("Failed to auto-create followup:", e);
+      // Previously silent beyond console — a failure here meant staff
+      // had no way of knowing a follow-up was supposed to exist for
+      // this paid invoice. Surface it into the existing Audit Logs
+      // page instead of inventing new infrastructure.
+      try {
+        const { auditLogService } = await import("./auditLogService");
+
+        await auditLogService.logEvent(
+          "operation_failed",
+          billing.clinicId,
+          {
+            operation: "auto_create_followup",
+            billingId: billing.id,
+            patientId: billing.patientId,
+          },
+          "failure",
+          e instanceof Error ? e.message : String(e),
+        );
+      } catch {
+        // Audit logging is itself best-effort — never let it mask the original error path.
+      }
+    }
+  }
+
+  // 2. Commission Logic
+  try {
+    const { doctorService } = await import("./doctorService");
+    const { expertService } = await import("./expertService");
+    const { doctorCommissionService } = await import(
+      "./doctorCommissionService"
+    );
+    const { expertCommissionService } = await import(
+      "./expertCommissionService"
+    );
+    const { referralCommissionService } = await import(
+      "./referralCommissionService"
+    );
+    const { staffCommissionService } = await import(
+      "./staffCommissionService"
+    );
+
+    // We need ALL doctors and experts for this clinic to determine types and default commissions
+    const doctors = await doctorService.getDoctorsByClinic(billing.clinicId);
+    const experts = await expertService.getExpertsByClinic(billing.clinicId);
+
+    const clinicianMap = new Map<
+      string,
+      { isExpert: boolean; items: typeof billing.items }
+    >();
+
+    for (const item of billing.items) {
+      const cId = item.doctorId || billing.doctorId;
+
+      if (!cId) continue;
+
+      const clinician =
+        doctors.find((d) => d.id === cId) || experts.find((e) => e.id === cId);
+      const sanitizedItem = {
+        ...item,
+        doctorId: cId, // FORCE explicit assignment to prevent fallback
+        doctorName: clinician?.name || item.doctorName || billing.doctorName,
+        commission:
+          typeof item.commission === "number"
+            ? item.commission
+            : parseFloat(item.commission as any) || 0,
+        amount:
+          typeof item.amount === "number"
+            ? item.amount
+            : parseFloat(item.amount as any) || 0,
+      };
+
+      if (!clinicianMap.has(cId)) {
+        const isExpert =
+          experts.some((e) => e.id === cId) && !doctors.some((d) => d.id === cId);
+
+        clinicianMap.set(cId, { isExpert, items: [] });
+      }
+      clinicianMap.get(cId)!.items.push(sanitizedItem);
+    }
+
+    const currentUserId = createdBy;
+
+    // Create commissions for each clinician
+    for (const [cId, group] of clinicianMap.entries()) {
+      const clinician =
+        doctors.find((d) => d.id === cId) || experts.find((e) => e.id === cId);
+      const defaultPct = clinician?.defaultCommission || 0;
+      const billingForClinician = {
+        ...billing,
+        items: group.items,
+      };
+
+      console.log(
+        `[Commission] clinicianId=${cId} isExpert=${group.isExpert} items=${group.items.length} defaultPct=${defaultPct}`,
+      );
+      if (group.isExpert) {
+        await expertCommissionService.createCommissionsFromBilling(
+          billingForClinician,
+          defaultPct,
+          currentUserId,
+        );
+      } else {
+        await doctorCommissionService.createCommission(
+          billingForClinician,
+          defaultPct,
+          currentUserId,
+        );
+      }
+    }
+
+    // Log Polymorphic Referrer Commissions
+    const processedReferrals = billing.referrals || [];
+
+    for (const r of processedReferrals) {
+      if (r.commissionAmount <= 0) continue;
+
+      if (r.type === "referral-partner") {
+        await referralCommissionService.createReferralCommission(
+          billing,
+          r as any,
+          r.commissionAmount,
+          currentUserId,
+        );
+      } else if (r.type === "doctor") {
+        // Prevent double-commission by removing items native to the referrer
+        const itemsForReferral = billing.items.filter(
+          (item: any) => item.doctorId !== r.id,
+        );
+
+        if (itemsForReferral.length > 0) {
+          const referralBillingData = {
+            ...billing,
+            doctorId: r.id,
+            doctorName: r.name,
+            items: itemsForReferral.map((i: any) => ({
+              ...i,
+              doctorId: undefined,
+              doctorName: undefined,
+              commission: undefined,
+            })),
+          };
+
+          await doctorCommissionService.createCommission(
+            referralBillingData,
+            r.commissionPercentage,
+            currentUserId,
+            // Distinct id kind — without it this collides with the
+            // SAME doctor's own treating commission on this invoice
+            // (identical billing.id + doctorId) and silently no-ops.
+            "referral",
+          );
+        }
+      } else if (r.type === "expert") {
+        // Same double-commission guard as the doctor branch above —
+        // exclude items this expert already earns TREATING commission
+        // on, so a referral bonus for the same expert on a different
+        // item doesn't also re-count their own item, and isn't based
+        // on the whole invoice subtotal instead of just the referred
+        // item(s).
+        const expertItemsForReferral = billing.items.filter(
+          (item: any) => item.doctorId !== r.id,
+        );
+
+        if (expertItemsForReferral.length > 0) {
+          const referralBillingData = {
+            ...billing,
+            items: expertItemsForReferral.map((i: any) => ({
+              ...i,
+              doctorId: undefined,
+              doctorName: undefined,
+              commission: undefined,
+            })),
+          };
+
+          await expertCommissionService.createCommission(
+            r.id,
+            r.name,
+            referralBillingData,
+            r.commissionPercentage,
+            currentUserId,
+            // Distinct id kind — without it this collides with the
+            // SAME expert's own treating commission on this invoice.
+            "referral",
+          );
+        }
+      } else if (r.type === "staff") {
+        await staffCommissionService.createRegistrationCommission(
+          r.id,
+          r.name,
+          billing.clinicId,
+          billing.patientId || "",
+          billing.patientName,
+          "Invoice Payment - Staff Referral",
+          billing.totalAmount,
+          r.commissionAmount,
+          r.commissionPercentage,
+          currentUserId,
+          billing.id,
+        );
+      }
+    }
+  } catch (err) {
+    console.error(
+      "Error generating commissions inside recordPayment:",
+      err,
+    );
+    // This fan-out runs exactly once per invoice (gated on becamePaid),
+    // so a failure here means a clinician is owed money the system has
+    // no record of owing — and nothing would ever re-run it. Leave the
+    // same durable "operation_failed" trail the follow-up block above
+    // already does, so it surfaces in the Audit Logs page instead of
+    // dying in a browser console.
+    try {
+      const { auditLogService } = await import("./auditLogService");
+
+      await auditLogService.logEvent(
+        "operation_failed",
+        billing.clinicId,
+        {
+          operation: "commission_generation",
+          billingId: billing.id,
+          invoiceNumber: billing.invoiceNumber,
+          patientId: billing.patientId,
+        },
+        "failure",
+        err instanceof Error ? err.message : String(err),
+      );
+    } catch {
+      // Audit logging is itself best-effort — never let it mask the original error path.
+    }
+  }
+}
+
+/**
+ * Complete a package session with no invoice at all: the patient already
+ * paid at package sale, so there's nothing to bill — only the performing
+ * clinician's commission (and the usual auto-follow-up) need recording.
+ * Builds an in-memory, never-persisted "invoice" shaped like
+ * AppointmentBilling (see buildSyntheticSessionBilling) keyed by a
+ * synthetic anchor id (sessionAnchorId) instead of a real Firestore doc —
+ * the same synthetic-anchor pattern createRegistrationCommission already
+ * uses for a commission created before any real billing exists — then
+ * reuses runPostPaymentSideEffects completely unmodified against it.
+ *
+ * Deliberately never calls createBilling/recordPayment/billingApi — no
+ * appointmentBilling document is created, and nothing is ever sent to the
+ * Java backend or IRD. The appointment itself is updated directly so the
+ * two things a real invoice would otherwise have provided — leaving the
+ * front-office board's "billing" column and passing canCompleteCheckout's
+ * pendingVisitItems gate — still happen. `billingId` is deliberately left
+ * unset: it would otherwise point at an appointmentBilling id that does
+ * not exist.
+ */
+export async function recordSessionCompletion(input: {
+  appointmentId: string;
+  clinicId: string;
+  branchId: string;
+  patientId: string;
+  patientName: string;
+  doctorId: string;
+  doctorName: string;
+  doctorType: "regular" | "visitor";
+  lines: VisitLine[];
+  referrals?: AppointmentBilling["referrals"];
+  createdBy: string;
+}): Promise<{ anchorId: string; invoiceNumber: string }> {
+  const anchorId = sessionAnchorId(input.appointmentId);
+  const now = new Date();
+  const fakeBilling = buildSyntheticSessionBilling({
+    anchorId,
+    clinicId: input.clinicId,
+    branchId: input.branchId,
+    patientId: input.patientId,
+    patientName: input.patientName,
+    appointmentId: input.appointmentId,
+    doctorId: input.doctorId,
+    doctorName: input.doctorName,
+    doctorType: input.doctorType,
+    lines: input.lines,
+    referrals: input.referrals,
+    createdBy: input.createdBy,
+    now,
+  });
+
+  await runPostPaymentSideEffects(fakeBilling, input.createdBy);
+
+  const { appointmentService } = await import("./appointmentService");
+
+  await appointmentService.updateAppointment(input.appointmentId, {
+    paymentStatus: "paid",
+    billingStatus: "paid",
+    pendingVisitItems: [],
+    pendingVisitReferrals: [],
+    updatedAt: now,
+  } as any);
+
+  return { anchorId, invoiceNumber: fakeBilling.invoiceNumber };
 }
 
 /**
@@ -1779,310 +2162,10 @@ export const appointmentBillingService = {
       // so a concurrent loser never reaches here claiming the edge — the
       // old comparison against the pre-transaction `billing` could.
       if (applied.result.becamePaid) {
-        // 1. Follow-up Logic
-        if (billing.patientId) {
-          try {
-            const { followupService } = await import("./followupService");
-            const { patientService } = await import("./patientService");
-
-            const patient = await patientService.getPatientById(
-              billing.patientId,
-            );
-
-            if (patient) {
-              const services = billing.items
-                .map((item) => item.appointmentTypeName)
-                .join(" | ");
-
-              // Reuse an existing pending follow-up for this patient
-              // (matching the dedup FollowupModal already does for manual
-              // creation) instead of always inserting a new one — otherwise
-              // a patient with several paid visits accumulates a separate
-              // fragmented pending follow-up per visit.
-              const existing = await followupService.findPendingFollowup(
-                billing.patientId,
-                "appointment",
-              );
-              // Default the next follow-up 7 days out so this actually
-              // surfaces under the Today/Tomorrow filters eventually —
-              // previously auto-created follow-ups never got a date at
-              // all, so they were only ever visible under "All Dates".
-              const nextFollowupDate = new Date();
-
-              nextFollowupDate.setDate(nextFollowupDate.getDate() + 7);
-
-              if (existing) {
-                await followupService.updateFollowup(existing.id, {
-                  billingId: id,
-                  visitDate: new Date(),
-                  service: services,
-                  nextFollowupDate:
-                    existing.nextFollowupDate || nextFollowupDate,
-                });
-              } else {
-                await followupService.createFollowup({
-                  clinicId: billing.clinicId,
-                  branchId: billing.branchId || "",
-                  category: "appointment",
-                  patientId: billing.patientId,
-                  patientName: patient.name,
-                  patientMobile: patient.mobile || patient.phone || "",
-                  billingId: id,
-                  visitDate: new Date(),
-                  session: "1st",
-                  initStatus: "good",
-                  overallStatus: "pending",
-                  service: services,
-                  nextFollowupDate,
-                  createdBy: auth.currentUser?.uid || "system",
-                } as any);
-              }
-              console.log(
-                "Auto-created/updated appointment followup for billing",
-                id,
-              );
-            }
-          } catch (e) {
-            console.error("Failed to auto-create followup:", e);
-            // Previously silent beyond console — a failure here meant staff
-            // had no way of knowing a follow-up was supposed to exist for
-            // this paid invoice. Surface it into the existing Audit Logs
-            // page instead of inventing new infrastructure.
-            try {
-              const { auditLogService } = await import("./auditLogService");
-
-              await auditLogService.logEvent(
-                "operation_failed",
-                billing.clinicId,
-                {
-                  operation: "auto_create_followup",
-                  billingId: id,
-                  patientId: billing.patientId,
-                },
-                "failure",
-                e instanceof Error ? e.message : String(e),
-              );
-            } catch {
-              // Audit logging is itself best-effort — never let it mask the original error path.
-            }
-          }
-        }
-
-        // 2. Commission Logic
-        try {
-          const { doctorService } = await import("./doctorService");
-          const { expertService } = await import("./expertService");
-          const { doctorCommissionService } = await import(
-            "./doctorCommissionService"
-          );
-          const { expertCommissionService } = await import(
-            "./expertCommissionService"
-          );
-          const { referralCommissionService } = await import(
-            "./referralCommissionService"
-          );
-          const { staffCommissionService } = await import(
-            "./staffCommissionService"
-          );
-
-          // We need ALL doctors and experts for this clinic to determine types and default commissions
-          const doctors = await doctorService.getDoctorsByClinic(
-            billing.clinicId,
-          );
-          const experts = await expertService.getExpertsByClinic(
-            billing.clinicId,
-          );
-
-          const clinicianMap = new Map<
-            string,
-            { isExpert: boolean; items: typeof billing.items }
-          >();
-
-          for (const item of billing.items) {
-            const cId = item.doctorId || billing.doctorId;
-
-            if (!cId) continue;
-
-            const clinician =
-              doctors.find((d) => d.id === cId) ||
-              experts.find((e) => e.id === cId);
-            const sanitizedItem = {
-              ...item,
-              doctorId: cId, // FORCE explicit assignment to prevent fallback
-              doctorName:
-                clinician?.name || item.doctorName || billing.doctorName,
-              commission:
-                typeof item.commission === "number"
-                  ? item.commission
-                  : parseFloat(item.commission as any) || 0,
-              amount:
-                typeof item.amount === "number"
-                  ? item.amount
-                  : parseFloat(item.amount as any) || 0,
-            };
-
-            if (!clinicianMap.has(cId)) {
-              const isExpert =
-                experts.some((e) => e.id === cId) &&
-                !doctors.some((d) => d.id === cId);
-
-              clinicianMap.set(cId, { isExpert, items: [] });
-            }
-            clinicianMap.get(cId)!.items.push(sanitizedItem);
-          }
-
-          const currentUserId = auth.currentUser?.uid || "system";
-
-          // Create commissions for each clinician
-          for (const [cId, group] of clinicianMap.entries()) {
-            const clinician =
-              doctors.find((d) => d.id === cId) ||
-              experts.find((e) => e.id === cId);
-            const defaultPct = clinician?.defaultCommission || 0;
-            const billingForClinician = {
-              ...billing,
-              items: group.items,
-            };
-
-            console.log(
-              `[Commission] clinicianId=${cId} isExpert=${group.isExpert} items=${group.items.length} defaultPct=${defaultPct}`,
-            );
-            if (group.isExpert) {
-              await expertCommissionService.createCommissionsFromBilling(
-                billingForClinician,
-                defaultPct,
-                currentUserId,
-              );
-            } else {
-              await doctorCommissionService.createCommission(
-                billingForClinician,
-                defaultPct,
-                currentUserId,
-              );
-            }
-          }
-
-          // Log Polymorphic Referrer Commissions
-          const processedReferrals = billing.referrals || [];
-
-          for (const r of processedReferrals) {
-            if (r.commissionAmount <= 0) continue;
-
-            if (r.type === "referral-partner") {
-              await referralCommissionService.createReferralCommission(
-                billing,
-                r as any,
-                r.commissionAmount,
-                currentUserId,
-              );
-            } else if (r.type === "doctor") {
-              // Prevent double-commission by removing items native to the referrer
-              const itemsForReferral = billing.items.filter(
-                (item: any) => item.doctorId !== r.id,
-              );
-
-              if (itemsForReferral.length > 0) {
-                const referralBillingData = {
-                  ...billing,
-                  doctorId: r.id,
-                  doctorName: r.name,
-                  items: itemsForReferral.map((i: any) => ({
-                    ...i,
-                    doctorId: undefined,
-                    doctorName: undefined,
-                    commission: undefined,
-                  })),
-                };
-
-                await doctorCommissionService.createCommission(
-                  referralBillingData,
-                  r.commissionPercentage,
-                  currentUserId,
-                  // Distinct id kind — without it this collides with the
-                  // SAME doctor's own treating commission on this invoice
-                  // (identical billing.id + doctorId) and silently no-ops.
-                  "referral",
-                );
-              }
-            } else if (r.type === "expert") {
-              // Same double-commission guard as the doctor branch above —
-              // exclude items this expert already earns TREATING commission
-              // on, so a referral bonus for the same expert on a different
-              // item doesn't also re-count their own item, and isn't based
-              // on the whole invoice subtotal instead of just the referred
-              // item(s).
-              const expertItemsForReferral = billing.items.filter(
-                (item: any) => item.doctorId !== r.id,
-              );
-
-              if (expertItemsForReferral.length > 0) {
-                const referralBillingData = {
-                  ...billing,
-                  items: expertItemsForReferral.map((i: any) => ({
-                    ...i,
-                    doctorId: undefined,
-                    doctorName: undefined,
-                    commission: undefined,
-                  })),
-                };
-
-                await expertCommissionService.createCommission(
-                  r.id,
-                  r.name,
-                  referralBillingData,
-                  r.commissionPercentage,
-                  currentUserId,
-                  // Distinct id kind — without it this collides with the
-                  // SAME expert's own treating commission on this invoice.
-                  "referral",
-                );
-              }
-            } else if (r.type === "staff") {
-              await staffCommissionService.createRegistrationCommission(
-                r.id,
-                r.name,
-                billing.clinicId,
-                billing.patientId || "",
-                billing.patientName,
-                "Invoice Payment - Staff Referral",
-                billing.totalAmount,
-                r.commissionAmount,
-                r.commissionPercentage,
-                currentUserId,
-                billing.id,
-              );
-            }
-          }
-        } catch (err) {
-          console.error(
-            "Error generating commissions inside recordPayment:",
-            err,
-          );
-          // This fan-out runs exactly once per invoice (gated on becamePaid),
-          // so a failure here means a clinician is owed money the system has
-          // no record of owing — and nothing would ever re-run it. Leave the
-          // same durable "operation_failed" trail the follow-up block above
-          // already does, so it surfaces in the Audit Logs page instead of
-          // dying in a browser console.
-          try {
-            const { auditLogService } = await import("./auditLogService");
-
-            await auditLogService.logEvent(
-              "operation_failed",
-              billing.clinicId,
-              {
-                operation: "commission_generation",
-                billingId: id,
-                invoiceNumber: billing.invoiceNumber,
-                patientId: billing.patientId,
-              },
-              "failure",
-              err instanceof Error ? err.message : String(err),
-            );
-          } catch {
-            // Audit logging is itself best-effort — never let it mask the original error path.
-          }
-        }
+        // Auto-follow-up + commission dispatch — extracted to
+        // runPostPaymentSideEffects so recordSessionCompletion can reuse
+        // the exact same logic against a billing with no real invoice.
+        await runPostPaymentSideEffects(billing, auth.currentUser?.uid || "system");
 
         // 3. IRD Sync Logic
         try {

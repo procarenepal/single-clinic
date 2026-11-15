@@ -21,6 +21,8 @@
  * Pure: no React, no Firestore, no clock.
  */
 
+import type { AppointmentBilling } from "@/types/models";
+
 import {
   computeVisitPayableTotal,
   type VisitBillingItem,
@@ -418,6 +420,71 @@ export function isCommissionOnlyLine(item: {
   return (
     Math.abs(item.price ?? 0) < 0.005 && Math.abs(item.amount ?? 0) >= 0.005
   );
+}
+
+/**
+ * The in-memory invoice a session-only visit would have produced — shaped
+ * exactly like AppointmentBilling so the existing commission/follow-up
+ * machinery (which only ever reads a billing object, never re-fetches it)
+ * can be reused as-is, but NEVER WRITTEN to Firestore and NEVER sent to the
+ * Java/IRD backend. `anchorId` (see commissionIdempotencyCore.sessionAnchorId)
+ * stands in for a real Firestore doc id everywhere a commission record
+ * would otherwise store `billingId`/derive its own doc id — the same
+ * synthetic-anchor pattern createRegistrationCommission already uses for a
+ * commission created before any invoice exists.
+ *
+ * Every total is hardcoded to 0 rather than run through the tax engine —
+ * not an approximation: every line's `price` is already 0 by construction
+ * (buildPackageSessionLine), so that IS what the tax engine would compute.
+ */
+export function buildSyntheticSessionBilling(input: {
+  anchorId: string;
+  clinicId: string;
+  branchId: string;
+  patientId: string;
+  patientName: string;
+  appointmentId?: string;
+  doctorId: string;
+  doctorName: string;
+  doctorType: "regular" | "visitor";
+  lines: VisitLine[];
+  referrals?: AppointmentBilling["referrals"];
+  createdBy: string;
+  now: Date;
+}): AppointmentBilling {
+  return {
+    id: input.anchorId,
+    invoiceNumber: "SESSION-COMM",
+    clinicId: input.clinicId,
+    branchId: input.branchId,
+    appointmentId: input.appointmentId,
+    patientId: input.patientId,
+    patientName: input.patientName,
+    doctorId: input.doctorId,
+    doctorName: input.doctorName,
+    doctorType: input.doctorType,
+    referrals: input.referrals || [],
+    invoiceDate: input.now,
+    items: input.lines as unknown as AppointmentBilling["items"],
+    subtotal: 0,
+    itemDiscountAmount: 0,
+    mainDiscountAmount: 0,
+    discountType: "flat",
+    discountValue: 0,
+    discountAmount: 0,
+    taxPercentage: 0,
+    taxAmount: 0,
+    taxableAmount: 0,
+    exemptAmount: 0,
+    totalAmount: 0,
+    status: "paid",
+    paymentStatus: "paid",
+    paidAmount: 0,
+    balanceAmount: 0,
+    createdAt: input.now,
+    updatedAt: input.now,
+    createdBy: input.createdBy,
+  };
 }
 
 /**

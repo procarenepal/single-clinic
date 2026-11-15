@@ -25,6 +25,7 @@ import { db } from "@/config/firebase";
 import { REFUND_METHOD_OPTIONS } from "@/components/billing/ItemizedCreditNoteModal";
 import { printHtmlViaIframe } from "@/utils/printHtmlViaIframe";
 import { generateNextVisitSlipHTML } from "@/utils/nextVisitSlipPrinting";
+import { generateSessionReceiptHTML } from "@/utils/sessionReceiptPrinting";
 import { formatLocalDate, parseLocalDate } from "@/utils/localDate";
 import ScheduleNextVisitModal from "@/components/packages/ScheduleNextVisitModal";
 
@@ -173,6 +174,15 @@ export default function PatientWalletTab({ patient }: { patient: Patient }) {
         description: `1 session of ${logSessionPkg.packageName} recorded for ${clinician.name}.`,
         color: "success",
       });
+      // Print immediately — "this just happened, hand over proof" — same
+      // reasoning as why the Advance Receipt prints right after a deposit.
+      handlePrintSessionReceipt(
+        logSessionPkg,
+        clinician.name,
+        logSessionPkg.usedSessions + 1,
+      ).catch((receiptError) =>
+        console.error("Error printing session receipt:", receiptError),
+      );
       setLogSessionPkg(null);
       setLogClinicianKey("");
       setLogNextVisitDate("");
@@ -189,6 +199,39 @@ export default function PatientWalletTab({ patient }: { patient: Patient }) {
       logSessionSubmittingRef.current = false;
       setLogSubmitting(false);
     }
+  };
+
+  const handlePrintSessionReceipt = async (
+    pkg: PatientPackage,
+    performedBy: string,
+    sessionNumber: number,
+  ) => {
+    const resolvedClinicId = clinicId || pkg.clinicId;
+    const [clinic, layoutConfig] = await Promise.all([
+      clinicService.getClinicById(resolvedClinicId),
+      clinicService.getPrintLayoutConfig(resolvedClinicId),
+    ]);
+
+    const html = generateSessionReceiptHTML(
+      {
+        receiptNo: pkg.id.slice(0, 8).toUpperCase(),
+        date: new Date(),
+        patient: {
+          name: patient.name,
+          regNumber: patient.regNumber,
+          mobile: patient.mobile,
+        },
+        packageName: pkg.packageName,
+        sessionNumber,
+        totalSessions: pkg.totalSessions,
+        performedBy,
+        loggedBy: currentUser?.displayName || undefined,
+      },
+      clinic,
+      layoutConfig,
+    );
+
+    printHtmlViaIframe(html);
   };
 
   const handlePrintNextVisitSlip = async (pkg: PatientPackage) => {

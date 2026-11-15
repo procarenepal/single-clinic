@@ -6,6 +6,7 @@ import {
   deriveFundingMethods,
   discountHistoryEntry,
   filesInvoiceFor,
+  isSessionOnlySettle,
   settleIdempotencyKey,
   settlePrimaryLabel,
   type SettleLine,
@@ -207,7 +208,7 @@ describe("money rules", () => {
     expect(settlePrimaryLabel(plan)).toBe("Close Visit · nothing due");
   });
 
-  it("a package session files a zero-total invoice, records a zero package payment and consumes once", () => {
+  it("a package session with nothing chargeable records commission without an invoice, and still consumes once", () => {
     const plan = buildSettlePlan({
       visit: visit({
         pendingVisitItems: [session],
@@ -219,17 +220,39 @@ describe("money rules", () => {
       pricing,
     });
 
-    expect(plan.filesInvoice).toBe(true);
-    expect(plan.zeroPayment).toBe(true);
+    expect(plan.filesInvoice).toBe(false);
+    expect(plan.sessionOnly).toBe(true);
+    expect(plan.zeroPayment).toBe(false);
     expect(plan.totals.totalAmount).toBe(0);
     expect(plan.steps.map((s) => s.kind)).toEqual([
-      "create-invoice",
-      "link-appointment",
-      "record-zero-payment",
+      "record-session-commission",
       "consume-session",
       "close-appointment",
     ]);
     expect(settlePrimaryLabel(plan)).toBe("File session & Close");
+  });
+
+  it("a session line riding alongside a REAL chargeable line still files one invoice, unchanged", () => {
+    const plan = buildSettlePlan({
+      visit: visit({
+        pendingVisitItems: [consult, session],
+        depositedAmount: 0,
+        depositTxnIds: [],
+        patientPackageId: "pp1",
+      }),
+      walletBalance: 10000,
+      pricing,
+    });
+
+    expect(plan.filesInvoice).toBe(true);
+    expect(plan.sessionOnly).toBe(false);
+    expect(plan.steps.map((s) => s.kind)).toEqual([
+      "create-invoice",
+      "link-appointment",
+      "collect-residual",
+      "consume-session",
+      "close-appointment",
+    ]);
   });
 
   it("the deposit record is cleared only by the final step", () => {
@@ -249,14 +272,30 @@ describe("money rules", () => {
 });
 
 describe("filesInvoiceFor", () => {
-  it("is false for no lines or only free lines; true for any chargeable or commission-bearing session line", () => {
+  it("is false for no lines, only free lines, or a session-only visit; true for any real chargeable line", () => {
     expect(filesInvoiceFor([])).toBe(false);
     expect(filesInvoiceFor([{ price: 0, amount: 0 }])).toBe(false);
     expect(filesInvoiceFor([dressing])).toBe(true);
-    expect(filesInvoiceFor([session])).toBe(true);
-    expect(filesInvoiceFor([{ ...session, calculateCommission: false }])).toBe(
-      false,
-    );
+    // A commission-bearing session line alone no longer files — see
+    // isSessionOnlySettle. One riding alongside a real chargeable line
+    // still does, unchanged.
+    expect(filesInvoiceFor([session])).toBe(false);
+    expect(filesInvoiceFor([consult, session])).toBe(true);
+  });
+});
+
+describe("isSessionOnlySettle", () => {
+  it("is true only for a commission-bearing session line with nothing chargeable alongside it", () => {
+    expect(isSessionOnlySettle([])).toBe(false);
+    expect(isSessionOnlySettle([{ price: 0, amount: 0 }])).toBe(false);
+    expect(isSessionOnlySettle([dressing])).toBe(false);
+    expect(isSessionOnlySettle([session])).toBe(true);
+    expect(
+      isSessionOnlySettle([{ ...session, calculateCommission: false }]),
+    ).toBe(false);
+    // A real chargeable line on the same visit means filesInvoiceFor
+    // already covers it — mutually exclusive by construction.
+    expect(isSessionOnlySettle([consult, session])).toBe(false);
   });
 });
 

@@ -586,12 +586,12 @@ export const patientPackageService = {
    * already-paid session, not booking anything new. Creates a minimal,
    * already-completed appointment record (so the visit still shows up in
    * the patient's appointment history/reports), consumes the session
-   * ticket against it, and — matching the exact commission mechanism the
-   * full front-office check-in flow uses for package sessions — creates a
-   * zero-charge invoice for the session's per-session value and records a
-   * zero-amount payment against it, which is what actually triggers
-   * doctorCommissionService/expertCommissionService to generate a payable
-   * commission record. This keeps commission reporting identical
+   * ticket against it, and — matching the exact mechanism the full
+   * front-office check-in flow uses for package sessions —
+   * calls appointmentBillingService.recordSessionCompletion to record the
+   * clinician's commission (and auto-follow-up) WITHOUT a fabricated
+   * zero-total invoice: the patient already paid at package sale, so
+   * there's nothing to bill. This keeps commission reporting identical
    * regardless of which flow logged the session.
    *
    * Commission rate priority: the package's own `defaultCommission`
@@ -642,78 +642,43 @@ export const patientPackageService = {
       const pkgSnap = await getDoc(pkgRef);
       const pkgData = pkgSnap.exists() ? (pkgSnap.data() as any) : null;
 
-      const commissionEligible = pkgData?.calculateCommission !== false;
-      const commissionRate = commissionEligible
-        ? typeof pkgData?.defaultCommission === "number"
-          ? pkgData.defaultCommission
-          : clinician.defaultCommission || 0
-        : 0;
+      const { buildPackageSessionLine } = await import("./core/visitChargeCore");
+      const { recordSessionCompletion } = await import(
+        "./appointmentBillingService"
+      );
 
-      const sessionCount = pkg.totalSessions || 1;
-      // Rounded to 2 decimals — matches this app's established IRD
-      // monetary convention (see taxEngine.ts) and the identical fix in
-      // front-office-desk.tsx's own package-session commission item.
-      const perSessionValue =
-        pkgData?.price > 0
-          ? Math.round((pkgData.price / sessionCount) * 100) / 100
-          : 0;
+      const line = buildPackageSessionLine(
+        {
+          id: pkg.packageId,
+          name: pkg.packageName,
+          calculateCommission: pkgData?.calculateCommission,
+          defaultCommission: pkgData?.defaultCommission,
+        },
+        // perSessionValue is the value FROZEN on this patient's own
+        // package at sale time — never the catalog package's current
+        // price, which can have changed since this patient bought it.
+        { id: pkg.id, perSessionValue: pkg.perSessionValue || 0 },
+        {
+          id: clinician.id,
+          name: clinician.name,
+          kind: clinician.type,
+          defaultCommission: clinician.defaultCommission,
+        },
+        { addedBy: createdBy, now },
+      );
 
-      if (commissionRate > 0 && perSessionValue > 0) {
-        const { appointmentBillingService } = await import(
-          "./appointmentBillingService"
-        );
-
-        const billingItem = {
-          id: crypto.randomUUID(),
-          appointmentTypeId: "package-session",
-          appointmentTypeName: `Package Session — ${pkg.packageName}`,
-          price: 0,
-          quantity: 1,
-          commission: commissionRate,
-          calculateCommission: true,
-          doctorId: clinician.id,
-          doctorName: clinician.name,
-          amount: perSessionValue,
-        };
-
-        const { id: billingId } = await appointmentBillingService.createBilling(
-          {
-            invoiceNumber: "",
-            clinicId: pkg.clinicId,
-            branchId: pkg.clinicId,
-            patientId: pkg.patientId,
-            patientName,
-            doctorId: clinician.id,
-            doctorName: clinician.name,
-            doctorType: "regular",
-            appointmentId,
-            invoiceDate: now,
-            items: [billingItem as any],
-            subtotal: 0,
-            itemDiscountAmount: 0,
-            mainDiscountAmount: 0,
-            discountType: "percent",
-            discountValue: 0,
-            discountAmount: 0,
-            taxPercentage: 0,
-            taxAmount: 0,
-            totalAmount: 0,
-            status: "draft",
-            paymentStatus: "unpaid",
-            paidAmount: 0,
-            balanceAmount: 0,
-            createdBy,
-          } as any,
-        );
-
-        await appointmentBillingService.recordPayment(
-          billingId,
-          0,
-          "package",
-          undefined,
-          `Package session logged from Wallet & Deposits — ${pkg.packageName}.`,
-        );
-      }
+      await recordSessionCompletion({
+        appointmentId,
+        clinicId: pkg.clinicId,
+        branchId: pkg.clinicId,
+        patientId: pkg.patientId,
+        patientName,
+        doctorId: clinician.id,
+        doctorName: clinician.name,
+        doctorType: "regular",
+        lines: [line],
+        createdBy,
+      });
     } catch (commissionErr) {
       // Commission generation is best-effort here — the session itself
       // (ticket consumed, wallet deducted, appointment recorded) has

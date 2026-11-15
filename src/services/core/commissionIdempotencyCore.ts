@@ -45,3 +45,17 @@ export function commissionDocId(
 export function registrationAnchorId(patientId: string): string {
   return `reg_${patientId}`;
 }
+
+/**
+ * The anchor for a package session's commission, which — like a
+ * registration commission — has no real invoice behind it by design (see
+ * recordSessionCompletion in appointmentBillingService.ts): the patient
+ * already paid at package sale, so settling a session-only visit never
+ * files one. Stable per appointment — a retried settle/log-session call
+ * for the SAME appointment collides on this and correctly no-ops instead
+ * of paying the commission twice; a different appointment (even for the
+ * same package) gets its own anchor.
+ */
+export function sessionAnchorId(appointmentId: string): string {
+  return `session_${appointmentId}`;
+}

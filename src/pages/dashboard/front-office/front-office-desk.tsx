@@ -67,13 +67,17 @@ import {
   type SpecialityOption,
 } from "@/services/core/specialityDisplayCore";
 import { hrService } from "@/services/hrService";
-import { appointmentBillingService } from "@/services/appointmentBillingService";
+import {
+  appointmentBillingService,
+  recordSessionCompletion,
+} from "@/services/appointmentBillingService";
 import { packageService } from "@/services/packageService";
 import { walletService } from "@/services/walletService";
 import { auditLogService } from "@/services/auditLogService";
 import {
   buildSettlePlan,
   discountHistoryEntry,
+  isSessionOnlySettle,
   splitDepositApplication,
   type SettlePlan,
 } from "@/services/core/visitSettleCore";
@@ -139,6 +143,7 @@ import {
 } from "@/components/billing/PaymentCapture";
 import { clinicService } from "@/services/clinicService";
 import { generateAdvanceReceiptHTML } from "@/utils/advanceReceiptPrinting";
+import { generateSessionReceiptHTML } from "@/utils/sessionReceiptPrinting";
 import { printHtmlViaIframe } from "@/utils/printHtmlViaIframe";
 import {
   previewLineCharge,
@@ -1822,6 +1827,57 @@ export default function FrontOfficeDesk() {
       addToast({
         title: "Receipt Not Printed",
         description: "Could not prepare the advance receipt. Please try again.",
+        color: "danger",
+      });
+    }
+  };
+
+  /**
+   * The slip for a package-session-only visit settled via
+   * recordSessionCompletion — there is no invoice to navigate to, so this
+   * is the one artifact handed to the patient instead. Mirrors
+   * printAdvanceReceipt's shape exactly.
+   */
+  const printSessionReceipt = async (
+    appt: Appointment,
+    data: {
+      packageName: string;
+      sessionNumber: number;
+      totalSessions: number;
+      performedBy: string;
+    },
+  ) => {
+    try {
+      const [clinic, layoutConfig] = await Promise.all([
+        clinicService.getClinicById(clinicId || appt.clinicId),
+        clinicService.getPrintLayoutConfig(clinicId || appt.clinicId),
+      ]);
+      const patient = patients.find((p) => p.id === appt.patientId);
+      const html = generateSessionReceiptHTML(
+        {
+          receiptNo: `${data.packageName.slice(0, 3).toUpperCase()}-${data.sessionNumber}`,
+          date: new Date(),
+          patient: {
+            name: patient?.name || getPatientName(appt.patientId),
+            regNumber: patient?.regNumber,
+            mobile: patient?.mobile,
+          },
+          packageName: data.packageName,
+          sessionNumber: data.sessionNumber,
+          totalSessions: data.totalSessions,
+          performedBy: data.performedBy,
+          loggedBy: userData?.displayName || undefined,
+        },
+        clinic,
+        layoutConfig,
+      );
+
+      printHtmlViaIframe(html);
+    } catch (err) {
+      console.error("Error printing the session receipt:", err);
+      addToast({
+        title: "Receipt Not Printed",
+        description: "Could not prepare the session receipt. Please try again.",
         color: "danger",
       });
     }
@@ -5761,6 +5817,16 @@ export default function FrontOfficeDesk() {
   ): Promise<
     SettleRefusal
     | { ok: true; billingId: string; invoiceNumber: string; totalAmount: number }
+    | {
+        ok: true;
+        sessionOnly: true;
+        sessionReceipt: {
+          packageName: string;
+          sessionNumber: number;
+          totalSessions: number;
+          performedBy: string;
+        } | null;
+      }
   > => {
     if (!clinicId) {
       return { ok: false, kind: "not-priceable", reason: "No clinic selected." };
@@ -5878,6 +5944,106 @@ export default function FrontOfficeDesk() {
       balanceAmount: settleTotals.totalAmount,
       createdBy: currentUser?.uid || "system",
     };
+
+    // Nothing chargeable at all — a package session, already paid for at
+    // package sale. Record commission (and the usual auto-follow-up)
+    // without fabricating a zero-total invoice that would otherwise get
+    // genuinely filed with IRD for a sale that never happened. A session
+    // riding alongside a real chargeable line is NOT this case —
+    // isSessionOnlySettle only returns true when there is nothing else —
+    // so that visit still files one real invoice below, unchanged.
+    if (isSessionOnlySettle(billingItems, appt.appointmentTypeId)) {
+      await recordSessionCompletion({
+        appointmentId: appt.id,
+        clinicId: billingData.clinicId,
+        branchId: billingData.branchId,
+        patientId: billingData.patientId,
+        patientName: billingData.patientName,
+        doctorId: billingData.doctorId,
+        doctorName: billingData.doctorName,
+        doctorType: billingData.doctorType,
+        lines: billingItems as any,
+        referrals: billingData.referrals,
+        createdBy: currentUser?.uid || "system",
+      });
+
+      // Release any check-in deposit as wallet credit — nothing on this
+      // visit needed it. Same split a real invoice's deposit application
+      // uses (splitDepositApplication), called with total:0 so both
+      // shares always come back as "excess" — there is no newBillingId to
+      // apply either share TO, unlike the chargeable path below.
+      const { creditExcess } = splitDepositApplication({
+        depositedAmount,
+        depositFromCredit,
+        total: 0,
+      });
+      const heldExcess = round2(
+        Math.max(0, depositedAmount - depositFromCredit),
+      );
+
+      if (creditExcess > 0) {
+        try {
+          await walletService.refundFunds(
+            appt.patientId,
+            clinicId,
+            creditExcess,
+            appt.id,
+            "Unused visit credit returned at checkout",
+            currentUser?.uid || "system",
+          );
+          await appointmentService.releaseVisitDeposit(
+            appt.id,
+            creditExcess,
+            creditExcess,
+          );
+        } catch (refundErr) {
+          console.error("Error returning unused visit credit:", refundErr);
+          addToast({
+            title: "Credit Not Returned",
+            description: `NPR ${creditExcess.toFixed(2)} of wallet credit taken at check-in was not needed but could not be returned automatically — add it back from the patient's wallet.`,
+            color: "warning",
+          });
+        }
+      }
+      if (heldExcess > 0) {
+        await appointmentService
+          .releaseVisitDeposit(appt.id, heldExcess, 0)
+          .catch((releaseErr) =>
+            console.error("Failed to release the applied deposit:", releaseErr),
+          );
+      }
+
+      // The just-consumed session's own number/package name for the
+      // receipt — consumeSession already ran earlier in the visit (when
+      // the line was added), so usedSessions already reflects it.
+      let sessionReceipt: {
+        packageName: string;
+        sessionNumber: number;
+        totalSessions: number;
+        performedBy: string;
+      } | null = null;
+
+      if (appt.patientPackageId) {
+        try {
+          const freshPkg = await patientPackageService.getPatientPackageById(
+            appt.patientPackageId,
+          );
+
+          if (freshPkg) {
+            sessionReceipt = {
+              packageName: freshPkg.packageName,
+              sessionNumber: freshPkg.usedSessions,
+              totalSessions: freshPkg.totalSessions,
+              performedBy: billingData.doctorName,
+            };
+          }
+        } catch (pkgErr) {
+          console.error("Error loading package for session receipt:", pkgErr);
+        }
+      }
+
+      return { ok: true, sessionOnly: true, sessionReceipt };
+    }
 
     const { id: newBillingId, invoiceNumber } =
       await appointmentBillingService.createBilling(billingData);
@@ -6255,6 +6421,19 @@ export default function FrontOfficeDesk() {
           return;
         }
 
+        if ("sessionOnly" in result) {
+          addToast({
+            title: "Session Completed",
+            description: "Recorded the session's incentive — nothing was due.",
+            color: "success",
+          });
+          if (result.sessionReceipt) {
+            printSessionReceipt(appt, result.sessionReceipt);
+          }
+
+          return;
+        }
+
         addToast({
           title: "Invoice Generated",
           description: "Generated the invoice for this visit.",
@@ -6592,11 +6771,20 @@ export default function FrontOfficeDesk() {
           ? {
               ...prev,
               error: null,
-              result: {
-                billingId: result.billingId,
-                invoiceNumber: result.invoiceNumber,
-                totalAmount: result.totalAmount,
-              },
+              result:
+                "sessionOnly" in result
+                  ? {
+                      sessionOnly: true,
+                      packageName: result.sessionReceipt?.packageName || "Package",
+                      sessionNumber: result.sessionReceipt?.sessionNumber || 0,
+                      totalSessions: result.sessionReceipt?.totalSessions || 0,
+                      performedBy: result.sessionReceipt?.performedBy || "—",
+                    }
+                  : {
+                      billingId: result.billingId,
+                      invoiceNumber: result.invoiceNumber,
+                      totalAmount: result.totalAmount,
+                    },
             }
           : prev,
       );
@@ -6617,7 +6805,13 @@ export default function FrontOfficeDesk() {
   };
 
   const settleSheetDone = () => {
-    if (settleSheet?.result) {
+    if (settleSheet?.result && "sessionOnly" in settleSheet.result) {
+      addToast({
+        title: "Session Completed",
+        description: "Recorded the session's incentive — nothing was due.",
+        color: "success",
+      });
+    } else if (settleSheet?.result) {
       addToast({
         title: "Invoice Generated",
         description: "Generated the invoice for this visit.",
@@ -7585,6 +7779,11 @@ export default function FrontOfficeDesk() {
           onDone={settleSheetDone}
           onPrint={() => {
             if (!settleSheet.result) return;
+            if ("sessionOnly" in settleSheet.result) {
+              printSessionReceipt(settleSheet.appt, settleSheet.result);
+
+              return;
+            }
             const win = window.open(
               `/dashboard/appointments-billing/${settleSheet.result.billingId}?from=front-office&tab=${activeTab}&print=true`,
               "_blank",
