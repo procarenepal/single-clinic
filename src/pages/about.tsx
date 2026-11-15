@@ -7,8 +7,8 @@ import {
   Sparkles,
 } from "lucide-react";
 
-import { useAuthContext } from "@/context/AuthContext";
 import { clinicService } from "@/services/clinicService";
+import { PUBLIC_HOMEPAGE_CLINIC_ID } from "@/services/landingPageService";
 import { siteConfig } from "@/config/site";
 import { Carousel } from "@/components/ui/Carousel";
 import {
@@ -23,20 +23,20 @@ import {
 } from "@/components/landing/typography";
 
 export default function AboutPage() {
-  const { clinicId } = useAuthContext();
   const [clinicName, setClinicName] = useState<string>(siteConfig.name);
 
-  // Fetch clinic branding
+  // Fetch clinic branding — from the PUBLIC profile mirror (readable with
+  // no login at all). This used to only run once logged in, so an
+  // anonymous visitor always saw the siteConfig placeholder, never the
+  // clinic's real configured name.
   useEffect(() => {
-    if (!clinicId) return;
-
     let cancelled = false;
 
     clinicService
-      .getClinicById(clinicId)
-      .then((clinic) => {
-        if (cancelled || !clinic) return;
-        setClinicName(clinic.name);
+      .getPublicClinicProfile(PUBLIC_HOMEPAGE_CLINIC_ID)
+      .then((profile) => {
+        if (cancelled || !profile?.name) return;
+        setClinicName(profile.name);
       })
       .catch(() => {
         /* silently fall back */
@@ -45,7 +45,7 @@ export default function AboutPage() {
     return () => {
       cancelled = true;
     };
-  }, [clinicId]);
+  }, []);
 
   return (
     <div className="bg-[rgb(var(--color-bg))] text-[rgb(var(--color-text))] min-h-screen selection:bg-[rgb(var(--color-primary)/0.2)]">

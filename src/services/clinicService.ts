@@ -14,6 +14,26 @@ import { Clinic } from "../types/models";
 import { PrintLayoutConfig } from "@/types/printLayout";
 
 const CLINICS_COLLECTION = "clinics";
+// A deliberately narrow, PUBLICLY-readable mirror of a few safe display
+// fields from the clinic document — the real `clinics` doc can never be
+// made public as-is, since it also holds IRD portal credentials and the
+// clinic's PAN. Kept in sync by updateClinic below, the one place the
+// real doc is ever written from the app.
+const PUBLIC_CLINIC_PROFILE_COLLECTION = "publicClinicProfile";
+const PUBLIC_PROFILE_FIELDS = [
+  "name",
+  "phone",
+  "email",
+  "address",
+  "city",
+  "state",
+  "country",
+  "logo",
+  "description",
+] as const satisfies ReadonlyArray<keyof Clinic>;
+
+export interface PublicClinicProfile
+  extends Pick<Clinic, (typeof PUBLIC_PROFILE_FIELDS)[number]> {}
 
 /**
  * Service for managing clinic data in Firestore
@@ -121,9 +141,51 @@ export const clinicService = {
       );
 
       await setDoc(docRef, cleanedUpdateData, { merge: true });
+
+      // Mirror only the safe-to-publish fields that were actually part of
+      // this update into the public profile — a logged-out visitor (the
+      // public site's navbar/footer/about page) reads from there instead
+      // of the real clinic doc.
+      const publicPatch = Object.fromEntries(
+        PUBLIC_PROFILE_FIELDS.filter((key) => updateData[key] !== undefined).map(
+          (key) => [key, updateData[key]],
+        ),
+      );
+
+      if (Object.keys(publicPatch).length > 0) {
+        await setDoc(
+          doc(db, PUBLIC_CLINIC_PROFILE_COLLECTION, id),
+          { ...publicPatch, updatedAt: serverTimestamp() },
+          { merge: true },
+        );
+      }
     } catch (error) {
       console.error("Error updating clinic:", error);
       throw error;
+    }
+  },
+
+  /**
+   * The public, safe-to-show subset of a clinic's profile — readable by
+   * anyone, logged in or not. Use this (never getClinicById) for
+   * public-facing branding (navbar, footer, about page): getClinicById's
+   * underlying doc also holds IRD portal credentials and the clinic's
+   * PAN, so its Firestore rule requires authentication.
+   */
+  async getPublicClinicProfile(
+    id: string,
+  ): Promise<PublicClinicProfile | null> {
+    try {
+      const docRef = doc(db, PUBLIC_CLINIC_PROFILE_COLLECTION, id);
+      const docSnap = await getDoc(docRef);
+
+      if (!docSnap.exists()) return null;
+
+      return docSnap.data() as PublicClinicProfile;
+    } catch (error) {
+      console.error("Error getting public clinic profile:", error);
+
+      return null;
     }
   },
 

@@ -6,6 +6,7 @@ import { addToast } from "@/components/ui/toast";
 import { siteConfig } from "@/config/site";
 import { useAuthContext } from "@/context/AuthContext";
 import { clinicService } from "@/services/clinicService";
+import { PUBLIC_HOMEPAGE_CLINIC_ID } from "@/services/landingPageService";
 import { storage, APPWRITE_BUCKET_ID } from "@/config/appwrite";
 import {
   Dropdown,
@@ -16,7 +17,6 @@ import {
 
 export const Navbar = () => {
   const { currentUser, logout, isLoading } = useAuthContext();
-  const { clinicId } = useAuthContext();
   const [isMenuOpen, setIsMenuOpen] = useState(false);
   const location = useLocation();
 
@@ -42,17 +42,21 @@ export const Navbar = () => {
     setIsMenuOpen(false);
   }, [location.pathname]);
 
-  // Fetch clinic branding
+  // Fetch clinic branding — from the PUBLIC profile mirror (readable with
+  // no login at all), not clinicService.getClinicById (gated behind
+  // authentication since that doc also holds IRD portal credentials and
+  // the clinic's PAN). This used to only run once logged in, so every
+  // anonymous visitor always saw the hardcoded "HSC Laser Hospital"
+  // placeholder above, never the clinic's real configured name/logo.
   useEffect(() => {
-    if (!clinicId) return;
     let cancelled = false;
 
     clinicService
-      .getClinicById(clinicId)
-      .then((clinic) => {
-        if (cancelled || !clinic) return;
-        setClinicName(clinic.name);
-        if (clinic.logo) setClinicLogo(getLogoUrl(clinic.logo));
+      .getPublicClinicProfile(PUBLIC_HOMEPAGE_CLINIC_ID)
+      .then((profile) => {
+        if (cancelled || !profile) return;
+        if (profile.name) setClinicName(profile.name);
+        if (profile.logo) setClinicLogo(getLogoUrl(profile.logo));
       })
       .catch(() => {
         /* silently fall back to defaults */
@@ -61,7 +65,7 @@ export const Navbar = () => {
     return () => {
       cancelled = true;
     };
-  }, [clinicId]);
+  }, []);
 
   const handleLogout = async () => {
     try {

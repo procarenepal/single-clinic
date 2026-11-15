@@ -12,7 +12,7 @@ import {
   assertFails,
 } from "@firebase/rules-unit-testing";
 import {
-  doc, setDoc, updateDoc, deleteDoc, writeBatch, increment, Timestamp,
+  doc, getDoc, setDoc, updateDoc, deleteDoc, writeBatch, increment, Timestamp,
 } from "firebase/firestore";
 
 const env = await initializeTestEnvironment({
@@ -600,6 +600,28 @@ await t("roleNameKeys: plain staff cannot claim a role-name key", () =>
   assertFails(setDoc(doc(as(STAFF), "roleNameKeys", "default__sneaky"), {
     roleId: "x", clinicId: "default", name: "Sneaky", createdAt: now(),
   })));
+
+// ── publicClinicProfile ─────────────────────────────────────────────────────
+// A deliberately public mirror of a few safe clinics fields (see
+// clinicService.updateClinic) — the whole point is that it is readable with
+// NO auth at all, unlike the clinics doc it mirrors.
+const unauth = () => env.unauthenticatedContext().firestore();
+const publicProfile = (over) => ({ name: "HSC Laser Hospital", phone: "+977 985-2030989", email: "x@x.test", ...over });
+
+await t("publicClinicProfile: anyone, even unauthenticated, can read it", async () => {
+  await env.withSecurityRulesDisabled(async (ctx) => {
+    await setDoc(doc(ctx.firestore(), "publicClinicProfile", "default"), publicProfile());
+  });
+  await assertSucceeds(getDoc(doc(unauth(), "publicClinicProfile", "default")));
+});
+await t("publicClinicProfile: clinic-admin of this clinic can write it", () =>
+  assertSucceeds(setDoc(doc(as(ADMIN), "publicClinicProfile", "default"), publicProfile())));
+await t("publicClinicProfile: plain staff cannot write it", () =>
+  assertFails(setDoc(doc(as(STAFF), "publicClinicProfile", "default"), publicProfile())));
+await t("publicClinicProfile: an unauthenticated caller cannot write it", () =>
+  assertFails(setDoc(doc(unauth(), "publicClinicProfile", "default"), publicProfile())));
+await t("publicClinicProfile: staff of a DIFFERENT clinic cannot write this one", () =>
+  assertFails(setDoc(doc(as(OTHER), "publicClinicProfile", "default"), publicProfile())));
 
 await env.cleanup();
 const failed = results.filter((r) => r[0] === "FAIL");

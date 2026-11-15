@@ -1164,6 +1164,27 @@ allow update: if isSuperAdmin() ||
 allow delete: if isSuperAdmin();
 }
 
+// Public Clinic Profile — a deliberately narrow, PUBLICLY-readable mirror
+// of a handful of safe display fields (name/phone/email/address/logo/
+// description) from the clinics document above. The clinics document
+// itself can never be made public as-is since it also holds IRD portal
+// credentials and the clinic's PAN. Kept in sync by
+// clinicService.updateClinic whenever the real clinic doc is saved —
+// nothing else should write to this collection.
+match /publicClinicProfile/{clinicId} {
+function isClinicAdminForClinic() {
+  return isAuthenticated() &&
+         exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+         (get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'clinic-admin' ||
+          get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'clinic-super-admin') &&
+         get(/databases/$(database)/documents/users/$(request.auth.uid)).data.clinicId == clinicId;
+}
+
+allow get, list: if true;
+allow create, update: if isSuperAdmin() || isClinicAdminForClinic();
+allow delete: if isSuperAdmin();
+}
+
 // Branches collection rules
 match /branches/{branchId} {
 // Helper function to check if user belongs to the branch's clinic

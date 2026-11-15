@@ -3,8 +3,8 @@ import { Link } from "react-router-dom";
 
 import { Navbar } from "@/components/navbar";
 import { siteConfig } from "@/config/site";
-import { useAuthContext } from "@/context/AuthContext";
 import { clinicService } from "@/services/clinicService";
+import { PUBLIC_HOMEPAGE_CLINIC_ID } from "@/services/landingPageService";
 import { storage, APPWRITE_BUCKET_ID } from "@/config/appwrite";
 
 export default function DefaultLayout({
@@ -12,7 +12,6 @@ export default function DefaultLayout({
 }: {
   children: React.ReactNode;
 }) {
-  const { clinicId } = useAuthContext();
   const [clinicName, setClinicName] = useState<string>(siteConfig.name);
   const [clinicLogo, setClinicLogo] = useState<string | null>(null);
   const [clinicPhone, setClinicPhone] = useState<string>(siteConfig.links.phone);
@@ -35,31 +34,35 @@ export default function DefaultLayout({
     }
   };
 
-  // Fetch clinic branding — only possible once authenticated (clinicId
-  // known). clinicService.getAllClinics() is deliberately restricted to
-  // super admins (it's a full cross-clinic list), so there's no way to
-  // fetch "the" clinic for an unauthenticated visitor without either
-  // loosening that rule or hardcoding a clinic id — neither is worth it
-  // just for footer branding, which already has sensible siteConfig
-  // defaults for exactly this case.
+  // Fetch clinic branding — from the PUBLIC profile mirror, readable with
+  // no login at all (unlike clinicService.getClinicById, whose underlying
+  // doc also holds IRD portal credentials and the clinic's PAN, so it's
+  // gated behind authentication). This used to only run once a clinicId
+  // was known from an authenticated session, so a logged-out visitor
+  // (everyone this layout's footer/navbar is actually for) always saw the
+  // siteConfig placeholders below, never the clinic's real configured
+  // phone/email/address — stale defaults with no way to notice they'd
+  // drifted from what Settings > Clinic actually has configured.
   useEffect(() => {
-    if (!clinicId) return;
-
     let cancelled = false;
 
     const fetchClinic = async () => {
       try {
-        const clinic = await clinicService.getClinicById(clinicId);
+        const profile = await clinicService.getPublicClinicProfile(
+          PUBLIC_HOMEPAGE_CLINIC_ID,
+        );
 
-        if (cancelled || !clinic) return;
-        setClinicName(clinic.name);
-        if (clinic.logo) setClinicLogo(getLogoUrl(clinic.logo));
-        if (clinic.phone) setClinicPhone(clinic.phone);
-        if (clinic.email) setClinicEmail(clinic.email);
-        const parts = [clinic.address, clinic.city, clinic.state, clinic.country].filter(Boolean);
+        if (cancelled || !profile) return;
+        if (profile.name) setClinicName(profile.name);
+        if (profile.logo) setClinicLogo(getLogoUrl(profile.logo));
+        if (profile.phone) setClinicPhone(profile.phone);
+        if (profile.email) setClinicEmail(profile.email);
+        const parts = [profile.address, profile.city, profile.state, profile.country].filter(
+          Boolean,
+        );
 
         if (parts.length > 0) setClinicAddress(parts.join(", "));
-        if (clinic.description) setClinicDescription(clinic.description);
+        if (profile.description) setClinicDescription(profile.description);
       } catch {
         /* silently fall back to defaults */
       }
@@ -70,7 +73,7 @@ export default function DefaultLayout({
     return () => {
       cancelled = true;
     };
-  }, [clinicId]);
+  }, []);
 
   return (
     <div className="landing-shell relative flex flex-col min-h-screen bg-[rgb(var(--color-bg))] font-sans text-[rgb(var(--color-text))] transition-colors duration-300">
