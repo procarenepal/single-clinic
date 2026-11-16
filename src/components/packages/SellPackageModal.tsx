@@ -175,6 +175,7 @@ export default function SellPackageModal({
       id: string;
       name: string;
       kind: "doctor" | "expert";
+      defaultCommission?: number;
     } | null = null;
 
     if (startSessionInstantly) {
@@ -199,7 +200,17 @@ export default function SellPackageModal({
 
         return;
       }
-      sessionClinician = { id: person.id, name: person.name, kind };
+      // defaultCommission must come along — ensureSessionLine's commission
+      // resolver falls back to clinician.defaultCommission whenever the
+      // package itself names no rate of its own, and a missing field here
+      // reads identically to "this clinician has no rate configured",
+      // silently zeroing the session's commission with no visible symptom.
+      sessionClinician = {
+        id: person.id,
+        name: person.name,
+        kind,
+        defaultCommission: person.defaultCommission,
+      };
     }
 
     try {
