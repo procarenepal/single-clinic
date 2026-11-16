@@ -205,6 +205,11 @@ const EditPrescriptionPage = lazy(
 // Lazy load inventory page
 const AdminLogsPage = lazy(() => import("@/pages/admin/logs/index"));
 const BillingHelpPage = lazy(() => import("@/pages/dashboard/billing-help/index"));
+// One-time admin utility, deliberately not in the sidebar nav — see the
+// file's own doc comment. Delete this import + its route once used.
+const FixMissingCreditNotePage = lazy(
+  () => import("@/pages/dashboard/admin-tools/fix-missing-credit-note"),
+);
 const InventoryPage = lazy(() => import("@/pages/dashboard/inventory"));
 const CommunicationPage = lazy(
   () => import("@/pages/dashboard/communication/index"),
@@ -774,6 +779,10 @@ export default function App() {
                           <Route
                             element={<BillingHelpPage />}
                             path="billing-help"
+                          />
+                          <Route
+                            element={<FixMissingCreditNotePage />}
+                            path="admin-tools/fix-missing-credit-note"
                           />
                           <Route element={<ProfilePage />} path="profile" />
                           <Route
