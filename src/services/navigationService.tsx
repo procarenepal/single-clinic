@@ -74,6 +74,7 @@ class NavigationService {
       "Text Editor",
       "Settings",
       "Audit Logs",
+      "Billing Help",
     ];
 
     if (CORE.includes(title)) return "MAIN";
@@ -166,6 +167,17 @@ class NavigationService {
         title: "Inventory",
         href: "/dashboard/inventory",
         icon: <Icons.IoCubeOutline className="w-5 h-5" />,
+        children: [],
+      },
+      // IRD's Electronic Billing Procedure requires this user manual
+      // "embedded within the software" — it existed as a page (reachable
+      // only via a small link buried in Settings > Clinic) but had no
+      // direct sidebar entry, so "embedded" wasn't actually demonstrable
+      // by clicking through the app's own navigation.
+      {
+        title: "Billing Help",
+        href: "/dashboard/billing-help",
+        icon: <Icons.IoHelpCircleOutline className="w-5 h-5" />,
         children: [],
       },
     ];
@@ -273,6 +285,7 @@ class NavigationService {
       "Inventory",
       "Text Editor",
       "Settings",
+      "Billing Help",
       "Enquiry Management",
       "Enquiries",
     ];
