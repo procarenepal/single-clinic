@@ -2114,7 +2114,24 @@ export const appointmentBillingService = {
           querySnapshot = await getDocs(q);
         }
 
-        // 2. Fallback: if not found by billingId or consultationBillingId (legacy/external creation), try patientId & status = completed
+        // 2. Fallback: if not found by billingId or consultationBillingId
+        // (legacy/external creation, or an ad-hoc invoice never linked to
+        // one specific visit — e.g. Create Invoice), try patientId &
+        // status = completed. "Any completed appointment for this
+        // patient" can match several unrelated past visits, not just the
+        // one this invoice happens to be for — stamping every match
+        // "paid" silently corrupted other visits' own charge status the
+        // moment a patient had more than one completed appointment on
+        // record. Confirmed on live data: one payment against an
+        // unlinked invoice stamped "paid" onto 3 separate visits for the
+        // same patient at once, one of them still carrying its own real,
+        // never-billed pending items that have sat silently unbilled
+        // ever since. An ambiguous match is exactly the case where
+        // guessing is unsafe, so only an EXACT SINGLE match is trusted —
+        // multiple candidates skip the update entirely rather than
+        // picking one (or all) at random.
+        let fallbackDocs = querySnapshot.docs;
+
         if (querySnapshot.empty) {
           q = query(
             appointmentsRef,
@@ -2122,11 +2139,20 @@ export const appointmentBillingService = {
             where("patientId", "==", billing.patientId),
             where("status", "==", "completed"),
           );
-          querySnapshot = await getDocs(q);
+          const fallbackSnapshot = await getDocs(q);
+
+          if (fallbackSnapshot.docs.length > 1) {
+            console.warn(
+              `recordPayment: ${fallbackSnapshot.docs.length} completed appointments match patient ${billing.patientId} with no billingId/consultationBillingId link for billing ${id} — skipping the appointment-status update rather than guessing which one this invoice belongs to.`,
+            );
+            fallbackDocs = [];
+          } else {
+            fallbackDocs = fallbackSnapshot.docs;
+          }
         }
 
-        if (!querySnapshot.empty) {
-          const updatePromises = querySnapshot.docs.map((docSnap) => {
+        if (fallbackDocs.length > 0) {
+          const updatePromises = fallbackDocs.map((docSnap) => {
             const apptDocRef = doc(db, "appointments", docSnap.id);
             const apptData = docSnap.data();
 
