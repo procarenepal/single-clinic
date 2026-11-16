@@ -121,8 +121,8 @@ export default function BillingHelpPage() {
           <section>
             <h3 className="font-semibold mb-1">7. Support</h3>
             <p>
-              For questions about IRD sync failures, credentials, or this manual,
-              contact your clinic administrator or ProCare support.
+              For questions about IRD sync failures, credentials, or this
+              manual, contact your clinic administrator.
             </p>
           </section>
         </CardBody>

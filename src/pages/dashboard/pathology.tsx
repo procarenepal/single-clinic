@@ -2314,7 +2314,7 @@ export default function PathologyPage() {
             <div class="footer-section">
               <div class="signature-block">
                 <div>
-                  <p class="meta-text">Report generated via ProCare Platform</p>
+                  <p class="meta-text">Report generated electronically</p>
                   <p class="meta-text">Generated on: ${new Date().toLocaleString()}</p>
                 </div>
                 <div class="technician-info">

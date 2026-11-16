@@ -198,7 +198,7 @@ export default function ProfilePage() {
         if (clinic) setClinicName(clinic.name);
       });
     } else if (isSystemOwner()) {
-      setClinicName("ProCare Administration");
+      setClinicName("System Administration");
     }
   }, [userData?.clinicId]);
 

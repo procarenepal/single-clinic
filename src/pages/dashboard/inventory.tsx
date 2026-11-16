@@ -3132,7 +3132,7 @@ export default function InventoryPage() {
               End of Receipt
             </p>
             <p className="text-[10px] text-gray-400 mt-2">
-              Generated automatically by ProCare Clinical System
+              Generated automatically
             </p>
           </div>
         </div>

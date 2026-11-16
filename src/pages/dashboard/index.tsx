@@ -1807,9 +1807,9 @@ export default function DashboardIndexPage() {
                 A New Premium Experience
               </p>
               <p className="text-text-muted text-[13.5px] leading-relaxed">
-                Welcome to ProCare v2.0. We've introduced glassmorphism,
-                staggered entrance animations, and a new "Floating" navigation
-                to make your workflow feel faster and more premium.
+                We've introduced glassmorphism, staggered entrance
+                animations, and a new "Floating" navigation to make your
+                workflow feel faster and more premium.
               </p>
             </div>
             <div className="flex justify-end px-6 py-4 border-t border-border-base bg-surface-2/50">

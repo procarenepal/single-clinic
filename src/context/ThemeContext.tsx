@@ -46,7 +46,7 @@ const themes: Record<ThemeVariant, ThemeConfig> = {
   light: {
     id: "light",
     name: "Clarity Light",
-    description: "Modern ProCare Blue interface",
+    description: "Modern clinic-blue interface",
     isNew: true,
     colors: {
       primary: "teal-700",
