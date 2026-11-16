@@ -312,10 +312,18 @@ export default function PatientWalletTab({ patient }: { patient: Patient }) {
         pkg.totalSessions - pkg.usedSessions,
         0,
       );
-      const suggested =
+      // Must match refundUnusedSessions's own cap EXACTLY (same per-session
+      // rounding, then multiply) — rounding the per-session value first and
+      // then multiplying is NOT the same as multiplying first and rounding
+      // once at the end (e.g. walletCreditAmount 50000 over 6 sessions:
+      // round(50000/6)*3 = 8333*3 = 24999, but round(50000*3/6) = 25000).
+      // Suggesting the latter pre-filled a refund amount the very next
+      // submit would reject as exceeding the server-enforced cap.
+      const sessionCost =
         pkg.totalSessions > 0
-          ? Math.round((unusedSessions * walletCreditAmount) / pkg.totalSessions)
+          ? Math.round(walletCreditAmount / pkg.totalSessions)
           : 0;
+      const suggested = sessionCost * unusedSessions;
 
       setRefundAmount(String(suggested));
     } catch (error) {
