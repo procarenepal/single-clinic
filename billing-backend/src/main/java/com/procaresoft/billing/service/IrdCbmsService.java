@@ -309,12 +309,24 @@ public class IrdCbmsService {
         return ENVIRONMENT_ENDPOINTS.getOrDefault(config.getIrdEnvironment(), "mock");
     }
 
-    private Map<String, Object> buildPayload(Invoice invoice, ClinicIrdConfig config, String fiscalYear, boolean isReturn) {
+    static Map<String, Object> buildPayload(Invoice invoice, ClinicIrdConfig config, String fiscalYear, boolean isReturn) {
         Map<String, Object> payload = new HashMap<>();
         payload.put("username", config.getIrdApiUsername());
         payload.put("password", config.getIrdApiPassword());
         payload.put("seller_pan", config.getSellerPan());
-        payload.put("buyer_pan", invoice.getBuyerPan() != null ? invoice.getBuyerPan() : "");
+        // IRD's /api/billreturn (credit notes) deserializes this field into
+        // a nullable decimal, and an empty string is not a valid decimal —
+        // confirmed live, every credit note this clinic has filed so far
+        // 400'd on exactly this field ("The JSON value could not be
+        // converted to System.Nullable`1[System.Decimal]"). /api/bill
+        // (regular invoices) tolerates "" fine — most of this clinic's own
+        // synced invoices have a blank buyer_pan too, confirmed in MySQL —
+        // so the two CBMS endpoints evidently type this field differently
+        // on IRD's side, not something specific to our data. Sending null
+        // instead of "" for a buyer with no PAN satisfies both.
+        payload.put("buyer_pan",
+                (invoice.getBuyerPan() != null && !invoice.getBuyerPan().isBlank())
+                        ? invoice.getBuyerPan() : null);
         payload.put("buyer_name", invoice.getBuyerName() != null ? invoice.getBuyerName() : "Cash Sales");
         payload.put("fiscal_year", fiscalYear);
         payload.put("invoice_number", invoice.getInvoiceNumber());
