@@ -90,6 +90,8 @@ export default function StockTab({
     location: "",
     batchNumber: "",
     expiryDate: "",
+    costPrice: "",
+    salePrice: "",
   });
 
   const [transactionFormData, setTransactionFormData] = useState({
@@ -97,6 +99,11 @@ export default function StockTab({
     type: "purchase" as StockTransaction["type"],
     quantity: "",
     unitPrice: "",
+    /** Cost (purchase) and sale (MRP) price for a "purchase" transaction —
+     * each batch keeps its own, so restocking at a new rate doesn't
+     * silently overwrite an older batch's price (the multi-price bug). */
+    costPrice: "",
+    salePrice: "",
     batchNumber: "",
     expiryDate: "",
     reason: "",
@@ -208,6 +215,8 @@ export default function StockTab({
         location: stockItem.location || "",
         batchNumber: stockItem.batchNumber || "",
         expiryDate: expStr,
+        costPrice: stockItem.costPrice?.toString() || "",
+        salePrice: stockItem.salePrice?.toString() || "",
       });
     } else {
       setCurrentStockItem(null);
@@ -220,6 +229,8 @@ export default function StockTab({
         location: "",
         batchNumber: "",
         expiryDate: "",
+        costPrice: "",
+        salePrice: "",
       });
     }
     setIsStockModalOpen(true);
@@ -231,6 +242,8 @@ export default function StockTab({
       type: "purchase",
       quantity: "",
       unitPrice: "",
+      costPrice: "",
+      salePrice: "",
       batchNumber: "",
       expiryDate: "",
       reason: "",
@@ -274,6 +287,8 @@ export default function StockTab({
       type: "expired",
       quantity: String(item.currentStock),
       unitPrice: "",
+      costPrice: "",
+      salePrice: "",
       batchNumber: item.batchNumber || "",
       expiryDate: expStr,
       reason: "",
@@ -325,6 +340,12 @@ export default function StockTab({
           : undefined,
         reorderLevel: parseInt(stockFormData.reorderLevel),
         location: stockFormData.location || undefined,
+        costPrice: stockFormData.costPrice
+          ? parseFloat(stockFormData.costPrice)
+          : undefined,
+        salePrice: stockFormData.salePrice
+          ? parseFloat(stockFormData.salePrice)
+          : undefined,
       };
       const batchNumber = stockFormData.batchNumber || "DEFAULT";
 
@@ -421,44 +442,85 @@ export default function StockTab({
 
     setIsLoading(true);
     try {
-      // Prefer the exact batch the action was opened for (Write Off always
-      // sets this); only fall back to the ambiguous "first batch for this
-      // medicine" lookup for an ad-hoc manual entry with no batch context.
-      const stockItem = transactionFormData.stockItemId
-        ? stockItems.find((item) => item.id === transactionFormData.stockItemId)
-        : stockItems.find(
-            (item) => item.medicineId === transactionFormData.medicineId,
-          );
       const quantity = parseInt(transactionFormData.quantity);
 
-      const transactionData = {
-        medicineId: transactionFormData.medicineId,
-        branchId: branchScopeId || "",
-        type: transactionFormData.type,
-        quantity: quantity,
-        unitPrice: transactionFormData.unitPrice
-          ? parseFloat(transactionFormData.unitPrice)
-          : undefined,
-        totalAmount: transactionFormData.unitPrice
-          ? parseFloat(transactionFormData.unitPrice) * quantity
-          : undefined,
-        batchNumber: transactionFormData.batchNumber || undefined,
-        expiryDate: transactionFormData.expiryDate
-          ? parseLocalDate(transactionFormData.expiryDate)
-          : undefined,
-        reason: transactionFormData.reason || undefined,
-        invoiceNumber: transactionFormData.invoiceNumber || undefined,
-        clinicId,
-        createdBy: userData.id,
-      };
+      if (transactionFormData.type === "purchase") {
+        // Route purchases through the batch-keyed refill path instead of
+        // recordStockTransaction: that function only ever bumped
+        // currentStock on whichever batch happened to be found first,
+        // never touching costPrice/salePrice — so restocking at a new
+        // rate silently kept the old batch's stale price (the client's
+        // "multi price management" report). Matching on batchNumber here
+        // means a genuinely new batch number creates its own priced
+        // batch, and re-using the same batch number intentionally
+        // updates that one batch's price.
+        const batchNumber = transactionFormData.batchNumber || "DEFAULT";
 
-      // Atomic: re-reads the stock doc inside a transaction instead of
-      // computing newStock from already-loaded, potentially stale state.
-      await medicineService.recordStockTransaction(
-        stockItem?.id || null,
-        transactionData,
-        true,
-      );
+        await medicineService.refillBatchStock({
+          medicineId: transactionFormData.medicineId,
+          batchNumber,
+          clinicId,
+          branchId: branchScopeId || "",
+          isAdd: true,
+          regularQty: quantity,
+          schemeQty: 0,
+          updatedBy: userData.id,
+          expiryDate: transactionFormData.expiryDate
+            ? parseLocalDate(transactionFormData.expiryDate)
+            : undefined,
+          costPrice: transactionFormData.costPrice
+            ? parseFloat(transactionFormData.costPrice)
+            : undefined,
+          salePrice: transactionFormData.salePrice
+            ? parseFloat(transactionFormData.salePrice)
+            : undefined,
+          unitPrice: transactionFormData.costPrice
+            ? parseFloat(transactionFormData.costPrice)
+            : undefined,
+          invoiceNumber: transactionFormData.invoiceNumber || undefined,
+        });
+      } else {
+        // Prefer the exact batch the action was opened for (Write Off
+        // always sets this); only fall back to the ambiguous "first batch
+        // for this medicine" lookup for an ad-hoc manual entry with no
+        // batch context.
+        const stockItem = transactionFormData.stockItemId
+          ? stockItems.find(
+              (item) => item.id === transactionFormData.stockItemId,
+            )
+          : stockItems.find(
+              (item) => item.medicineId === transactionFormData.medicineId,
+            );
+
+        const transactionData = {
+          medicineId: transactionFormData.medicineId,
+          branchId: branchScopeId || "",
+          type: transactionFormData.type,
+          quantity: quantity,
+          unitPrice: transactionFormData.unitPrice
+            ? parseFloat(transactionFormData.unitPrice)
+            : undefined,
+          totalAmount: transactionFormData.unitPrice
+            ? parseFloat(transactionFormData.unitPrice) * quantity
+            : undefined,
+          batchNumber: transactionFormData.batchNumber || undefined,
+          expiryDate: transactionFormData.expiryDate
+            ? parseLocalDate(transactionFormData.expiryDate)
+            : undefined,
+          reason: transactionFormData.reason || undefined,
+          invoiceNumber: transactionFormData.invoiceNumber || undefined,
+          clinicId,
+          createdBy: userData.id,
+        };
+
+        // Atomic: re-reads the stock doc inside a transaction instead of
+        // computing newStock from already-loaded, potentially stale state.
+        await medicineService.recordStockTransaction(
+          stockItem?.id || null,
+          transactionData,
+          true,
+        );
+      }
 
       addToast({
         title: "Success",
@@ -1227,6 +1289,50 @@ export default function StockTab({
                     onChange={handleStockChange}
                   />
                 </div>
+
+                <div>
+                  <label className="text-sm font-medium text-default-700 mb-1.5 block">
+                    Cost Price (NPR)
+                  </label>
+                  <Input
+                    description="Purchase price for this specific batch."
+                    name="costPrice"
+                    placeholder="Enter cost price"
+                    startContent={
+                      <div className="pointer-events-none flex items-center">
+                        <span className="text-default-400 text-small">
+                          NPR
+                        </span>
+                      </div>
+                    }
+                    type="number"
+                    value={stockFormData.costPrice}
+                    variant="bordered"
+                    onChange={handleStockChange}
+                  />
+                </div>
+
+                <div>
+                  <label className="text-sm font-medium text-default-700 mb-1.5 block">
+                    Sale Price / MRP (NPR)
+                  </label>
+                  <Input
+                    description="Selling price for this specific batch."
+                    name="salePrice"
+                    placeholder="Enter sale price"
+                    startContent={
+                      <div className="pointer-events-none flex items-center">
+                        <span className="text-default-400 text-small">
+                          NPR
+                        </span>
+                      </div>
+                    }
+                    type="number"
+                    value={stockFormData.salePrice}
+                    variant="bordered"
+                    onChange={handleStockChange}
+                  />
+                </div>
               </div>
 
               <div>
@@ -1334,34 +1440,86 @@ export default function StockTab({
                   />
                 </div>
 
-                {clinicSettings?.sellsMedicines && (
-                  <div>
-                    <label className="text-sm font-medium text-default-700 mb-1.5 block">
-                      Unit Price (NPR)
-                    </label>
-                    <Input
-                      name="unitPrice"
-                      placeholder="Enter unit price"
-                      startContent={
-                        <div className="pointer-events-none flex items-center">
-                          <span className="text-default-400 text-small">
-                            NPR
-                          </span>
-                        </div>
-                      }
-                      type="number"
-                      value={transactionFormData.unitPrice}
-                      variant="bordered"
-                      onChange={(e) => handleTransactionChange(e as any)}
-                    />
-                  </div>
-                )}
+                {clinicSettings?.sellsMedicines &&
+                  (transactionFormData.type === "purchase" ? (
+                    <>
+                      <div>
+                        <label className="text-sm font-medium text-default-700 mb-1.5 block">
+                          Cost Price (NPR)
+                        </label>
+                        <Input
+                          description="Purchase price for this batch — separate from older batches of the same medicine."
+                          name="costPrice"
+                          placeholder="Enter cost price"
+                          startContent={
+                            <div className="pointer-events-none flex items-center">
+                              <span className="text-default-400 text-small">
+                                NPR
+                              </span>
+                            </div>
+                          }
+                          type="number"
+                          value={transactionFormData.costPrice}
+                          variant="bordered"
+                          onChange={(e) => handleTransactionChange(e as any)}
+                        />
+                      </div>
+
+                      <div>
+                        <label className="text-sm font-medium text-default-700 mb-1.5 block">
+                          Sale Price / MRP (NPR)
+                        </label>
+                        <Input
+                          description="Selling price for this batch."
+                          name="salePrice"
+                          placeholder="Enter sale price"
+                          startContent={
+                            <div className="pointer-events-none flex items-center">
+                              <span className="text-default-400 text-small">
+                                NPR
+                              </span>
+                            </div>
+                          }
+                          type="number"
+                          value={transactionFormData.salePrice}
+                          variant="bordered"
+                          onChange={(e) => handleTransactionChange(e as any)}
+                        />
+                      </div>
+                    </>
+                  ) : (
+                    <div>
+                      <label className="text-sm font-medium text-default-700 mb-1.5 block">
+                        Unit Price (NPR)
+                      </label>
+                      <Input
+                        name="unitPrice"
+                        placeholder="Enter unit price"
+                        startContent={
+                          <div className="pointer-events-none flex items-center">
+                            <span className="text-default-400 text-small">
+                              NPR
+                            </span>
+                          </div>
+                        }
+                        type="number"
+                        value={transactionFormData.unitPrice}
+                        variant="bordered"
+                        onChange={(e) => handleTransactionChange(e as any)}
+                      />
+                    </div>
+                  ))}
 
                 <div>
                   <label className="text-sm font-medium text-default-700 mb-1.5 block">
                     Batch Number
                   </label>
                   <Input
+                    description={
+                      transactionFormData.type === "purchase"
+                        ? "Buying at a different price? Use a new batch number so this lot keeps its own price instead of overwriting an older batch's."
+                        : undefined
+                    }
                     name="batchNumber"
                     placeholder="Enter batch number"
                     value={transactionFormData.batchNumber}
