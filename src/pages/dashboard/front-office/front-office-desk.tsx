@@ -6686,6 +6686,12 @@ export default function FrontOfficeDesk() {
   };
 
   const settleSheetConfirm = async () => {
+    // Every other money-moving handler in this file guards against a
+    // double-click this way (see handleQuickIntakeSubmit, handleSaveProcedure)
+    // — this one didn't, and its own unused-visit-credit refund
+    // (walletService.refundFunds) has no idempotency protection of its own,
+    // so two concurrent invocations could double-credit a patient's wallet.
+    if (settleSaving) return;
     if (!settleSheet) return;
     const {
       appt,

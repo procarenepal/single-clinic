@@ -1713,7 +1713,7 @@ export const medicineService = {
 
       // Also create a ledger entry for this purchase
       try {
-        await this.createSupplierLedgerEntry({
+        const ledgerEntryId = await this.createSupplierLedgerEntry({
           supplierId: recordData.supplierId,
           supplierName: recordData.supplierName,
           billNumber: recordData.billNumber,
@@ -1729,6 +1729,10 @@ export const medicineService = {
           branchId: recordData.branchId,
           createdBy: recordData.createdBy,
         });
+
+        // Linked back so a later edit or delete of this record can keep
+        // the ledger entry in sync instead of leaving it to drift.
+        await updateDoc(docRef, { ledgerEntryId });
       } catch (ledgerError) {
         console.error(
           "Error creating ledger entry for purchase record:",
@@ -1794,6 +1798,52 @@ export const medicineService = {
         ...this.stripUndefined(updateData),
         updatedAt: new Date(),
       });
+
+      // This record's own ledger debit entry was never kept in sync on
+      // edit — changing the Total Amount here left the ledger carrying the
+      // original figure forever, permanently misstating what's owed.
+      if (
+        updateData.totalAmount !== undefined ||
+        updateData.purchaseDate !== undefined ||
+        updateData.billNumber !== undefined ||
+        updateData.notes !== undefined
+      ) {
+        try {
+          const existingSnap = await getDoc(docRef);
+          const ledgerEntryId = existingSnap.exists()
+            ? (existingSnap.data() as SupplierPurchaseRecord).ledgerEntryId
+            : undefined;
+
+          if (ledgerEntryId) {
+            const ledgerUpdate: Partial<SupplierLedgerEntry> = {};
+
+            if (updateData.totalAmount !== undefined) {
+              ledgerUpdate.debitAmount = updateData.totalAmount;
+            }
+            if (updateData.purchaseDate !== undefined) {
+              ledgerUpdate.transactionDate = updateData.purchaseDate;
+            }
+            if (updateData.billNumber !== undefined) {
+              ledgerUpdate.billNumber = updateData.billNumber;
+            }
+            if (updateData.notes !== undefined) {
+              ledgerUpdate.notes = updateData.notes;
+            }
+            await this.updateSupplierLedgerEntry(ledgerEntryId, ledgerUpdate);
+          }
+        } catch (ledgerError) {
+          // The purchase record itself is already saved and real; the
+          // ledger just drifted out of sync with it — surfaced to the
+          // caller to warn the user, not silently swallowed.
+          console.error(
+            "Error syncing purchase record edit to its ledger entry:",
+            ledgerError,
+          );
+          throw new Error(
+            "The purchase record was updated, but its supplier ledger entry could not be kept in sync. Check the Supplier Ledger manually.",
+          );
+        }
+      }
     } catch (error) {
       console.error("Error updating purchase record:", error);
       throw error;
@@ -1803,8 +1853,29 @@ export const medicineService = {
   async deleteSupplierPurchaseRecord(id: string): Promise<void> {
     try {
       const docRef = doc(db, PURCHASE_RECORDS_COLLECTION, id);
+      const existingSnap = await getDoc(docRef);
+      const ledgerEntryId = existingSnap.exists()
+        ? (existingSnap.data() as SupplierPurchaseRecord).ledgerEntryId
+        : undefined;
 
       await deleteDoc(docRef);
+
+      // Without this, deleting a duplicate/mistaken purchase record left
+      // its ledger debit entry behind forever — a phantom charge
+      // permanently overstating what's owed to that supplier.
+      if (ledgerEntryId) {
+        try {
+          await this.deleteSupplierLedgerEntry(ledgerEntryId);
+        } catch (ledgerError) {
+          console.error(
+            "Error deleting the ledger entry for a removed purchase record:",
+            ledgerError,
+          );
+          throw new Error(
+            "The purchase record was deleted, but its supplier ledger entry could not be removed. Check the Supplier Ledger manually.",
+          );
+        }
+      }
     } catch (error) {
       console.error("Error deleting purchase record:", error);
       throw error;

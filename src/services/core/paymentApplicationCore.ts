@@ -32,6 +32,8 @@ export interface PayableInvoice {
   mainDiscountAmount?: number | null;
   paymentStatus?: PaymentStatus | string | null;
   paymentHistory?: PaymentEventLike[] | null;
+  /** A cancelled invoice must never accept a payment — see InvoiceCancelledError. */
+  status?: string | null;
 }
 
 export interface PaymentEventLike {
@@ -100,6 +102,13 @@ export class AlreadyPaidError extends Error {
   }
 }
 
+export class InvoiceCancelledError extends Error {
+  constructor() {
+    super("This invoice has been cancelled and can no longer be paid.");
+    this.name = "InvoiceCancelledError";
+  }
+}
+
 const round2 = (n: number) => Math.round(n * 100) / 100;
 
 const asStatus = (s: unknown): PaymentStatus =>
@@ -114,6 +123,10 @@ export function applyPayment(
   current: PayableInvoice,
   input: PaymentInput,
 ): AppliedPayment {
+  if (current.status === "cancelled") {
+    throw new InvoiceCancelledError();
+  }
+
   const previousStatus = asStatus(current.paymentStatus);
 
   if (previousStatus === "paid" && input.amount > 0) {

@@ -2479,6 +2479,7 @@ export default function AppointmentBillingPage() {
                                   ) : null}
                                   {!b.irdSynced &&
                                   b.status !== "finalized" &&
+                                  b.status !== "cancelled" &&
                                   !b.isCreditNote ? (
                                     <DropdownItem
                                       startContent={<IoPencilOutline />}
@@ -2491,7 +2492,8 @@ export default function AppointmentBillingPage() {
                                       Edit
                                     </DropdownItem>
                                   ) : null}
-                                  {b.paymentStatus !== "paid" ? (
+                                  {b.paymentStatus !== "paid" &&
+                                  b.status !== "cancelled" ? (
                                     <DropdownItem
                                       startContent={<IoCash />}
                                       onPress={() => {

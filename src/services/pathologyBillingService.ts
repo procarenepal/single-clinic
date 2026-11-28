@@ -579,7 +579,13 @@ export const pathologyBillingService = {
       discountAmount: billingData.discountAmount,
       paymentMethod: billingData.paymentMethod,
       irdEnabled: Boolean(clinic?.irdEnabled),
-      fiscalYear: getNepaliFiscalYear(new Date()),
+      // A credit note belongs to the fiscal year of the invoice it
+      // reverses, not to today (see creditNoteDocumentTail) — this field
+      // carries that original date through for exactly that case; a
+      // regular invoice has none, so this falls back to now.
+      fiscalYear: getNepaliFiscalYear(
+        (billingData as any).originalInvoiceDateForFiscalYear || new Date(),
+      ),
       // Credit notes/sales returns must route to IRD's /api/billreturn, not /api/bill.
       isReturn: isCreditNote,
       refInvoiceNumber: (billingData as any).linkedInvoiceNumber,
@@ -715,8 +721,10 @@ export const pathologyBillingService = {
         // billing does not, since appointment's payment flow never reaches
         // "paid" as a terminal status the same way. Preserved exactly via
         // extraLockedStatuses rather than folding the two domains' rules
-        // together.
-        const isFinalized = isRecordLocked(existingData, ["paid"]);
+        // together. "cancelled" is locked for the same reason appointment
+        // billing locks it: a voided invoice must never accept an edit to
+        // its items/totals.
+        const isFinalized = isRecordLocked(existingData, ["paid", "cancelled"]);
 
         // What may change on a locked invoice is defined once, on
         // PATHOLOGY_LOCK_GUARD, and shared with recordPayment's transaction.

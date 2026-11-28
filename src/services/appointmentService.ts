@@ -135,47 +135,10 @@ export const appointmentService = {
         appointmentData.doctorId && appointmentData.doctorId !== "unassigned"
           ? appointmentData.doctorId
           : appointmentData.assignedExpertId;
-
-      if (clinicianId && appointmentData.appointmentDate && appointmentData.startTime) {
-        const dayStart = new Date(appointmentData.appointmentDate);
-
-        dayStart.setHours(0, 0, 0, 0);
-        const dayEnd = new Date(dayStart);
-
-        dayEnd.setDate(dayEnd.getDate() + 1);
-
-        const conflictQuery = query(
-          appointmentsCollection,
-          // Without the clinicId predicate this list is unauthorised for every
-          // non-admin, so the double-booking guard threw and took appointment
-          // creation down with it — and receptionists are precisely the role
-          // that books appointments. clinic-admin was unaffected because the
-          // rule short-circuits it as a super admin.
-          where("clinicId", "==", resolveClinicId(appointmentData.clinicId)),
-          where(
-            appointmentData.doctorId && appointmentData.doctorId !== "unassigned"
-              ? "doctorId"
-              : "assignedExpertId",
-            "==",
-            clinicianId,
-          ),
-          where("startTime", "==", appointmentData.startTime),
-          where("appointmentDate", ">=", Timestamp.fromDate(dayStart)),
-          where("appointmentDate", "<", Timestamp.fromDate(dayEnd)),
-        );
-        const conflictSnap = await getDocs(conflictQuery);
-        const activeConflict = conflictSnap.docs.find((d) => {
-          const status = d.data().status;
-
-          return status !== "cancelled" && status !== "no-show";
-        });
-
-        if (activeConflict) {
-          throw new Error(
-            "This clinician already has an appointment booked at this exact date and time. Please choose a different slot.",
-          );
-        }
-      }
+      const clinicianField =
+        appointmentData.doctorId && appointmentData.doctorId !== "unassigned"
+          ? "doctorId"
+          : "assignedExpertId";
 
       // Prepare data for Firestore and filter out undefined values
       const firestoreData: any = {
@@ -254,7 +217,68 @@ export const appointmentService = {
         firestoreData.patientPackageId = appointmentData.patientPackageId;
       }
 
-      const docRef = await addDoc(appointmentsCollection, firestoreData);
+      // The conflict check used to be a plain query followed by a separate
+      // addDoc — two receptionists booking the same clinician into the same
+      // exact slot within that window could both read "no conflict" and
+      // both create an appointment. A deterministic "slot lock" document
+      // (one per clinicId+clinician+date+time) makes two concurrent
+      // attempts for the SAME slot contend on the SAME document inside a
+      // transaction instead: Firestore resolves that race itself, and the
+      // loser re-reads the lock (and the appointment it now points to) and
+      // refuses. A lock pointing at a cancelled/no-show appointment is
+      // treated as free — re-checked live inside the transaction, not
+      // assumed from the lock's mere existence — so a freed slot can be
+      // rebooked without any extra cleanup on cancel.
+      let docRef: { id: string };
+
+      if (clinicianId && appointmentData.appointmentDate && appointmentData.startTime) {
+        const newApptRef = doc(appointmentsCollection);
+        const resolvedClinicId = resolveClinicId(appointmentData.clinicId);
+        const d = appointmentData.appointmentDate;
+        const dateKey = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+        const safeTime = String(appointmentData.startTime).replace(/[^A-Za-z0-9]/g, "_");
+        const slotLockRef = doc(
+          db,
+          "appointmentSlotLocks",
+          `${resolvedClinicId}_${clinicianId}_${dateKey}_${safeTime}`,
+        );
+
+        await runTransaction(db, async (transaction) => {
+          const lockSnap = await transaction.get(slotLockRef);
+
+          if (lockSnap.exists()) {
+            const lockedApptId = lockSnap.data().appointmentId as string;
+            const lockedApptSnap = await transaction.get(
+              doc(db, "appointments", lockedApptId),
+            );
+            const status = lockedApptSnap.exists()
+              ? lockedApptSnap.data().status
+              : undefined;
+
+            if (
+              lockedApptSnap.exists() &&
+              status !== "cancelled" &&
+              status !== "no-show"
+            ) {
+              throw new Error(
+                "This clinician already has an appointment booked at this exact date and time. Please choose a different slot.",
+              );
+            }
+          }
+
+          transaction.set(newApptRef, firestoreData);
+          transaction.set(slotLockRef, {
+            appointmentId: newApptRef.id,
+            clinicId: resolvedClinicId,
+            clinicianId,
+            clinicianField,
+            updatedAt: Timestamp.now(),
+          });
+        });
+        docRef = newApptRef;
+      } else {
+        docRef = await addDoc(appointmentsCollection, firestoreData);
+      }
 
       if (appointmentData.clinicId) {
         cacheService.invalidateClinicAppointments(appointmentData.clinicId);

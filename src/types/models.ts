@@ -1235,6 +1235,11 @@ export interface SupplierPurchaseRecord {
   createdBy: string;
   createdAt: Date;
   updatedAt: Date;
+  /** The matching debit entry this record created in the supplier ledger,
+   * so editing or deleting this record can keep that entry in sync instead
+   * of leaving the ledger permanently out of step. Absent on records
+   * created before this existed, or when the ledger write itself failed. */
+  ledgerEntryId?: string;
 }
 
 export interface SupplierPayment {

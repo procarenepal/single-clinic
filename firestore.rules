@@ -1680,6 +1680,40 @@ match /appointments {
   allow list: if isAuthenticated() && (isSuperAdmin() || belongsToAnyClinic());
 }
 
+// One document per clinician+date+time slot, keyed deterministically so two
+// concurrent createAppointment calls for the SAME slot contend on the SAME
+// document inside a transaction instead of both independently passing a
+// plain query-then-write check (see appointmentService.createAppointment).
+// Holds only a pointer (appointmentId) to whichever appointment currently
+// claims the slot — never financial or clinical data.
+match /appointmentSlotLocks/{lockId} {
+  function belongsToClinic(clinicId) {
+    return isAuthenticated() &&
+           exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+           get(/databases/$(database)/documents/users/$(request.auth.uid)).data.clinicId == clinicId;
+  }
+
+  allow read: if isAuthenticated() &&
+              (isSuperAdmin() ||
+               (resource.data.clinicId != null && belongsToClinic(resource.data.clinicId)));
+
+  allow create: if isAuthenticated() &&
+                (isSuperAdmin() ||
+                 (request.resource.data.clinicId != null &&
+                  belongsToClinic(request.resource.data.clinicId)));
+
+  // Re-claiming a slot a cancelled appointment freed up overwrites the
+  // existing lock rather than creating a new one — must stay within the
+  // same clinic the lock was created for.
+  allow update: if isAuthenticated() &&
+                (isSuperAdmin() ||
+                 (resource.data.clinicId != null &&
+                  belongsToClinic(resource.data.clinicId))) &&
+                request.resource.data.clinicId == resource.data.clinicId;
+
+  allow delete: if isSuperAdmin();
+}
+
 // Patient Contacts collection rules
 match /patient_contacts/{contactId} {
   // Helper function to check if user belongs to the clinic by checking the associated patient
@@ -3737,7 +3771,7 @@ match /appointmentBilling/{billingId} {
   // updateBilling. The rule exists for writes that don't go through it.
   function isLocked() {
     return resource.data.get('irdSynced', false) == true
-           || resource.data.get('status', '') == 'finalized';
+           || resource.data.get('status', '') in ['finalized', 'cancelled'];
   }
 
   // What may still change on a locked invoice: collecting its payment,
@@ -3770,6 +3804,23 @@ match /appointmentBilling/{billingId} {
       || request.resource.data.status == 'cancelled';
   }
 
+  // onlyBookkeeping()'s allowlist includes the payment fields so a
+  // finalized-but-unpaid invoice can still legitimately collect payment —
+  // but a CANCELLED invoice must never collect one at all (it has been
+  // voided; applyPayment in paymentApplicationCore already refuses this
+  // from the app itself, including a wallet debit against a voided
+  // invoice — this is the same refusal enforced at the rules layer for a
+  // write that bypasses the app). Print/bookkeeping fields remain
+  // writable on a cancelled invoice (e.g. reprinting a voided copy).
+  function notPayingWhileCancelled() {
+    return resource.data.get('status', '') != 'cancelled'
+      || !request.resource.data.diff(resource.data).affectedKeys().hasAny([
+        'paidAmount', 'balanceAmount', 'paymentStatus', 'paymentMethod',
+        'paymentDate', 'paymentReference', 'paymentNotes', 'paymentHistory',
+        'previousDuePaidAmount'
+      ]);
+  }
+
   allow read: if isAuthenticated() &&
               (isSuperAdmin() ||
                (resource.data.clinicId != null && belongsToClinic(resource.data.clinicId))) || (isAuthenticated() && resource == null);
@@ -3792,6 +3843,7 @@ match /appointmentBilling/{billingId} {
                  (resource.data.clinicId != null && belongsToClinic(resource.data.clinicId)))
                 && request.resource.data.clinicId == resource.data.clinicId
                 && notTouchingIrdState()
+                && notPayingWhileCancelled()
                 && (!isLocked() || (onlyBookkeeping() && statusValueSafeWhenLocked()));
 
   // IRD requires a billing record to survive entry — superseded by a credit
@@ -3889,7 +3941,7 @@ match /pathologyBilling/{billingId} {
   // locks on status 'paid', exactly as its own updateBilling does.
   function isLocked() {
     return resource.data.get('irdSynced', false) == true
-           || resource.data.get('status', '') in ['finalized', 'paid'];
+           || resource.data.get('status', '') in ['finalized', 'paid', 'cancelled'];
   }
 
   // The app's PATHOLOGY_LOCK_GUARD allowlist, plus the fields its own
@@ -3915,6 +3967,18 @@ match /pathologyBilling/{billingId} {
       || request.resource.data.status == 'cancelled';
   }
 
+  // Same gap and fix as appointmentBilling's identical function — a
+  // cancelled invoice must never collect a payment, even though
+  // onlyBookkeeping()'s allowlist permits payment fields for the
+  // legitimate finalized-but-unpaid case.
+  function notPayingWhileCancelled() {
+    return resource.data.get('status', '') != 'cancelled'
+      || !request.resource.data.diff(resource.data).affectedKeys().hasAny([
+        'paidAmount', 'balanceAmount', 'paymentStatus', 'paymentMethod',
+        'paymentDate', 'paymentReference', 'paymentNotes', 'paymentHistory'
+      ]);
+  }
+
   allow read: if isAuthenticated() &&
               (isSuperAdmin() ||
                (resource.data.clinicId != null && belongsToClinic(resource.data.clinicId))) || (isAuthenticated() && resource == null);
@@ -3934,6 +3998,7 @@ match /pathologyBilling/{billingId} {
                  (resource.data.clinicId != null && belongsToClinic(resource.data.clinicId)))
                 && request.resource.data.clinicId == resource.data.clinicId
                 && notTouchingIrdState()
+                && notPayingWhileCancelled()
                 && (!isLocked() || (onlyBookkeeping() && statusValueSafeWhenLocked()));
 
   allow delete: if false;

@@ -83,7 +83,10 @@ const recordPaymentInFlight = new Map<string, Promise<void>>();
 export function isBillingLocked(
   billing: Pick<AppointmentBilling, "irdSynced" | "status">,
 ): boolean {
-  return isRecordLocked(billing);
+  // A cancelled invoice was never locked here — only irdSynced/finalized
+  // were — so updateBilling would still accept edits to a voided invoice's
+  // items/totals with nothing at the service layer to stop it.
+  return isRecordLocked(billing, ["cancelled"]);
 }
 
 /**
@@ -1448,7 +1451,13 @@ export const appointmentBillingService = {
       discountAmount: calc.totalDiscountAmount,
       paymentMethod: billingData.paymentMethod,
       irdEnabled: Boolean(clinic?.irdEnabled),
-      fiscalYear: getNepaliFiscalYear(new Date()),
+      // A credit note belongs to the fiscal year of the invoice it
+      // reverses, not to today (see creditNoteDocumentTail) — this field
+      // carries that original date through for exactly that case; a
+      // regular invoice has none, so this falls back to now.
+      fiscalYear: getNepaliFiscalYear(
+        (billingData as any).originalInvoiceDateForFiscalYear || new Date(),
+      ),
       // Credit notes/sales returns must route to IRD's /api/billreturn, not /api/bill.
       isReturn: isCreditNote,
       refInvoiceNumber: (billingData as any).linkedInvoiceNumber,

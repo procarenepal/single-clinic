@@ -745,21 +745,33 @@ export const bedService = {
   async deleteAllotment(id: string): Promise<void> {
     try {
       const allotmentRef = doc(db, BED_ALLOTMENTS_COLLECTION, id);
-      const allotmentSnap = await getDoc(allotmentRef);
 
-      if (!allotmentSnap.exists()) {
-        throw new Error("Bed allotment not found");
-      }
+      // Transaction, matching createAllotment/dischargeAllotment: deleting
+      // the allotment and freeing the bed used to be two separate,
+      // non-atomic writes — a failure between them (network drop, process
+      // exit) left the bed permanently "occupied" with no active allotment
+      // left to discharge, stranding it until someone manually patched the
+      // bed's status.
+      await runTransaction(db, async (transaction) => {
+        const allotmentSnap = await transaction.get(allotmentRef);
 
-      const allotment = allotmentSnap.data() as BedAllotment;
+        if (!allotmentSnap.exists()) {
+          throw new Error("Bed allotment not found");
+        }
 
-      // Delete the allotment
-      await deleteDoc(allotmentRef);
+        const allotment = allotmentSnap.data() as BedAllotment;
 
-      // Update bed status to 'available' if it was active
-      if (allotment.status === "active") {
-        await this.updateBedStatus(allotment.bedId, "available");
-      }
+        transaction.delete(allotmentRef);
+
+        if (allotment.status === "active") {
+          const bedRef = doc(db, BEDS_COLLECTION, allotment.bedId);
+
+          transaction.update(bedRef, {
+            status: "available",
+            updatedAt: Timestamp.now(),
+          });
+        }
+      });
 
       console.log("Bed allotment deleted successfully");
     } catch (error) {

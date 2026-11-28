@@ -560,6 +560,12 @@ export default function BillingCounterPage() {
   const buyerName = isWalkIn ? walkInName.trim() : patient?.name || "";
 
   const submit = async () => {
+    // Guards every later `await` in this function (the duplicate-open-visit
+    // check below included) — without this, two click events dispatched
+    // before React re-renders the disabled button both pass validation and
+    // both create a real invoice, each with its own IRD-filed number and,
+    // for a dispensing bill, its own stock deduction.
+    if (submitting) return;
     if (!currentUser || !clinicId) return;
 
     if (!buyerName) {
@@ -636,6 +642,11 @@ export default function BillingCounterPage() {
       }
     }
 
+    // Set before the first await below (the duplicate-open-visit check) —
+    // every validation above this point is synchronous, so this is the
+    // earliest point that actually closes the double-click window.
+    setSubmitting(true);
+
     // This counter had no awareness of front office at all. Front office
     // now accumulates a visit's charges on the appointment and files ONE
     // invoice at checkout — and for that whole window the appointment
@@ -698,8 +709,6 @@ export default function BillingCounterPage() {
     }
 
     try {
-      setSubmitting(true);
-
       const firstService = items.find((it) => it.lineKind === "service");
       const clinician = clinicians.find((c) => c.id === doctorId);
 
@@ -769,6 +778,36 @@ export default function BillingCounterPage() {
 
       const queued =
         (rest as { filedImmediately?: boolean }).filedImmediately === false;
+
+      // The Payment method field otherwise did nothing — every counter
+      // invoice was saved unpaid regardless of what was picked, and staff
+      // had to go find it on the invoice list afterward to actually record
+      // the payment. "Credit" is the one method that means deferred/
+      // on-account billing, so it alone is left unpaid on purpose.
+      if (paymentMethod !== "credit" && totals.totalAmount > 0) {
+        try {
+          await appointmentBillingService.recordPayment(
+            id,
+            totals.totalAmount,
+            paymentMethod,
+            undefined,
+            undefined,
+            0,
+          );
+        } catch (paymentErr) {
+          console.error(
+            "Invoice created but recording its payment failed:",
+            paymentErr,
+          );
+          addToast({
+            title: "Invoice created, but not marked paid",
+            description:
+              "Record the payment manually from the invoice — it's currently showing as unpaid.",
+            color: "warning",
+            duration: 12000,
+          });
+        }
+      }
 
       // createBilling (the non-dispensing path) already logs a discount
       // internally; createDispensingBill does not, so that branch needs an

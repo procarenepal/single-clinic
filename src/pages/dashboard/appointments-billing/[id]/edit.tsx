@@ -845,7 +845,10 @@ export default function EditInvoicePage() {
     );
   }
 
-  const isLocked = invoice.irdSynced || invoice.status === "finalized";
+  const isLocked =
+    invoice.irdSynced ||
+    invoice.status === "finalized" ||
+    invoice.status === "cancelled";
 
   return (
     <div className="flex flex-col gap-6 pb-12">

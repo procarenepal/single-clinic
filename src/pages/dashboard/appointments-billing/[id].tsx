@@ -971,7 +971,9 @@ export default function InvoiceDetailPage() {
             >
               Print Invoice
             </Button>
-            {invoice.balanceAmount > 0 && invoice.paidAmount === 0 && (
+            {invoice.balanceAmount > 0 &&
+              invoice.paidAmount === 0 &&
+              invoice.status !== "cancelled" && (
               <Button
                 color="secondary"
                 size="sm"
@@ -984,7 +986,7 @@ export default function InvoiceDetailPage() {
                 Edit Invoice
               </Button>
             )}
-            {invoice.balanceAmount > 0 && (
+            {invoice.balanceAmount > 0 && invoice.status !== "cancelled" && (
               <Button
                 color="primary"
                 size="sm"

@@ -307,6 +307,13 @@ function creditNoteDocumentTail<T extends CreditNotableBilling>(
     ...originalWithoutId,
     invoiceNumber: "", // resolved by the Java backend; overwritten in createBilling
     invoiceDate: new Date(),
+    // A credit note belongs to the Nepali fiscal year of the invoice it
+    // reverses, not to today — filing it against the current year would
+    // alter tax semantics (unifiedBillingService.ts's dispensing credit-note
+    // path already gets this right; this carries the same original date
+    // through for the non-dispensing path, since invoiceDate just above is
+    // overwritten to today for display and can no longer supply it).
+    originalInvoiceDateForFiscalYear: original.invoiceDate,
 
     // Mark as paid since it's a refund
     status: "finalized",
