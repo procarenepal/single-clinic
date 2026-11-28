@@ -3,7 +3,7 @@
  * detail page layout (src/pages/dashboard/appointments-billing/[id].tsx)
  * so all billing modules present a consistent invoice-details view.
  */
-import { useParams, useNavigate, useSearchParams, Link } from "react-router-dom";
+import { useParams, useNavigate, useSearchParams, useLocation, Link } from "react-router-dom";
 import { createPortal } from "react-dom";
 import { useEffect, useState, useRef } from "react";
 import {
@@ -185,6 +185,16 @@ export default function PathologyInvoiceDetailPage() {
   const { id: invoiceId } = useParams<{ id: string }>();
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
+  const location = useLocation();
+  // Bare navigate to a hardcoded path discarded the Manage Invoices list's
+  // search/date-filter state on every trip back — going back through real
+  // history instead lands on the exact prior URL, filters and all. Falls
+  // back to the plain list only when there's no in-app history to return
+  // to (direct link, refresh, new tab).
+  const goBack = () => {
+    if (location.key !== "default") navigate(-1);
+    else navigate("/dashboard/pathology?tab=billing");
+  };
   const { currentUser, clinicId, userData, isLoading: authLoading } =
     useAuthContext();
   const branchId = userData?.branchId ?? null;
@@ -230,7 +240,7 @@ export default function PathologyInvoiceDetailPage() {
             description: "The requested invoice could not be found.",
             color: "danger",
           });
-          navigate("/dashboard/pathology?tab=billing");
+          goBack();
 
           return;
         }
@@ -241,7 +251,7 @@ export default function PathologyInvoiceDetailPage() {
             description: "This invoice does not belong to your clinic.",
             color: "danger",
           });
-          navigate("/dashboard/pathology?tab=billing");
+          goBack();
 
           return;
         }
@@ -252,7 +262,7 @@ export default function PathologyInvoiceDetailPage() {
             description: "You can only view invoices for your branch.",
             color: "danger",
           });
-          navigate("/dashboard/pathology?tab=billing");
+          goBack();
 
           return;
         }
@@ -514,7 +524,7 @@ export default function PathologyInvoiceDetailPage() {
             aria-label="Back"
             className="p-2 text-text-muted hover:text-primary hover:bg-primary/10 rounded border border-transparent hover:border-border-base transition-all"
             type="button"
-            onClick={() => navigate("/dashboard/pathology?tab=billing")}
+            onClick={goBack}
           >
             <IoArrowBackOutline className="w-5 h-5" />
           </button>
@@ -540,7 +550,7 @@ export default function PathologyInvoiceDetailPage() {
             aria-label="Back"
             className="p-2 text-mountain-500 hover:text-teal-600 hover:bg-teal-50 rounded border border-transparent hover:border-mountain-200"
             type="button"
-            onClick={() => navigate("/dashboard/pathology?tab=billing")}
+            onClick={goBack}
           >
             <IoArrowBackOutline className="w-5 h-5" />
           </button>
@@ -571,7 +581,7 @@ export default function PathologyInvoiceDetailPage() {
               aria-label="Back"
               className="p-2 text-mountain-500 hover:text-teal-600 hover:bg-teal-50 rounded border border-transparent hover:border-mountain-200"
               type="button"
-              onClick={() => navigate("/dashboard/pathology?tab=billing")}
+              onClick={goBack}
             >
               <IoArrowBackOutline className="w-5 h-5" />
             </button>

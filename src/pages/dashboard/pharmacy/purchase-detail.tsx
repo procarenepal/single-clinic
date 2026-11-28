@@ -1,4 +1,9 @@
-import { useParams, useNavigate, useSearchParams } from "react-router-dom";
+import {
+  useParams,
+  useNavigate,
+  useSearchParams,
+  useLocation,
+} from "react-router-dom";
 import { addDays, differenceInCalendarDays } from "date-fns";
 import { useEffect, useState, useMemo, useRef } from "react";
 import { createPortal } from "react-dom";
@@ -525,6 +530,16 @@ export default function PurchaseDetailPage() {
   const { purchaseId } = useParams<{ purchaseId: string }>();
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
+  const location = useLocation();
+  // Bare navigate to a hardcoded, tab-less path discarded the Sold Items
+  // list's search/date-filter state (and even which tab it was on) on
+  // every trip back — going back through real history instead lands on
+  // the exact prior URL. Falls back to the Sold Items tab only when
+  // there's no in-app history to return to (direct link, refresh, new tab).
+  const goBack = () => {
+    if (location.key !== "default") navigate(-1);
+    else navigate("/dashboard/pharmacy?tab=purchased");
+  };
   const { currentUser, clinicId, userData } = useAuthContext();
   const branchId = userData?.branchId ?? null;
 
@@ -602,7 +617,7 @@ export default function PurchaseDetailPage() {
             description: "Purchase record not found",
             color: "danger",
           });
-          navigate("/dashboard/pharmacy");
+          goBack();
 
           return;
         }
@@ -612,7 +627,7 @@ export default function PurchaseDetailPage() {
             description: "This purchase does not belong to your clinic.",
             color: "danger",
           });
-          navigate("/dashboard/pharmacy");
+          goBack();
 
           return;
         }
@@ -622,7 +637,7 @@ export default function PurchaseDetailPage() {
             description: "You can only view purchases for your branch.",
             color: "danger",
           });
-          navigate("/dashboard/pharmacy");
+          goBack();
 
           return;
         }
@@ -1161,7 +1176,7 @@ export default function PurchaseDetailPage() {
           <Button
             isIconOnly
             variant="flat"
-            onClick={() => navigate("/dashboard/pharmacy")}
+            onClick={goBack}
           >
             <IoArrowBackOutline />
           </Button>
@@ -1188,7 +1203,7 @@ export default function PurchaseDetailPage() {
           <Button
             isIconOnly
             variant="flat"
-            onClick={() => navigate("/dashboard/pharmacy")}
+            onClick={goBack}
           >
             <IoArrowBackOutline />
           </Button>
@@ -1279,7 +1294,7 @@ export default function PurchaseDetailPage() {
             <Button
               isIconOnly
               variant="bordered"
-              onClick={() => navigate("/dashboard/pharmacy")}
+              onClick={goBack}
             >
               <IoArrowBackOutline />
             </Button>

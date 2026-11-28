@@ -6,6 +6,7 @@ import {
   useParams,
   useNavigate,
   useSearchParams,
+  useLocation,
   Link,
 } from "react-router-dom";
 import { createPortal } from "react-dom";
@@ -215,14 +216,26 @@ export default function InvoiceDetailPage() {
   const { id: invoiceId } = useParams<{ id: string }>();
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
+  const location = useLocation();
   // If we arrived via a front-office guided action (e.g. "Settle Billing"),
   // the back button should return there — with the tab the staff member was
   // on — instead of the generic invoice list.
   const cameFromFrontOffice = searchParams.get("from") === "front-office";
   const returnTab = searchParams.get("tab");
-  const backDestination = cameFromFrontOffice
-    ? `/dashboard/front-office?tab=${returnTab || "billing"}`
-    : "/dashboard/appointments-billing";
+  // Bare navigate(-1) is fragile on its own — opened via a direct link,
+  // refresh or new tab there's no in-app history to go back to — so it
+  // falls back to the plain list, but going back through real history
+  // (the common case) lands on the exact prior URL, search/filter state
+  // and all, instead of discarding it the way a hardcoded path did.
+  const goBack = () => {
+    if (cameFromFrontOffice) {
+      navigate(`/dashboard/front-office?tab=${returnTab || "billing"}`);
+    } else if (location.key !== "default") {
+      navigate(-1);
+    } else {
+      navigate("/dashboard/appointments-billing");
+    }
+  };
   const {
     currentUser,
     clinicId,
@@ -312,7 +325,7 @@ export default function InvoiceDetailPage() {
             description: "The requested invoice could not be found.",
             color: "danger",
           });
-          navigate(backDestination);
+          goBack();
 
           return;
         }
@@ -323,7 +336,7 @@ export default function InvoiceDetailPage() {
             description: "This invoice does not belong to your clinic.",
             color: "danger",
           });
-          navigate(backDestination);
+          goBack();
 
           return;
         }
@@ -334,7 +347,7 @@ export default function InvoiceDetailPage() {
             description: "You can only view invoices for your branch.",
             color: "danger",
           });
-          navigate(backDestination);
+          goBack();
 
           return;
         }
@@ -832,7 +845,7 @@ export default function InvoiceDetailPage() {
             className="p-2 text-text-muted hover:text-primary hover:bg-primary/10 rounded border border-transparent hover:border-border-base transition-all"
             title={cameFromFrontOffice ? "Back to Front Office" : undefined}
             type="button"
-            onClick={() => navigate(backDestination)}
+            onClick={goBack}
           >
             <IoArrowBackOutline className="w-5 h-5" />
           </button>
@@ -870,7 +883,7 @@ export default function InvoiceDetailPage() {
             className="p-2 text-mountain-500 hover:text-teal-600 hover:bg-teal-50 rounded border border-transparent hover:border-mountain-200"
             title={cameFromFrontOffice ? "Back to Front Office" : undefined}
             type="button"
-            onClick={() => navigate(backDestination)}
+            onClick={goBack}
           >
             <IoArrowBackOutline className="w-5 h-5" />
           </button>
@@ -918,7 +931,7 @@ export default function InvoiceDetailPage() {
               className="p-2 text-mountain-500 hover:text-teal-600 hover:bg-teal-50 rounded border border-transparent hover:border-mountain-200"
               title={cameFromFrontOffice ? "Back to Front Office" : undefined}
               type="button"
-              onClick={() => navigate(backDestination)}
+              onClick={goBack}
             >
               <IoArrowBackOutline className="w-5 h-5" />
             </button>

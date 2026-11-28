@@ -26,11 +26,29 @@ export const Schedule5Report: React.FC = () => {
     setLoading(true);
     setError(null);
     try {
-      const result = await billingApi.getSchedule5Report({
-        fiscalYear: fiscalYear || undefined,
-        size: 500,
-      });
-      setRecords(result.content);
+      // This is the IRD-mandated Master Bill Table — a single page of 500
+      // used to be fetched and treated as the whole report, with nothing
+      // on screen, in print, or in the export indicating rows past the
+      // 500th were missing. A clinic doing a few hundred bills a day can
+      // clear 500 within a single fiscal year easily, so every page is
+      // now fetched and concatenated instead of just the first.
+      let page = 0;
+      let allContent: Schedule5Record[] = [];
+      let totalPages = 1;
+
+      do {
+        const result = await billingApi.getSchedule5Report({
+          fiscalYear: fiscalYear || undefined,
+          page,
+          size: 500,
+        });
+
+        allContent = allContent.concat(result.content);
+        totalPages = result.totalPages;
+        page += 1;
+      } while (page < totalPages);
+
+      setRecords(allContent);
 
       // Schedule 5 asks for Entered_By and Printed_by. Both are stored as
       // Firebase uids, and only enteredBy was being resolved — so the printed
@@ -38,7 +56,7 @@ export const Schedule5Report: React.FC = () => {
       // "riWMC7KI6Tf3WVkjNO4VBgBbRSM2" in the Printed By column.
       const uniqueUids = Array.from(
         new Set(
-          result.content.flatMap((r) =>
+          allContent.flatMap((r) =>
             [r.enteredBy, r.printedBy].filter((uid): uid is string => Boolean(uid)),
           ),
         ),
@@ -189,6 +207,13 @@ export const Schedule5Report: React.FC = () => {
             Sourced live from the billing backend (MySQL) — the authoritative
             invoice ledger, not a Firestore copy.
           </p>
+          {!loading && !error && (
+            <p className="text-xs text-default-500 mt-0.5">
+              {records.length.toLocaleString()} record
+              {records.length === 1 ? "" : "s"}
+              {fiscalYear ? ` for FY ${fiscalYear}` : " (all fiscal years)"}
+            </p>
+          )}
         </div>
         <div className="flex gap-2 items-center flex-wrap">
           <input

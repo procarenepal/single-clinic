@@ -3247,7 +3247,7 @@ export default function ReportsPage() {
             <IrdAnnexureReport
               billings={filteredBillings}
               pathologyBillings={filteredPathologyBillings}
-              medicinePurchases={reportData.medicinePurchases}
+              medicinePurchases={filteredPharmacyPurchases}
             />
           </Tab>
 
@@ -3311,7 +3311,7 @@ export default function ReportsPage() {
             <CorrectedRecordsReport
               billings={filteredBillings}
               pathologyBillings={filteredPathologyBillings}
-              medicinePurchases={reportData.medicinePurchases}
+              medicinePurchases={filteredPharmacyPurchases}
             />
           </Tab>
 
