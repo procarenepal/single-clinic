@@ -182,7 +182,7 @@ export const IrdSyncFailuresReport: React.FC<IrdSyncFailuresReportProps> = ({
         </div>
       ) : (
         <div className="border border-border-base rounded overflow-hidden bg-surface">
-          <div className="overflow-x-auto">
+          <div className="overflow-x-auto scrollbar-thin">
             <table className="w-full text-left">
               <thead className="bg-surface-2 border-b border-border-base">
                 <tr>

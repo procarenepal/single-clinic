@@ -215,7 +215,7 @@ export const PackageExpiryReport: React.FC<PackageExpiryReportProps> = ({
       </div>
 
       <div className="clarity-card border border-mountain-200 rounded-lg overflow-hidden">
-        <div className="overflow-x-auto">
+        <div className="overflow-x-auto scrollbar-thin">
           <table className="w-full text-sm">
             <thead className="bg-mountain-50 text-mountain-600 text-xs uppercase">
               <tr>

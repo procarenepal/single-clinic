@@ -1659,7 +1659,7 @@ export default function ReportsPage() {
                     Appointments Details
                   </h4>
                 </div>
-                <div className="overflow-x-auto">
+                <div className="overflow-x-auto scrollbar-thin">
                   <table className="clarity-table min-w-full w-full">
                     <thead>
                       <tr>
@@ -1876,7 +1876,7 @@ export default function ReportsPage() {
                     Patients Details
                   </h4>
                 </div>
-                <div className="overflow-x-auto">
+                <div className="overflow-x-auto scrollbar-thin">
                   <table className="clarity-table min-w-full w-full">
                     <thead>
                       <tr>
@@ -2216,7 +2216,7 @@ export default function ReportsPage() {
                     Invoice Details
                   </h4>
                 </div>
-                <div className="overflow-x-auto">
+                <div className="overflow-x-auto scrollbar-thin">
                   <table className="clarity-table min-w-full w-full">
                     <thead>
                       <tr>
@@ -2471,7 +2471,7 @@ export default function ReportsPage() {
                     Purchase Details
                   </h4>
                 </div>
-                <div className="overflow-x-auto">
+                <div className="overflow-x-auto scrollbar-thin">
                   <table className="clarity-table min-w-full w-full">
                     <thead>
                       <tr>
@@ -3057,7 +3057,7 @@ export default function ReportsPage() {
                         Invoice Details
                       </h4>
                     </div>
-                    <div className="overflow-x-auto">
+                    <div className="overflow-x-auto scrollbar-thin">
                       <table className="clarity-table min-w-full w-full">
                         <thead>
                           <tr>

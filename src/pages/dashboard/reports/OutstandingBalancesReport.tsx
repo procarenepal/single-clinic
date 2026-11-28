@@ -367,7 +367,7 @@ export const OutstandingBalancesReport: React.FC<
           </span>
         </div>
 
-        <div className="overflow-x-auto">
+        <div className="overflow-x-auto scrollbar-thin">
           <table className="clarity-table min-w-full w-full text-xs">
             <thead>
               <tr className="bg-mountain-100/50">

@@ -14,7 +14,12 @@ export const Table: React.FC<TableProps> = ({
   return (
     <div
       className={clsx(
-        "relative w-full overflow-x-auto rounded-lg border border-mountain-100 bg-white",
+        // scrollbar-thin makes the horizontal scrollbar actually visible
+        // (not an OS overlay scrollbar that only appears on hover/touch)
+        // — without it, a table wider than its container on a narrower
+        // screen just looked cut off, with nothing suggesting there was
+        // more to scroll to.
+        "relative w-full overflow-x-auto scrollbar-thin rounded-lg border border-mountain-100 bg-white",
         className,
       )}
       {...rest}

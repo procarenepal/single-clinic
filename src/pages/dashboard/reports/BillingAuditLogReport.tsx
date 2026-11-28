@@ -222,7 +222,7 @@ export const BillingAuditLogReport: React.FC = () => {
         <div className="text-sm text-default-500">Loading...</div>
       ) : (
         <>
-          <div className="overflow-x-auto max-w-full border border-default-200 rounded-md">
+          <div className="overflow-x-auto scrollbar-thin max-w-full border border-default-200 rounded-md">
             <table className="w-full text-xs">
               <thead className="bg-default-100">
                 <tr>
