@@ -575,21 +575,34 @@ export async function appendBookedLines(input: {
         existing.doctorId !== clinician.id ||
         existing.performerKind !== clinician.kind
       ) {
-        await appointmentService
-          .reattributeVisitLine(input.appointment.id, existing.id, {
-            id: clinician.id,
-            name: clinician.name,
-            kind: clinician.kind,
-          })
-          .catch((err) =>
-            console.error(
-              "Failed to re-attribute the visit's existing booked line at check-in:",
-              err,
-            ),
+        try {
+          await appointmentService.reattributeVisitLine(
+            input.appointment.id,
+            existing.id,
+            { id: clinician.id, name: clinician.name, kind: clinician.kind },
           );
-        existing.doctorId = clinician.id;
-        existing.doctorName = clinician.name;
-        existing.performerKind = clinician.kind;
+          // Only reflect the change locally once the write actually
+          // succeeded — previously these three lines ran unconditionally
+          // after a bare .catch(console.error), so a failed write still
+          // left this function (and its caller) believing the invoice
+          // line now credits the new clinician when the persisted
+          // document still has the old one.
+          existing.doctorId = clinician.id;
+          existing.doctorName = clinician.name;
+          existing.performerKind = clinician.kind;
+        } catch (err) {
+          console.error(
+            "Failed to re-attribute the visit's existing booked line at check-in:",
+            err,
+          );
+          // Every other failure path in this function surfaces a
+          // staff-visible refusal — this one silently continued as if
+          // nothing happened, with no sign the invoice still credits the
+          // wrong clinician.
+          refusals.push(
+            `Could not move "${type.name}" to the new clinician — it is still billed to ${existing.doctorName || "the previous clinician"}.`,
+          );
+        }
       }
       continue;
     }

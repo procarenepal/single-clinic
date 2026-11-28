@@ -951,14 +951,6 @@ export default function App() {
                             }
                             path="logs"
                           />
-                          <Route
-                            element={
-                              <RbacProtectedRoute pagePath="/dashboard/logs">
-                                <AdminLogsPage />
-                              </RbacProtectedRoute>
-                            }
-                            path="admin/logs"
-                          />
 
                           {/* Dashboard catch-all route for 404 Not Found */}
                           <Route element={<DashboardNotFoundPage />} path="*" />

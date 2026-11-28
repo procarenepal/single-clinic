@@ -1,6 +1,10 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 
-import { calculatePatientAge, getPatientAgeDisplay } from "../patientAge";
+import {
+  calculatePatientAge,
+  getPatientAgeDisplay,
+  getPatientAgeInYears,
+} from "../patientAge";
 
 describe("calculatePatientAge", () => {
   beforeEach(() => {
@@ -83,5 +87,38 @@ describe("getPatientAgeDisplay", () => {
 
   it("returns an empty string when there is neither a stored age nor a dob", () => {
     expect(getPatientAgeDisplay({})).toBe("");
+  });
+});
+
+describe("getPatientAgeInYears", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(2026, 10, 28));
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("returns 0 for a baby under a year old, never the leading number of a Months/Days string", () => {
+    // The bug this exists to fix: an Age Range filter used to parseInt
+    // the DISPLAY string ("6 Months" -> 6), matching an 11-month-old
+    // against a 5-15 "years" filter.
+    expect(getPatientAgeInYears({ dob: "2026-05-28" })).toBe(0); // 6 months old
+    expect(getPatientAgeInYears({ dob: "2026-11-20" })).toBe(0); // 8 days old
+  });
+
+  it("computes whole years for an adult, matching calculatePatientAge", () => {
+    expect(getPatientAgeInYears({ dob: "2001-11-27" })).toBe(25);
+    expect(getPatientAgeInYears({ dob: "2001-11-29" })).toBe(24); // birthday hasn't happened yet this year
+  });
+
+  it("prefers a stored numeric or string age over deriving from dob", () => {
+    expect(getPatientAgeInYears({ age: 7, dob: "2026-05-28" })).toBe(7);
+    expect(getPatientAgeInYears({ age: "7", dob: "2026-05-28" })).toBe(7);
+  });
+
+  it("returns 0 when there is neither a usable stored age nor a dob", () => {
+    expect(getPatientAgeInYears({})).toBe(0);
   });
 });

@@ -854,6 +854,34 @@ describe("appendBookedLines", () => {
     expect(appendPendingVisitLinesMock).not.toHaveBeenCalled();
   });
 
+  it("surfaces a refusal (and does not pretend it worked) when re-attributing an existing line fails", async () => {
+    getAppointmentByIdMock.mockResolvedValue({
+      appointmentTypeId: "type_1",
+      pendingVisitItems: [
+        {
+          id: "line_1",
+          appointmentTypeId: "type_1",
+          doctorId: "someone_else",
+          doctorName: "Dr. Previous",
+          performerKind: "doctor",
+          origin: "booked",
+        },
+      ],
+    });
+    reattributeVisitLineMock.mockRejectedValueOnce(new Error("offline"));
+
+    const refusals = await appendBookedLines({
+      appointment: { id: "appt_1" },
+      rows: [{ clinicianId: "doc_1", appointmentTypeId: "type_1" }],
+      lists,
+      ctx,
+    });
+
+    expect(refusals).toHaveLength(1);
+    expect(refusals[0]).toMatch(/Dr\. Previous/);
+    expect(appendPendingVisitLinesMock).not.toHaveBeenCalled();
+  });
+
   it("does not re-attribute when the existing line is already this clinician's", async () => {
     getAppointmentByIdMock.mockResolvedValue({
       appointmentTypeId: "type_1",

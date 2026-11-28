@@ -38,7 +38,7 @@ import {
 } from "@/utils/printBranding";
 import { printHtmlViaIframe } from "@/utils/printHtmlViaIframe";
 import { formatLocalDate, parseLocalDate } from "@/utils/localDate";
-import { getPatientAgeDisplay } from "@/utils/patientAge";
+import { getPatientAgeDisplay, getPatientAgeInYears } from "@/utils/patientAge";
 // Custom UI
 import { title } from "@/components/primitives";
 import {
@@ -656,8 +656,11 @@ export default function PatientsPage() {
         return false;
       if (criticalFilter === "critical" && !p.isCritical) return false;
       if (criticalFilter === "non-critical" && p.isCritical) return false;
-      const ageStr = getAge(p);
-      const ageVal = parseInt(ageStr, 10) || 0;
+      // getPatientAgeInYears, not parseInt on the display string — a
+      // display string can be "6 Months" or "8 Days" for a baby, whose
+      // leading number parsed as a plain integer matched a 5-15 "years"
+      // filter range.
+      const ageVal = getPatientAgeInYears(p);
 
       if (ageMin && ageVal < parseInt(ageMin)) return false;
       if (ageMax && ageVal > parseInt(ageMax)) return false;

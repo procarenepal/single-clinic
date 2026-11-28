@@ -3862,7 +3862,11 @@ export default function PharmacyPage() {
       if (typeof supplierLedgerBalances[summary.supplier.id] === "number") {
         summary.remaining = supplierLedgerBalances[summary.supplier.id]!;
       } else {
-        summary.remaining = Math.max(summary.systemDue - summary.ledgerNet, 0);
+        // No `Math.max(..., 0)` clamp — a negative value here is a real
+        // credit/overpayment (the row below already renders it in a
+        // distinct color for exactly this case), and flooring it to 0
+        // made it look identically "settled" instead.
+        summary.remaining = summary.systemDue - summary.ledgerNet;
       }
     });
 
