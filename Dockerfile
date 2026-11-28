@@ -1,5 +1,5 @@
 # Use Node.js 18 Alpine image
-FROM node:18-alpine
+FROM node:22-alpine
 
 # Set working directory
 WORKDIR /app
@@ -11,7 +11,7 @@ RUN apk add --no-cache python3 make g++
 COPY package*.json ./
 
 # Install all dependencies (including devDependencies for build)
-RUN npm install
+RUN npm install --legacy-peer-deps
 
 # Copy source code
 COPY . .
@@ -23,7 +23,7 @@ RUN npm run build
 RUN npm prune --production
 
 # Serve the built static site
-RUN npm install -g serve
+RUN npm install --legacy-peer-deps -g serve
 
 # Create non-root user
 RUN addgroup -g 1001 -S nodejs && adduser -S nodejs -u 1001
