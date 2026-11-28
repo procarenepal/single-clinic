@@ -81,9 +81,16 @@ function labelFor(href: string, segment: string, navItems: NavItem[]): string {
 
   if (fromNav) return fromNav;
 
-  // Firestore auto-ids are 20 opaque characters; anything that long and
-  // not in the nav is a record id, not a word worth title-casing.
-  if (segment.length >= 15 && /^[A-Za-z0-9_-]+$/.test(segment)) {
+  // Firestore auto-ids are 20 opaque characters from a hyphen-free
+  // alphabet (letters+digits only) — but every real multi-word route
+  // segment in this app (pathology-billing, appointments-billing,
+  // purchase-detail, …) is hyphen-separated, so a route segment with no
+  // nav entry of its own (reached only by navigating from a parent page,
+  // never a sidebar link) was being misread as an id too — "Dashboard >
+  // Details > Details" instead of "Dashboard > Pathology Billing >
+  // Details" on an invoice page. Requiring NO hyphen/underscore
+  // distinguishes an actual id from a readable, un-navved route word.
+  if (segment.length >= 15 && /^[A-Za-z0-9]+$/.test(segment)) {
     return "Details";
   }
 

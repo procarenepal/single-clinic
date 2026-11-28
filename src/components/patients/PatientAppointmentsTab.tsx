@@ -238,6 +238,25 @@ export default function PatientAppointmentsTab({
         // clearing the deposit record without paying it back made it
         // vanish. Refunded first so a failure leaves the record intact.
         if (plan.walletCreditToReturn > 0) {
+          // Guards against a retry (dropped response, double-click)
+          // re-issuing the same refund — see claimVisitReversal's doc
+          // comment in appointmentService.ts.
+          const claim = await appointmentService.claimVisitReversal(
+            appointmentId,
+          );
+
+          if (!claim.claimed) {
+            addToast({
+              title: "Cannot Change Status",
+              description:
+                claim.reason || "This status change is not allowed right now.",
+              color: "danger",
+              duration: 10000,
+            });
+
+            return;
+          }
+
           await walletService.refundFunds(
             appt.patientId,
             appt.clinicId || clinicId || "",

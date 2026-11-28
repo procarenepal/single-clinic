@@ -210,7 +210,17 @@ export default function DashboardLayout({ children }: DashboardLayoutProps) {
 
   const isPathActive = (item: NavItem): boolean => {
     if (location.pathname === item.href) return true;
-    if (item.href !== "/dashboard" && location.pathname.startsWith(item.href))
+    // A bare startsWith also matched "/dashboard/appointments-billing"
+    // against "/dashboard/appointments" (and "/dashboard/billing-counter"/
+    // "/dashboard/billing-help" against "/dashboard/billing") — two
+    // sidebar sections lighting up at once. Requiring the next character
+    // to be a path separator keeps a real sub-route ("/appointments/new")
+    // matching while a sibling route that merely shares the prefix no
+    // longer does.
+    if (
+      item.href !== "/dashboard" &&
+      location.pathname.startsWith(`${item.href}/`)
+    )
       return true;
 
     return item.children.some((child) => isPathActive(child));

@@ -27,7 +27,10 @@ import { IrdSyncBadge } from "@/components/billing/IrdSyncBadge";
 import { ItemizedCreditNoteModal } from "@/components/billing/ItemizedCreditNoteModal";
 import { pathologyBillingService } from "@/services/pathologyBillingService";
 import { calculateTaxBreakdown } from "@/utils/taxEngine";
-import type { ItemSelectionEntry } from "@/services/core/billingLifecycleCore";
+import {
+  isRecordLocked,
+  type ItemSelectionEntry,
+} from "@/services/core/billingLifecycleCore";
 import { billingApi } from "@/services/api/billingApi";
 import { clinicService } from "@/services/clinicService";
 import { useAuthContext } from "@/context/AuthContext";
@@ -632,8 +635,7 @@ export default function PathologyInvoiceDetailPage() {
             >
               Print Invoice
             </Button>
-            {!invoice.irdSynced &&
-              invoice.status !== "cancelled" &&
+            {!isRecordLocked(invoice as any, ["paid", "cancelled"]) &&
               !invoice.isCreditNote && (
                 <Button
                   color="secondary"

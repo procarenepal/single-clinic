@@ -24,6 +24,7 @@ import {
 } from "@/services/dailyReportService";
 import {
   shareOfInvoiceForKind,
+  sumNonWalletPayments,
   type RevenueByKind,
 } from "@/services/core/cashLedgerCore";
 import {
@@ -877,7 +878,11 @@ export default function DailyReportPage() {
                       {formatCurrency(
                         !isClinicAdmin && currentDoctorId
                           ? reportData.billing.reduce(
-                              (sum, b) => sum + (b.paidAmount || 0),
+                              (sum, b) =>
+                                sum +
+                                (b.paymentsToday && b.paymentsToday.length > 0
+                                  ? sumNonWalletPayments(b.paymentsToday)
+                                  : b.paidAmount || 0),
                               0,
                             )
                           : reportData.cash.totalCollected,

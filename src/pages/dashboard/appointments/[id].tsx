@@ -15,6 +15,7 @@ import { useAuthContext } from "@/context/AuthContext";
 import { appointmentService } from "@/services/appointmentService";
 import { patientService } from "@/services/patientService";
 import { doctorService } from "@/services/doctorService";
+import { expertService } from "@/services/expertService";
 import { appointmentTypeService } from "@/services/appointmentTypeService";
 import { appointmentBillingService } from "@/services/appointmentBillingService";
 import { walletService } from "@/services/walletService";
@@ -24,7 +25,13 @@ import {
   reverseVisitPlan,
   canCompleteCheckout,
 } from "@/services/core/visitLifecycleCore";
-import { Appointment, Patient, Doctor, AppointmentType } from "@/types/models";
+import {
+  Appointment,
+  Patient,
+  Doctor,
+  Expert,
+  AppointmentType,
+} from "@/types/models";
 
 export default function AppointmentDetailsPage() {
   const { id } = useParams<{ id: string }>();
@@ -36,6 +43,7 @@ export default function AppointmentDetailsPage() {
   const [appointment, setAppointment] = useState<Appointment | null>(null);
   const [patient, setPatient] = useState<Patient | null>(null);
   const [doctor, setDoctor] = useState<Doctor | null>(null);
+  const [expert, setExpert] = useState<Expert | null>(null);
   const [appointmentType, setAppointmentType] =
     useState<AppointmentType | null>(null);
   // Tracks which action button is in flight, so a double-click can't fire
@@ -69,11 +77,21 @@ export default function AppointmentDetailsPage() {
 
         setAppointment(appointmentData);
 
-        // Load related data in parallel
-        const [patientData, doctorData, appointmentTypeData] =
+        // Load related data in parallel. A visit can be assigned to either
+        // a Doctor (doctorId) or an Expert (assignedExpertId) — both are
+        // fetched (each tolerating the other's id being absent/invalid)
+        // so the Doctor/Expert Information card below has something to
+        // show either way, instead of silently rendering nothing for an
+        // expert-performed visit.
+        const [patientData, doctorData, expertData, appointmentTypeData] =
           await Promise.all([
             patientService.getPatientById(appointmentData.patientId),
-            doctorService.getDoctorById(appointmentData.doctorId),
+            appointmentData.doctorId
+              ? doctorService.getDoctorById(appointmentData.doctorId)
+              : Promise.resolve(null),
+            appointmentData.assignedExpertId
+              ? expertService.getExpertById(appointmentData.assignedExpertId)
+              : Promise.resolve(null),
             appointmentTypeService.getAppointmentTypeById(
               appointmentData.appointmentTypeId,
             ),
@@ -81,6 +99,7 @@ export default function AppointmentDetailsPage() {
 
         setPatient(patientData);
         setDoctor(doctorData);
+        setExpert(expertData);
         setAppointmentType(appointmentTypeData);
       } catch (err) {
         console.error("Error loading appointment details:", err);
@@ -116,6 +135,15 @@ export default function AppointmentDetailsPage() {
       const priorNotes = appt.notes || "";
 
       if (plan.walletCreditToReturn > 0) {
+        // Guards against a retry (dropped response, double-click)
+        // re-issuing the same refund — see claimVisitReversal's doc
+        // comment in appointmentService.ts.
+        const claim = await appointmentService.claimVisitReversal(appt.id);
+
+        if (!claim.claimed) {
+          return { ok: false, reason: claim.reason };
+        }
+
         await walletService.refundFunds(
           appt.patientId,
           appt.clinicId || clinicId || "",
@@ -653,24 +681,28 @@ export default function AppointmentDetailsPage() {
             </Card>
           )}
 
-          {/* Doctor Information */}
-          {doctor && (
+          {/* Doctor/Expert Information */}
+          {(doctor || expert) && (
             <Card>
               <CardHeader className="bg-mountain-50/50">
                 <h3 className="font-semibold text-[15px] text-mountain-900">
-                  Doctor Information
+                  {doctor ? "Doctor Information" : "Expert Information"}
                 </h3>
               </CardHeader>
               <Divider />
               <CardBody className="gap-4">
                 <div className="flex items-center gap-3">
-                  <Avatar color="secondary" name={doctor.name} size="lg" />
+                  <Avatar
+                    color="secondary"
+                    name={doctor ? doctor.name : expert!.name}
+                    size="lg"
+                  />
                   <div>
                     <h4 className="text-[14.5px] font-semibold text-mountain-900">
-                      Dr. {doctor.name}
+                      {doctor ? `Dr. ${doctor.name}` : expert!.name}
                     </h4>
                     <p className="text-[12.5px] text-mountain-500">
-                      {doctor.speciality}
+                      {doctor ? doctor.speciality : expert!.speciality}
                     </p>
                   </div>
                 </div>
@@ -681,7 +713,9 @@ export default function AppointmentDetailsPage() {
                       Type
                     </h5>
                     <p className="text-[13.5px] text-mountain-900 capitalize">
-                      {doctor.doctorType} Doctor
+                      {doctor
+                        ? `${doctor.doctorType} Doctor`
+                        : `${expert!.expertType} Expert`}
                     </p>
                   </div>
 
@@ -690,21 +724,21 @@ export default function AppointmentDetailsPage() {
                       Contact
                     </h5>
                     <p className="text-[13.5px] text-mountain-900">
-                      {doctor.phone}
+                      {doctor ? doctor.phone : expert!.phone}
                     </p>
-                    {doctor.email && (
+                    {(doctor ? doctor.email : expert!.email) && (
                       <p className="text-[13.5px] text-mountain-900">
-                        {doctor.email}
+                        {doctor ? doctor.email : expert!.email}
                       </p>
                     )}
                   </div>
 
                   <div>
                     <h5 className="text-[13px] font-medium text-mountain-700">
-                      NMC Number
+                      {doctor ? "NMC Number" : "License Number"}
                     </h5>
                     <p className="text-[13.5px] text-mountain-900">
-                      {doctor.nmcNumber}
+                      {doctor ? doctor.nmcNumber : expert!.licenseNumber}
                     </p>
                   </div>
                 </div>

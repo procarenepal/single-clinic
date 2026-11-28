@@ -644,6 +644,60 @@ export const appointmentService = {
     return result;
   },
 
+  /**
+   * Claim the right to refund this visit's deposit back to the patient's
+   * wallet, for cancel/no-show. The refund (walletService.refundFunds) is
+   * issued BEFORE the status write that would otherwise mark the visit
+   * reversed — deliberately, so a refund failure leaves the visit
+   * untouched and simply retriable. But that same ordering means a retry
+   * after the refund succeeded and the status write failed (dropped
+   * network response, double-click before the button disabled) would see
+   * the visit still in its pre-reversal status and refund it a second
+   * time. This re-reads the visit fresh and writes a claim marker in one
+   * transaction immediately before the refund, so only the first attempt
+   * can proceed.
+   *
+   * The claim expires after 60s (mirrors patientPackageService's
+   * refundUnusedSessions claim) rather than locking permanently — a
+   * genuinely abandoned attempt (closed tab, crashed request) must stay
+   * retriable, not strand the deposit forever.
+   */
+  async claimVisitReversal(
+    appointmentId: string,
+  ): Promise<{ claimed: boolean; reason?: string }> {
+    const appointmentRef = doc(db, "appointments", appointmentId);
+
+    return runTransaction(db, async (transaction) => {
+      const snap = await transaction.get(appointmentRef);
+
+      if (!snap.exists()) {
+        return { claimed: false, reason: "Appointment not found." };
+      }
+
+      const data = snap.data();
+      const claimedAt = data.depositReversalClaimedAt;
+      const claimedAtMs =
+        claimedAt && typeof claimedAt.toDate === "function"
+          ? claimedAt.toDate().getTime()
+          : 0;
+      const claimIsLive = claimedAtMs > 0 && Date.now() - claimedAtMs < 60_000;
+
+      if (claimIsLive) {
+        return {
+          claimed: false,
+          reason:
+            "This visit's refund is already being processed. Please wait a moment and try again.",
+        };
+      }
+
+      transaction.update(appointmentRef, {
+        depositReversalClaimedAt: Timestamp.now(),
+      });
+
+      return { claimed: true };
+    });
+  },
+
   async markCheckInDepositFailed(
     appointmentId: string,
     failed: boolean,

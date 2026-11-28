@@ -576,7 +576,16 @@ export default function AppointmentsPage() {
       // check-in; clearing the visit's deposit record below without paying
       // it back made it vanish. Refunded first, the way the desk's no-show
       // already does, so a failure here leaves the visit's record intact.
+      // claimVisitReversal guards against a retry (after a dropped
+      // response, or a double-click) re-issuing the same refund a second
+      // time — see its doc comment in appointmentService.ts.
       if (plan.walletCreditToReturn > 0) {
+        const claim = await appointmentService.claimVisitReversal(appt.id);
+
+        if (!claim.claimed) {
+          return { ok: false, reason: claim.reason };
+        }
+
         await walletService.refundFunds(
           appt.patientId,
           appt.clinicId || clinicId || "",

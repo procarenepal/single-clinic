@@ -6,7 +6,37 @@ import {
   splitRevenueByLineKind,
   shareOfInvoiceForKind,
   walletRefundableAmount,
+  sumNonWalletPayments,
 } from "../cashLedgerCore";
+
+describe("sumNonWalletPayments", () => {
+  it("excludes wallet-funded payments from a doctor-scoped collection total", () => {
+    // Same visit shape as the walletRefundableAmount tests above: NPR 500
+    // from the wallet deposit, NPR 65 cash for the tax. Only the 65 is
+    // money that physically arrived today against this invoice.
+    expect(
+      sumNonWalletPayments([
+        { amount: 500, method: "wallet" },
+        { amount: 65, method: "cash" },
+      ]),
+    ).toBe(65);
+  });
+
+  it("sums every payment when none are wallet-funded", () => {
+    expect(
+      sumNonWalletPayments([
+        { amount: 300, method: "cash" },
+        { amount: 200, method: "card" },
+      ]),
+    ).toBe(500);
+  });
+
+  it("ignores non-positive amounts and handles an empty/missing list", () => {
+    expect(sumNonWalletPayments([{ amount: 0, method: "cash" }])).toBe(0);
+    expect(sumNonWalletPayments([])).toBe(0);
+    expect(sumNonWalletPayments(undefined)).toBe(0);
+  });
+});
 
 describe("walletRefundableAmount", () => {
   it("refunds only the wallet part of a wallet-then-cash visit", () => {

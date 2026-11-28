@@ -581,10 +581,14 @@ export const pathologyBillingService = {
       irdEnabled: Boolean(clinic?.irdEnabled),
       // A credit note belongs to the fiscal year of the invoice it
       // reverses, not to today (see creditNoteDocumentTail) — this field
-      // carries that original date through for exactly that case; a
-      // regular invoice has none, so this falls back to now.
+      // carries that original date through for exactly that case. Short of
+      // that, a caller-chosen invoiceDate must drive the fiscal year too
+      // (see appointmentBillingService.createBilling's matching comment)
+      // — only when neither is set does this fall back to now.
       fiscalYear: getNepaliFiscalYear(
-        (billingData as any).originalInvoiceDateForFiscalYear || new Date(),
+        (billingData as any).originalInvoiceDateForFiscalYear ||
+          billingData.invoiceDate ||
+          new Date(),
       ),
       // Credit notes/sales returns must route to IRD's /api/billreturn, not /api/bill.
       isReturn: isCreditNote,

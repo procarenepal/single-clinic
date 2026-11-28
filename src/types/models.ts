@@ -521,6 +521,14 @@ export interface Appointment {
   depositFromCredit?: number;
   /** Set when the last check-in deposit attempt failed after the fee was put on the visit; cleared when one succeeds. */
   checkInDepositFailedAt?: Date | null;
+  /**
+   * Internal-only claim marker for a cancel/no-show's deposit-to-wallet
+   * refund — set right before the refund is issued, so a retry after the
+   * refund succeeded but the status write failed can't re-refund the same
+   * deposit. Self-expires after 60s (see appointmentService.claimVisitReversal)
+   * so a genuinely abandoned attempt doesn't strand the visit forever.
+   */
+  depositReversalClaimedAt?: Date;
   checkoutCompleted?: boolean;
   /** When the patient actually arrived; wait time and escalation run from here, not from creation. */
   checkedInAt?: Date;

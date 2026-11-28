@@ -19,8 +19,26 @@ import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { useAuthContext } from "@/context/AuthContext";
 import { pathologyBillingService } from "@/services/pathologyBillingService";
+import { isRecordLocked } from "@/services/core/billingLifecycleCore";
 import { PathologyBilling } from "@/types/models";
 import PathologyBillingTab from "@/components/pathology/PathologyBillingTab";
+
+// Mirrors pathologyBillingService.updateBilling's own lock check exactly
+// (paid/cancelled/IRD-synced) — without this, staff could fill out the
+// entire edit form only to hit a generic "IRD Tax Compliance Error" on
+// save, with no earlier warning that the invoice was never editable.
+function lockedInvoiceMessage(invoice: PathologyBilling): string | null {
+  if (!isRecordLocked(invoice as any, ["paid", "cancelled"])) return null;
+
+  if ((invoice as any).status === "cancelled") {
+    return "This invoice has been cancelled and can no longer be edited.";
+  }
+  if ((invoice as any).status === "paid") {
+    return "This invoice is fully paid and locked for tax compliance. Issue a credit note instead of editing it.";
+  }
+
+  return "This invoice has been filed with IRD and is locked for tax compliance. Issue a credit note instead of editing it.";
+}
 
 export default function PathologyEditInvoicePage() {
   const { id: invoiceId } = useParams<{ id: string }>();
@@ -92,6 +110,25 @@ export default function PathologyEditInvoicePage() {
           onClick={() => navigate("/dashboard/pathology?tab=billing")}
         >
           Back to Invoices
+        </Button>
+      </div>
+    );
+  }
+
+  const lockedMessage = lockedInvoiceMessage(invoice);
+
+  if (lockedMessage) {
+    return (
+      <div className="bg-surface border border-border-base rounded p-12 text-center">
+        <h3 className="text-[15px] font-semibold text-text-main mb-1">
+          Invoice Locked
+        </h3>
+        <p className="text-[13.5px] text-text-muted mb-6">{lockedMessage}</p>
+        <Button
+          color="primary"
+          onClick={() => navigate(`/dashboard/pathology-billing/${invoice.id}`)}
+        >
+          View Invoice
         </Button>
       </div>
     );

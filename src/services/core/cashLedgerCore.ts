@@ -160,6 +160,30 @@ export function summariseCashCollections(input: {
   };
 }
 
+/**
+ * Sums a single invoice's today-dated payments, excluding any funded from
+ * the wallet — the same exclusion summariseCashCollections applies
+ * clinic-wide, but usable per-invoice so a doctor-scoped "Cash Collection"
+ * figure (built by filtering invoices to one doctor, not from the
+ * clinic-wide deposit/payment event lists) doesn't double-count a
+ * wallet-funded payment as money that physically arrived today.
+ */
+export function sumNonWalletPayments(
+  payments:
+    | Array<{ amount?: number | null; method?: string | null }>
+    | undefined
+    | null,
+): number {
+  return (payments || []).reduce((sum, payment) => {
+    const amount = payment.amount || 0;
+
+    if (amount <= 0) return sum;
+    if ((payment.method || "").toLowerCase() === WALLET_METHOD) return sum;
+
+    return sum + amount;
+  }, 0);
+}
+
 export interface RevenueByKind {
   clinical: number;
   pathology: number;
