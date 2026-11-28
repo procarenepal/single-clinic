@@ -1665,7 +1665,7 @@ export default function ReportsPage() {
                                     : "Unknown Doctor")}
                               </div>
                               <div className="text-xs text-mountain-500">
-                                {doctor?.speciality || "N/A"}
+                                {doctor?.speciality || expert?.speciality || "N/A"}
                               </div>
                             </td>
                             <td className="whitespace-nowrap">

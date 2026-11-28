@@ -461,9 +461,26 @@ export default function AppointmentsPage() {
 
     return "Unknown Doctor";
   };
-  const getDoctorSpecialityById = (doctorId: string) => {
-    if (!doctorId || doctorId === "unknown") return "Pending Assignment";
-    return doctors.find((d) => d.id === doctorId)?.speciality || "Unknown Speciality";
+  const getDoctorSpecialityById = (
+    doctorId: string,
+    assignedExpertId?: string | null,
+  ) => {
+    if (doctorId && doctorId !== "unknown" && doctorId !== "unassigned") {
+      const doctor = doctors.find((d) => d.id === doctorId);
+
+      if (doctor) return doctor.speciality || "Unknown Speciality";
+    }
+    // Same gap as getDoctorNameById: a visit assigned to an Expert has its
+    // own speciality field, never consulted here before.
+    if (assignedExpertId) {
+      const expert = experts.find((e) => e.id === assignedExpertId);
+
+      if (expert) return expert.speciality || "Unknown Speciality";
+    }
+    if (!doctorId || doctorId === "unknown" || doctorId === "unassigned")
+      return "Pending Assignment";
+
+    return "Unknown Speciality";
   };
   const getAppointmentTypeNameById = (appointmentTypeId: string) => {
     if (!appointmentTypeId || appointmentTypeId === "unknown") return "General Consultation";
@@ -880,7 +897,10 @@ export default function AppointmentsPage() {
                               : withDoctorPrefix(doctorName)}
                           </p>
                           <p className="text-[11.5px] text-text-muted">
-                            {getDoctorSpecialityById(appointment.doctorId)}
+                            {getDoctorSpecialityById(
+                              appointment.doctorId,
+                              appointment.assignedExpertId,
+                            )}
                           </p>
                         </>
                       )}
@@ -1318,7 +1338,10 @@ export default function AppointmentsPage() {
                                 {dName}
                               </div>
                               <div className="text-[11.5px] text-text-muted">
-                                {getDoctorSpecialityById(app.doctorId)}
+                                {getDoctorSpecialityById(
+                                  app.doctorId,
+                                  app.assignedExpertId,
+                                )}
                               </div>
                             </>
                           )}
