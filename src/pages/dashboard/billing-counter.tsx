@@ -18,6 +18,7 @@
  */
 
 import React, { useEffect, useMemo, useState } from "react";
+import { isToday } from "date-fns";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import {
   IoReceiptOutline,
@@ -677,8 +678,20 @@ export default function BillingCounterPage() {
         );
         const patientAppointments =
           await appointmentService.getAppointmentsByPatient(patient.id);
+        // getAppointmentsByPatient returns this patient's ENTIRE history,
+        // not just today — without the isToday() bound, an old appointment
+        // abandoned weeks or months ago (booked, maybe a charge added, then
+        // never cancelled or checked out) matched this condition forever
+        // and permanently blocked every future Billing Counter sale for
+        // that patient. The message also points staff at "the Billing
+        // Counter queue," which (like the front-office desk) only ever
+        // shows ONE day — a stale visit from another day would never
+        // actually appear there, so staff had no way to act on the warning
+        // at all. Scoped to today: the one case this guard exists for (a
+        // visit that's about to be checked out and invoiced right now).
         const openVisit = patientAppointments.find(
           (a: any) =>
+            isToday(a.appointmentDate) &&
             a.status !== "cancelled" &&
             a.status !== "no-show" &&
             !a.billingId &&
