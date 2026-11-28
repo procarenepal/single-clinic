@@ -36,6 +36,7 @@ import { appointmentTypeService } from "@/services/appointmentTypeService";
 import { patientService } from "@/services/patientService";
 import { referralPartnerService } from "@/services/referralPartnerService";
 import { findDuplicateChargeVisit } from "@/services/core/visitChargeCore";
+import { enabledPaymentMethods } from "@/components/billing/PaymentCapture";
 import {
   getLastPaymentMethod,
   setLastPaymentMethod,
@@ -909,8 +910,11 @@ export default function PatientBillingTab({
   };
 
   // ── Data helpers ────────────────────────────────────────────────────────────
-  const availableMethods =
-    billingSettings?.paymentMethods?.filter((m) => m.isEnabled) || [];
+  // Was `m.isEnabled` (truthy-only) — a method whose isEnabled field was
+  // never explicitly set shows up on every PaymentCapture-driven screen
+  // (its own filter is `!== false`) but silently disappeared from just
+  // this tab's Record Payment dropdown. Using the same shared helper here.
+  const availableMethods = enabledPaymentMethods(billingSettings);
   const fmtDate = (d: Date) =>
     new Date(d).toLocaleDateString("en-US", {
       year: "numeric",

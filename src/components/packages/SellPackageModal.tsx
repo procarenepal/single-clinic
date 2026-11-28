@@ -2,7 +2,6 @@ import { useState, useEffect, useRef } from "react";
 
 import {
   Button,
-  Input,
   Modal,
   ModalContent,
   ModalHeader,
@@ -27,6 +26,12 @@ import { ensureSessionLine } from "@/services/visitLineService";
 import { addToast } from "@/components/ui/toast";
 import { useAuthContext } from "@/context/AuthContext";
 import { usePaymentIdempotencyKey } from "@/hooks/usePaymentIdempotencyKey";
+import {
+  PaymentCapture,
+  initialPaymentCapture,
+  paymentCaptureProblem,
+  type PaymentCaptureValue,
+} from "@/components/billing/PaymentCapture";
 
 interface SellPackageModalProps {
   isOpen: boolean;
@@ -51,8 +56,15 @@ export default function SellPackageModal({
 
   const [selectedPatientId, setSelectedPatientId] = useState("");
   const [selectedPackageId, setSelectedPackageId] = useState("");
-  const [paymentMethod, setPaymentMethod] = useState("cash");
-  const [reference, setReference] = useState("");
+  // Previously a hardcoded <select> (cash/card/eSewa/Khalti/bank transfer)
+  // that ignored billingSettings entirely, unlike every other screen that
+  // captures a payment — a clinic-disabled method still showed here, and a
+  // clinic-added custom method never did. PaymentCapture is the one place
+  // this is meant to live (see its own header comment).
+  const [capture, setCapture] = useState<PaymentCaptureValue>({
+    method: "cash",
+    reference: "",
+  });
   const [notes, setNotes] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
   // A same-tick double-click/double-fired submit event lands before React
@@ -93,8 +105,7 @@ export default function SellPackageModal({
       paymentKey.reset();
       setSelectedPatientId("");
       setSelectedPackageId("");
-      setPaymentMethod("cash");
-      setReference("");
+      setCapture(initialPaymentCapture(billingSettings));
       setNotes("");
       setStartSessionInstantly(false);
       setSessionClinicianKey("");
@@ -155,6 +166,18 @@ export default function SellPackageModal({
 
         return;
       }
+    }
+
+    const captureProblem = paymentCaptureProblem(billingSettings, capture);
+
+    if (captureProblem) {
+      addToast({
+        title: "Validation Error",
+        description: captureProblem,
+        color: "warning",
+      });
+
+      return;
     }
 
     if (!selectedPackageId) {
@@ -283,8 +306,8 @@ export default function SellPackageModal({
         await appointmentBillingService.recordPayment(
           billingId,
           billingData.totalAmount,
-          paymentMethod,
-          reference,
+          capture.method,
+          capture.reference,
           notes || `Purchased ${pkg.name}`,
           0,
           { idempotencyKey: paymentKey.next() },
@@ -297,7 +320,7 @@ export default function SellPackageModal({
           finalPatientId,
           clinicId,
           pkg.walletCreditAmount,
-          paymentMethod,
+          capture.method,
           `Package Credit: ${pkg.name}`,
           currentUser.uid,
           // Tagged to the sale's own invoice — see the identical fix and
@@ -611,30 +634,12 @@ export default function SellPackageModal({
               )}
             </div>
 
-            <div className="grid grid-cols-2 gap-4">
-              <div>
-                <label className="text-[12px] font-medium text-text-muted mb-1 block">
-                  Payment Method
-                </label>
-                <select
-                  className="w-full px-3 py-2 text-[13px] border border-border-base rounded bg-white focus:outline-none focus:border-primary"
-                  value={paymentMethod}
-                  onChange={(e) => setPaymentMethod(e.target.value)}
-                >
-                  <option value="cash">Cash</option>
-                  <option value="card">Card</option>
-                  <option value="esewa">eSewa</option>
-                  <option value="khalti">Khalti</option>
-                  <option value="bank_transfer">Bank Transfer</option>
-                </select>
-              </div>
-              <Input
-                label="Transaction Reference"
-                placeholder="Optional"
-                value={reference}
-                onChange={(e) => setReference(e.target.value)}
-              />
-            </div>
+            <PaymentCapture
+              idPrefix="sell-package"
+              settings={billingSettings}
+              value={capture}
+              onChange={setCapture}
+            />
 
             {selectedPkg && (
               <p className="text-[11.5px] text-text-muted">

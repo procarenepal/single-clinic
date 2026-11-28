@@ -12,17 +12,29 @@ import {
 import { Link } from "react-router-dom";
 import { doc, getDoc } from "firebase/firestore";
 
-import { Patient, WalletTransaction, PatientPackage } from "@/types/models";
+import {
+  Patient,
+  WalletTransaction,
+  PatientPackage,
+  AppointmentBillingSettings,
+} from "@/types/models";
 import { walletService } from "@/services/walletService";
 import { patientPackageService } from "@/services/patientPackageService";
 import { doctorService } from "@/services/doctorService";
 import { expertService } from "@/services/expertService";
 import { clinicService } from "@/services/clinicService";
+import { appointmentBillingService } from "@/services/appointmentBillingService";
 import { useAuthContext } from "@/context/AuthContext";
 import { Button } from "@/components/ui/button";
 import { addToast } from "@/components/ui/toast";
 import { db } from "@/config/firebase";
 import { REFUND_METHOD_OPTIONS } from "@/components/billing/ItemizedCreditNoteModal";
+import {
+  PaymentCapture,
+  initialPaymentCapture,
+  paymentCaptureProblem,
+  type PaymentCaptureValue,
+} from "@/components/billing/PaymentCapture";
 import { printHtmlViaIframe } from "@/utils/printHtmlViaIframe";
 import { generateNextVisitSlipHTML } from "@/utils/nextVisitSlipPrinting";
 import { generateSessionReceiptHTML } from "@/utils/sessionReceiptPrinting";
@@ -35,7 +47,16 @@ export default function PatientWalletTab({ patient }: { patient: Patient }) {
   const [loading, setLoading] = useState(true);
   const [showAddModal, setShowAddModal] = useState(false);
   const [amount, setAmount] = useState("");
-  const [paymentMethod, setPaymentMethod] = useState("cash");
+  // Previously a hardcoded <select> (cash/card/eSewa/Khalti) that never
+  // even fetched billingSettings, unlike every other screen that captures
+  // a payment — a clinic-disabled method still showed here, and a
+  // clinic-added custom method never did.
+  const [billingSettings, setBillingSettings] =
+    useState<AppointmentBillingSettings | null>(null);
+  const [capture, setCapture] = useState<PaymentCaptureValue>({
+    method: "cash",
+    reference: "",
+  });
   const [notes, setNotes] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [currentBalance, setCurrentBalance] = useState(
@@ -91,6 +112,19 @@ export default function PatientWalletTab({ patient }: { patient: Patient }) {
     loadTransactions();
     loadPackages();
     loadClinicians();
+    if (clinicId) {
+      appointmentBillingService
+        .getBillingSettings(clinicId)
+        .then((settings) => {
+          setBillingSettings(settings);
+          setCapture((prev) =>
+            prev.reference ? prev : initialPaymentCapture(settings),
+          );
+        })
+        .catch((err) =>
+          console.error("Error loading billing settings for wallet tab:", err),
+        );
+    }
   }, [patient.id, clinicId]);
 
   const loadClinicians = async () => {
@@ -459,6 +493,18 @@ export default function PatientWalletTab({ patient }: { patient: Patient }) {
       return;
     }
 
+    const captureProblem = paymentCaptureProblem(billingSettings, capture);
+
+    if (captureProblem) {
+      addToast({
+        title: "Invalid payment method",
+        description: captureProblem,
+        color: "warning",
+      });
+
+      return;
+    }
+
     try {
       addFundsSubmittingRef.current = true;
       setSubmitting(true);
@@ -466,9 +512,12 @@ export default function PatientWalletTab({ patient }: { patient: Patient }) {
         patient.id,
         clinicId,
         depositAmount,
-        paymentMethod,
+        capture.method,
         notes,
         currentUser.uid,
+        undefined,
+        undefined,
+        capture.reference || undefined,
       );
 
       addToast({
@@ -950,22 +999,12 @@ export default function PatientWalletTab({ patient }: { patient: Patient }) {
                   onChange={(e) => setAmount(e.target.value)}
                 />
               </div>
-              <div>
-                <label className="text-[12px] font-medium text-text-muted mb-1 block">
-                  Payment Method
-                </label>
-                <select
-                  className="w-full px-3 py-2 text-[13px] border border-border-base rounded focus:outline-none focus:border-primary bg-white"
-                  value={paymentMethod}
-                  onChange={(e) => setPaymentMethod(e.target.value)}
-                >
-                  <option value="cash">Cash</option>
-                  <option value="card">Card</option>
-                  <option value="esewa">eSewa</option>
-                  <option value="khalti">Khalti</option>
-                  <option value="bank_transfer">Bank Transfer</option>
-                </select>
-              </div>
+              <PaymentCapture
+                idPrefix="wallet-add-funds"
+                settings={billingSettings}
+                value={capture}
+                onChange={setCapture}
+              />
               <div>
                 <label className="text-[12px] font-medium text-text-muted mb-1 block">
                   Notes (Optional)
