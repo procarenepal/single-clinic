@@ -61,6 +61,7 @@ import { getPatientOutstandingSummary } from "@/utils/patientOutstanding";
 import {
   DateRangeFilter,
   DATE_RANGE_OPTIONS,
+  isOnExactDate,
   isWithinDateRange,
   SortDirection,
 } from "@/utils/billingListControls";
@@ -290,6 +291,11 @@ interface PathologyBillingTabProps {
   /** Invoice id to auto-open in the Edit form on mount (e.g. deep-linked from the invoice detail page), and the callback to clear it once consumed. */
   initialEditInvoiceId?: string;
   onInitialEditInvoiceConsumed?: () => void;
+  /** One exact day ("YYYY-MM-DD"), e.g. deep-linked from the Daily Report's
+   * Pathology Revenue card — filters Manage Invoices to that day instead of
+   * the default "all". Takes precedence over the today/week/month preset,
+   * which can't target an arbitrary (possibly past) day at all. */
+  initialDateFilter?: string;
   onRecordResults?: (billing: PathologyBilling) => void;
   /** When true, render only the create/edit form — no Create/Manage/Settings
    * tab bar or the Manage/Settings tab content. Used by the standalone
@@ -338,6 +344,7 @@ export default function PathologyBillingTab({
   branchId,
   initialEditInvoiceId,
   onInitialEditInvoiceConsumed,
+  initialDateFilter,
   onRecordResults,
   hideTabBar,
   onEditComplete,
@@ -1664,9 +1671,11 @@ export default function PathologyBillingTab({
   const dateFilteredBillings = useMemo(
     () =>
       searchedBillings.filter((b) =>
-        isWithinDateRange(b.invoiceDate, dateRangeFilter),
+        initialDateFilter
+          ? isOnExactDate(b.invoiceDate, initialDateFilter)
+          : isWithinDateRange(b.invoiceDate, dateRangeFilter),
       ),
-    [searchedBillings, dateRangeFilter],
+    [searchedBillings, dateRangeFilter, initialDateFilter],
   );
 
   const filteredBillings = useMemo(() => {

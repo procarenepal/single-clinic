@@ -80,6 +80,7 @@ import { getPatientOutstandingSummary } from "@/utils/patientOutstanding";
 import {
   DateRangeFilter,
   DATE_RANGE_OPTIONS,
+  isOnExactDate,
   isWithinDateRange,
   SortDirection,
 } from "@/utils/billingListControls";
@@ -714,6 +715,10 @@ export default function PharmacyPage() {
   const [activeTab, setActiveTab] = useState(
     () => searchParams.get("tab") || "purchased",
   );
+  // One exact day, e.g. deep-linked from the Daily Report's Pharmacy
+  // Revenue card — takes precedence over the today/week/month/all preset
+  // below, which can't target an arbitrary (possibly past) day at all.
+  const exactDateFilter = searchParams.get("date");
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
@@ -2113,11 +2118,13 @@ export default function PharmacyPage() {
       });
     }
 
-    filtered = filtered.filter(
-      (purchase) =>
-        !purchase.purchaseDate ||
-        isWithinDateRange(purchase.purchaseDate, purchasesDateRangeFilter),
-    );
+    filtered = filtered.filter((purchase) => {
+      if (!purchase.purchaseDate) return true;
+
+      return exactDateFilter
+        ? isOnExactDate(purchase.purchaseDate, exactDateFilter)
+        : isWithinDateRange(purchase.purchaseDate, purchasesDateRangeFilter);
+    });
 
     if (purchasesSortField) {
       filtered = [...filtered].sort((a, b) => {

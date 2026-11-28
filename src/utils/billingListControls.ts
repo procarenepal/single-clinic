@@ -47,4 +47,23 @@ export function isWithinDateRange(
   );
 }
 
+/**
+ * Does `date` fall on the single calendar day `isoDate` (a "YYYY-MM-DD"
+ * string, e.g. from a `?date=` deep link)? Used instead of the coarse
+ * today/week/month presets above when a caller wants one exact,
+ * possibly-past day — e.g. the Daily Report's revenue cards linking into
+ * a billing list for whatever date the report itself is showing, not
+ * necessarily today.
+ */
+export function isOnExactDate(date: Date | string, isoDate: string): boolean {
+  const d = typeof date === "string" ? parseLocalDate(date) : date;
+  const target = parseLocalDate(isoDate);
+
+  return (
+    d.getFullYear() === target.getFullYear() &&
+    d.getMonth() === target.getMonth() &&
+    d.getDate() === target.getDate()
+  );
+}
+
 export type SortDirection = "asc" | "desc";

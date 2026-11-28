@@ -217,6 +217,9 @@ export default function PathologyPage() {
     searchParams.get("tab") === "billing" ? "billing" : "tests",
   );
   const editInvoiceId = searchParams.get("editInvoice") || undefined;
+  // Deep-linked from the Daily Report's Pathology Revenue card, e.g.
+  // ?tab=billing&date=2026-11-27 — filters Manage Invoices to that one day.
+  const billingDateFilter = searchParams.get("date") || undefined;
 
   // Re-sync the tab if navigated here with ?tab=billing while already mounted
   // (e.g. from the invoice detail page's Edit link) — the useState above only
@@ -3588,6 +3591,7 @@ export default function PathologyPage() {
               <PathologyBillingTab
                 branchId={branchId!}
                 clinicId={clinicId!}
+                initialDateFilter={billingDateFilter}
                 initialEditInvoiceId={editInvoiceId}
                 onInitialEditInvoiceConsumed={() => {
                   const next = new URLSearchParams(searchParams);
