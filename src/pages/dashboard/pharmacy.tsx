@@ -1623,75 +1623,96 @@ export default function PharmacyPage() {
           }
         }
 
+        // Group all medicine lines from the same billing-counter invoice
+        // into ONE synthetic MedicinePurchase row, so the Sold Items/Med
+        // table shows a single row per invoice instead of one row per
+        // medicine line.
         const billingCounterMedicineSales: MedicinePurchase[] = billingDocs
           .filter((b) => !b.isCreditNote)
-          .flatMap((b) =>
-            (b.items || [])
-              .filter((item: any) => item.lineKind === "medicine")
-              .map((item: any): MedicinePurchase => {
-                // A medicine line's amount is the MRP — VAT is already
-                // inside it and must be backed OUT, not added on top (that
-                // was the same bug `calculateMixedTaxBreakdown` fixes on
-                // the invoice itself; this rebuilds the same split for
-                // display here using the shared single-line helper).
-                const rate = billingLineRate(b, item);
-                const lineAmount = item.amount || 0;
-                const { taxAmount: vat } = calculateInclusiveUnitBreakdown(
-                  lineAmount,
-                  rate,
-                );
-                const { returns, totalReturnedAmount } = creditNotesAsReturns({
-                  invoice: b,
-                  item,
-                  rate,
-                  creditNotes: creditNotesByOriginal.get(b.id) || [],
-                });
+          .map((b) => {
+            const medLines = (b.items || []).filter(
+              (item: any) => item.lineKind === "medicine",
+            );
+            if (medLines.length === 0) return null;
 
-                return {
-                  id: `bc:${b.id}:${item.id}`,
-                  purchaseNo: b.invoiceNumber,
-                  items: [
-                    {
-                      id: item.id,
-                      medicineId: item.appointmentTypeId,
-                      medicineName: item.appointmentTypeName,
-                      expiryDate:
-                        item.batchAllocations?.[0]?.expiryDate || "",
-                      salePrice: item.price,
-                      quantity: item.quantity,
-                      amount: lineAmount,
-                      batchNumber: item.batchAllocations?.[0]?.batchNumber,
-                      taxRate: rate,
-                      hsCode: item.hsCode,
-                    },
-                  ],
-                  total: (item.price || 0) * (item.quantity || 0),
-                  discount: item.discountAmount || 0,
-                  taxPercentage: rate,
-                  taxAmount: vat,
-                  // lineAmount is already the MRP-inclusive total charged —
-                  // vat is a portion of it, not an addition to it.
-                  netAmount: lineAmount,
-                  paymentType: b.paymentMethod || "cash",
-                  paymentStatus: b.paymentStatus,
-                  paymentNote: "",
-                  patientName: b.patientName,
-                  patientPanVat: b.patientPanVat || b.buyerPan,
-                  purchaseDate: b.invoiceDate,
-                  clinicId: b.clinicId,
-                  branchId: b.branchId || b.clinicId,
-                  irdSynced: b.irdSynced,
-                  cbmsResponseCode: b.cbmsResponseCode,
-                  createdBy: b.createdBy,
-                  createdAt: b.invoiceDate,
-                  updatedAt: b.invoiceDate,
-                  returns,
-                  totalReturnedAmount,
-                  sourceType: "billing-counter" as const,
-                  sourceBillingId: b.id,
-                };
-              }),
-          );
+            // Build the aggregated items array and running totals
+            let totalGross = 0;
+            let totalDiscount = 0;
+            let totalVat = 0;
+            let totalNet = 0;
+            const allReturns: any[] = [];
+            let totalReturnedAmount = 0;
+
+            const aggregatedItems = medLines.map((item: any) => {
+              const rate = billingLineRate(b, item);
+              const lineAmount = item.amount || 0;
+              const { taxAmount: vat } = calculateInclusiveUnitBreakdown(
+                lineAmount,
+                rate,
+              );
+              const cr = creditNotesAsReturns({
+                invoice: b,
+                item,
+                rate,
+                creditNotes: creditNotesByOriginal.get(b.id) || [],
+              });
+
+              totalGross += (item.price || 0) * (item.quantity || 0);
+              totalDiscount += item.discountAmount || 0;
+              totalVat += vat;
+              totalNet += lineAmount;
+              allReturns.push(...(cr.returns || []));
+              totalReturnedAmount += cr.totalReturnedAmount || 0;
+
+              return {
+                id: item.id,
+                medicineId: item.appointmentTypeId,
+                medicineName: item.appointmentTypeName,
+                expiryDate:
+                  item.batchAllocations?.[0]?.expiryDate || "",
+                salePrice: item.price,
+                quantity: item.quantity,
+                amount: lineAmount,
+                batchNumber: item.batchAllocations?.[0]?.batchNumber,
+                taxRate: rate,
+                hsCode: item.hsCode,
+              };
+            });
+
+            // Pick the most common tax rate for the top-level field
+            const primaryRate = aggregatedItems.length > 0
+              ? aggregatedItems[0].taxRate
+              : 0;
+
+            return {
+              id: `bc:${b.id}`,
+              purchaseNo: b.invoiceNumber,
+              items: aggregatedItems,
+              total: totalGross,
+              discount: totalDiscount,
+              taxPercentage: primaryRate,
+              taxAmount: totalVat,
+              netAmount: totalNet,
+              paymentType: b.paymentMethod || "cash",
+              paymentStatus: b.paymentStatus,
+              paymentNote: "",
+              patientName: b.patientName,
+              patientPanVat: b.patientPanVat || b.buyerPan,
+              purchaseDate: b.invoiceDate,
+              clinicId: b.clinicId,
+              branchId: b.branchId || b.clinicId,
+              irdSynced: b.irdSynced,
+              cbmsResponseCode: b.cbmsResponseCode,
+              createdBy: b.createdBy,
+              createdAt: b.invoiceDate,
+              updatedAt: b.invoiceDate,
+              returns: allReturns,
+              totalReturnedAmount,
+              sourceType: "billing-counter" as const,
+              sourceBillingId: b.id,
+            } as MedicinePurchase;
+          })
+          .filter(Boolean) as MedicinePurchase[];
 
         // Inventory records clinic assets (an autoclave, a laser handpiece)
         // in the same collection with salePrice 0; they are not for sale.
