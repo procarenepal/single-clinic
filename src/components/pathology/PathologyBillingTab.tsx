@@ -75,6 +75,7 @@ import {
   PathologyParameter,
   ReferringDoctor,
   Doctor,
+  Expert,
   ReferralPartner,
 } from "@/types/models";
 import { PrintLayoutConfig } from "@/types/printLayout";
@@ -85,6 +86,7 @@ import {
   setLastPaymentMethod,
 } from "@/utils/lastUsedPreferences";
 import { doctorService } from "@/services/doctorService";
+import { expertService } from "@/services/expertService";
 import { referralPartnerService } from "@/services/referralPartnerService";
 import { patientService } from "@/services/patientService";
 import { Patient } from "@/types/models";
@@ -427,6 +429,7 @@ export default function PathologyBillingTab({
 
   // Doctors & Partners list
   const [doctors, setDoctors] = useState<Doctor[]>([]);
+  const [experts, setExperts] = useState<Expert[]>([]);
   const [partners, setPartners] = useState<ReferralPartner[]>([]);
 
   // Search state
@@ -543,6 +546,7 @@ export default function PathologyBillingTab({
         clinicData,
         layoutConfigData,
         doctorsList,
+        expertsList,
         partnersList,
         patientsList,
         prescriptionsData,
@@ -556,6 +560,7 @@ export default function PathologyBillingTab({
         clinicService.getClinicById(clinicId),
         clinicService.getPrintLayoutConfig(clinicId),
         doctorService.getDoctorsByClinic(clinicId),
+        expertService.getExpertsByClinic(clinicId).catch(() => []),
         referralPartnerService.getReferralPartnersByClinic(clinicId),
         patientService.getPatientsByClinic(clinicId),
         prescriptionService.getPrescriptionsByClinic(clinicId),
@@ -589,6 +594,7 @@ export default function PathologyBillingTab({
         );
       }
       setDoctors(doctorsList);
+      setExperts(expertsList);
       setPartners(partnersList);
       setPatients(patientsList);
 
@@ -2764,11 +2770,21 @@ export default function PathologyBillingTab({
                     {pendingPathologyOrders.map((rx) => {
                       const pat = patients.find((p) => p.id === rx.patientId);
                       const doc = doctors.find((d) => d.id === rx.doctorId);
+                      // Prescription has no separate "assignedExpertId" —
+                      // an expert-authored one stores the expert's own id
+                      // in doctorId, so the fallback checks experts by the
+                      // same id rather than a different field.
+                      const exp = doc
+                        ? undefined
+                        : experts.find((e) => e.id === rx.doctorId);
 
                       return (
                         <TableRow key={rx.id}>
                           <TableCell>{pat?.name || "Unknown Patient"}</TableCell>
-                          <TableCell>{doc?.name || "Unknown Doctor"}</TableCell>
+                          <TableCell>
+                            {doc?.name ||
+                              (exp ? `${exp.name} (Expert)` : "Unknown Doctor")}
+                          </TableCell>
                           <TableCell>
                             {rx.prescriptionDate
                               ? new Date(

@@ -823,13 +823,19 @@ export default function ReportsPage() {
       const doctor = reportData.doctors.find(
         (d) => d.id === appointment.doctorId,
       );
+      // A visit assigned to an Expert rather than a Doctor otherwise
+      // exported as "Unknown" even though the clinician was known and
+      // correctly recorded, just not a doctor.
+      const expert = reportData.experts.find(
+        (e) => e.id === (appointment as any).assignedExpertId,
+      );
 
       return {
         Date: formatDate(appointment.appointmentDate),
         Time: formatTime(appointment.startTime),
         "Patient Name": patient?.name || "Unknown",
         "Patient Reg #": patient?.regNumber || "N/A",
-        Doctor: doctor?.name || "Unknown",
+        Doctor: doctor?.name || (expert ? `${expert.name} (Expert)` : "Unknown"),
         Status: appointment.status,
         Reason: appointment.reason || "N/A",
         Notes: appointment.notes || "N/A",
@@ -1609,6 +1615,13 @@ export default function ReportsPage() {
                         const doctor = reportData.doctors.find(
                           (d) => d.id === appointment.doctorId,
                         );
+                        // A visit assigned to an Expert rather than a
+                        // Doctor otherwise showed "Unknown Doctor" even
+                        // though the clinician was known and correctly
+                        // recorded, just not a doctor.
+                        const expert = reportData.experts.find(
+                          (e) => e.id === (appointment as any).assignedExpertId,
+                        );
                         const appointmentType =
                           reportData.appointmentTypes.find(
                             (at) => at.id === appointment.appointmentTypeId,
@@ -1646,7 +1659,10 @@ export default function ReportsPage() {
                             </td>
                             <td>
                               <div className="text-[13px] text-mountain-700">
-                                {doctor?.name || "Unknown Doctor"}
+                                {doctor?.name ||
+                                  (expert
+                                    ? `${expert.name} (Expert)`
+                                    : "Unknown Doctor")}
                               </div>
                               <div className="text-xs text-mountain-500">
                                 {doctor?.speciality || "N/A"}

@@ -717,10 +717,21 @@ export default function NewAppointmentPage() {
       ? `${patient.name} (${patient.regNumber})`
       : "Unknown Patient";
   };
-  const getDoctorNameById = (doctorId: string) => {
+  const getDoctorNameById = (
+    doctorId: string,
+    assignedExpertId?: string | null,
+  ) => {
     const doctor = doctors.find((d) => d.id === doctorId);
 
-    return doctor ? `${doctor.name} (${doctor.speciality})` : "Unknown Doctor";
+    if (doctor) return `${doctor.name} (${doctor.speciality})`;
+    // A visit assigned to an Expert rather than a Doctor otherwise showed
+    // "Unknown Doctor" even though the clinician was known and correctly
+    // recorded, just not a doctor.
+    const expert = assignedExpertId
+      ? experts.find((e) => e.id === assignedExpertId)
+      : undefined;
+
+    return expert ? `${expert.name} (Expert)` : "Unknown Doctor";
   };
   const getAppointmentTypeNameById = (appointmentTypeId: string) => {
     const appointmentType = appointmentTypes.find(
@@ -1198,7 +1209,10 @@ export default function NewAppointmentPage() {
                               </div>
                             </td>
                             <td className="py-3 px-5 whitespace-nowrap text-[13px] font-medium text-text-muted">
-                              {getDoctorNameById(app.doctorId)}
+                              {getDoctorNameById(
+                                app.doctorId,
+                                app.assignedExpertId,
+                              )}
                             </td>
                             <td className="py-3 px-5 whitespace-nowrap text-[13px] font-medium text-text-main">
                               {app.startTime ? (

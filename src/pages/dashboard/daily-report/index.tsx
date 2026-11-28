@@ -32,8 +32,9 @@ import {
 } from "@/utils/reportExports";
 import { patientService } from "@/services/patientService";
 import { doctorService } from "@/services/doctorService";
+import { expertService } from "@/services/expertService";
 import { appointmentTypeService } from "@/services/appointmentTypeService";
-import { Patient, Doctor, AppointmentType } from "@/types/models";
+import { Patient, Doctor, Expert, AppointmentType } from "@/types/models";
 import { todayLocalDateString } from "@/services/core/visitBillingCore";
 import { parseLocalDate } from "@/utils/localDate";
 
@@ -137,6 +138,7 @@ export default function DailyReportPage() {
   });
   const [patients, setPatients] = useState<Patient[]>([]);
   const [doctors, setDoctors] = useState<Doctor[]>([]);
+  const [experts, setExperts] = useState<Expert[]>([]);
   const [appointmentTypes, setAppointmentTypes] = useState<AppointmentType[]>(
     [],
   );
@@ -171,15 +173,17 @@ export default function DailyReportPage() {
       if (!clinicId) return;
 
       try {
-        const [patientsData, doctorsData, appointmentTypesData] =
+        const [patientsData, doctorsData, expertsData, appointmentTypesData] =
           await Promise.all([
             patientService.getPatientsByClinic(clinicId),
             doctorService.getDoctorsByClinic(clinicId),
+            expertService.getExpertsByClinic(clinicId),
             appointmentTypeService.getActiveAppointmentTypesByClinic(clinicId),
           ]);
 
         setPatients(patientsData);
         setDoctors(doctorsData);
+        setExperts(expertsData);
         setAppointmentTypes(appointmentTypesData);
       } catch (error) {
         console.error("Error loading supporting data:", error);
@@ -244,10 +248,26 @@ export default function DailyReportPage() {
     return patient ? patient.name : "Unknown Patient";
   };
 
-  const getDoctorNameById = (doctorId: string): string => {
-    const doctor = doctors.find((d) => d.id === doctorId);
+  // A visit can be assigned to a doctor OR an expert — looking up only
+  // doctors meant every expert-performed appointment showed "Unknown
+  // Doctor" in this table, even though the clinician was known and
+  // correctly recorded, just not a doctor.
+  const getClinicianNameForAppointment = (appointment: {
+    doctorId?: string | null;
+    assignedExpertId?: string | null;
+  }): string => {
+    if (appointment.doctorId && appointment.doctorId !== "unassigned") {
+      const doctor = doctors.find((d) => d.id === appointment.doctorId);
 
-    return doctor ? doctor.name : "Unknown Doctor";
+      if (doctor) return doctor.name;
+    }
+    if (appointment.assignedExpertId) {
+      const expert = experts.find((e) => e.id === appointment.assignedExpertId);
+
+      if (expert) return `${expert.name} (Expert)`;
+    }
+
+    return "Unassigned";
   };
 
   const getAppointmentTypeNameById = (appointmentTypeId: string): string => {
@@ -1052,10 +1072,19 @@ export default function DailyReportPage() {
                                   className="text-primary hover:underline font-medium"
                                   to={`/dashboard/doctors/${appointment.doctorId}`}
                                 >
-                                  {getDoctorNameById(appointment.doctorId)}
+                                  {getClinicianNameForAppointment(appointment)}
+                                </Link>
+                              ) : experts.some(
+                                  (e) => e.id === appointment.assignedExpertId,
+                                ) ? (
+                                <Link
+                                  className="text-primary hover:underline font-medium"
+                                  to={`/dashboard/experts/${appointment.assignedExpertId}`}
+                                >
+                                  {getClinicianNameForAppointment(appointment)}
                                 </Link>
                               ) : (
-                                getDoctorNameById(appointment.doctorId)
+                                getClinicianNameForAppointment(appointment)
                               )}
                             </td>
                             <td className="py-1.5 px-3">

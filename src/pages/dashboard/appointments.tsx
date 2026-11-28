@@ -58,6 +58,7 @@ import {
   Appointment,
   Patient,
   Doctor,
+  Expert,
   AppointmentType,
 } from "@/types/models";
 import {
@@ -238,6 +239,7 @@ export default function AppointmentsPage() {
   const [appointments, setAppointments] = useState<Appointment[]>([]);
   const [patients, setPatients] = useState<Patient[]>([]);
   const [doctors, setDoctors] = useState<Doctor[]>([]);
+  const [experts, setExperts] = useState<Expert[]>([]);
   const [appointmentTypes, setAppointmentTypes] = useState<AppointmentType[]>(
     [],
   );
@@ -290,19 +292,26 @@ export default function AppointmentsPage() {
           setCurrentDoctorId(null);
         }
 
-        const [patientsData, doctorsData, appointmentTypesData, packagesData] =
-          await Promise.all([
-            patientService.getPatients(clinicId),
-            doctorService.getDoctors(clinicId),
-            appointmentTypeService.getAppointmentTypesByClinic(clinicId),
-            patientPackageService
-              .getPatientPackagesByClinic(clinicId)
-              .catch(() => []),
-          ]);
+        const [
+          patientsData,
+          doctorsData,
+          expertsData,
+          appointmentTypesData,
+          packagesData,
+        ] = await Promise.all([
+          patientService.getPatients(clinicId),
+          doctorService.getDoctors(clinicId),
+          expertService.getExpertsByClinic(clinicId).catch(() => []),
+          appointmentTypeService.getAppointmentTypesByClinic(clinicId),
+          patientPackageService
+            .getPatientPackagesByClinic(clinicId)
+            .catch(() => []),
+        ]);
 
         if (!cancelled) {
           setPatients(patientsData);
           setDoctors(doctorsData);
+          setExperts(expertsData);
           setAppointmentTypes(appointmentTypesData);
           setPackageFollowUps(
             packagesData
@@ -430,9 +439,27 @@ export default function AppointmentsPage() {
     patients.find((p) => p.id === patientId)?.name || "Unknown Patient";
   const getPatientRegNumberById = (patientId: string) =>
     patients.find((p) => p.id === patientId)?.regNumber || "N/A";
-  const getDoctorNameById = (doctorId: string) => {
-    if (!doctorId || doctorId === "unknown") return "Unassigned";
-    return doctors.find((d) => d.id === doctorId)?.name || "Unknown Doctor";
+  const getDoctorNameById = (
+    doctorId: string,
+    assignedExpertId?: string | null,
+  ) => {
+    if (doctorId && doctorId !== "unknown" && doctorId !== "unassigned") {
+      const doctor = doctors.find((d) => d.id === doctorId);
+
+      if (doctor) return doctor.name;
+    }
+    // A visit assigned to an Expert rather than a Doctor otherwise showed
+    // "Unknown Doctor" even though the clinician was known and correctly
+    // recorded, just not a doctor.
+    if (assignedExpertId) {
+      const expert = experts.find((e) => e.id === assignedExpertId);
+
+      if (expert) return `${expert.name} (Expert)`;
+    }
+    if (!doctorId || doctorId === "unknown" || doctorId === "unassigned")
+      return "Unassigned";
+
+    return "Unknown Doctor";
   };
   const getDoctorSpecialityById = (doctorId: string) => {
     if (!doctorId || doctorId === "unknown") return "Pending Assignment";
@@ -686,7 +713,7 @@ export default function AppointmentsPage() {
 
   const filteredAppointments = getBaseAppointments().filter((appt) => {
     const patientName = getPatientNameById(appt.patientId);
-    const doctorName = getDoctorNameById(appt.doctorId);
+    const doctorName = getDoctorNameById(appt.doctorId, appt.assignedExpertId);
     const matchesSearch =
       patientName.toLowerCase().includes(searchQuery.toLowerCase()) ||
       doctorName.toLowerCase().includes(searchQuery.toLowerCase()) ||
@@ -807,7 +834,10 @@ export default function AppointmentsPage() {
               (appointment as PackageFollowUpAppointment).isPackageFollowUp,
             );
             const patientName = getPatientNameById(appointment.patientId);
-            const doctorName = getDoctorNameById(appointment.doctorId);
+            const doctorName = getDoctorNameById(
+              appointment.doctorId,
+              appointment.assignedExpertId,
+            );
             const { date, time } = formatAppointmentTime(appointment);
             const apptTypeColor = appointmentTypes.find(
               (at) => at.id === appointment.appointmentTypeId,
@@ -1250,7 +1280,10 @@ export default function AppointmentsPage() {
                     );
                     const { date, time } = formatAppointmentTime(app);
                     const patName = getPatientNameById(app.patientId);
-                    const dName = getDoctorNameById(app.doctorId);
+                    const dName = getDoctorNameById(
+                      app.doctorId,
+                      app.assignedExpertId,
+                    );
                     const typeColor = appointmentTypes.find(
                       (at) => at.id === app.appointmentTypeId,
                     )?.color;
