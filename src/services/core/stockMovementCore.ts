@@ -6,7 +6,13 @@ export interface StockMovementLike {
 }
 
 const INBOUND = new Set(["purchase", "returned"]);
-const OUTBOUND = new Set(["sale", "deduction", "expired", "damaged"]);
+const OUTBOUND = new Set([
+  "sale",
+  "deduction",
+  "expired",
+  "damaged",
+  "purchaseReturn",
+]);
 
 const isFiniteNumber = (n: unknown): n is number =>
   typeof n === "number" && Number.isFinite(n);

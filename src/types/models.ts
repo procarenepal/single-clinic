@@ -863,7 +863,13 @@ export interface StockTransaction {
   | "deduction"
   | "expired"
   | "damaged"
-  | "returned";
+  /** Patient returning medicine back to the pharmacy — stock increases.
+   * Written both here (manual entry) and by the sales-return/credit-note
+   * restoration path in unifiedBillingService.ts/pharmacyService.ts. */
+  | "returned"
+  /** Pharmacy returning stock to its supplier — stock decreases. Distinct
+   * from "returned" above, which moves stock the opposite direction. */
+  | "purchaseReturn";
   quantity: number;
   previousStock: number;
   newStock: number;

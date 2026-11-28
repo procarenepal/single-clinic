@@ -29,6 +29,7 @@ import { useAuthContext } from "@/context/AuthContext";
 import { medicineService } from "@/services/medicineService";
 import { pharmacyService } from "@/services/pharmacyService";
 import { canDoPharmacyAction } from "@/services/core/pharmacyPermissionCore";
+import { signedStockMovement } from "@/services/core/stockMovementCore";
 import {
   Medicine,
   MedicineStock,
@@ -481,16 +482,24 @@ export default function StockTab({
         });
       } else {
         // Prefer the exact batch the action was opened for (Write Off
-        // always sets this); only fall back to the ambiguous "first batch
-        // for this medicine" lookup for an ad-hoc manual entry with no
-        // batch context.
+        // always sets this); next, match on the batch number the form
+        // carries (so an ad-hoc entry naming a specific batch hits that
+        // batch even when the medicine has several); only fall back to
+        // the ambiguous "first batch for this medicine" lookup when
+        // neither is available.
         const stockItem = transactionFormData.stockItemId
           ? stockItems.find(
               (item) => item.id === transactionFormData.stockItemId,
             )
-          : stockItems.find(
-              (item) => item.medicineId === transactionFormData.medicineId,
-            );
+          : transactionFormData.batchNumber
+            ? stockItems.find(
+                (item) =>
+                  item.medicineId === transactionFormData.medicineId &&
+                  item.batchNumber === transactionFormData.batchNumber,
+              )
+            : stockItems.find(
+                (item) => item.medicineId === transactionFormData.medicineId,
+              );
 
         const transactionData = {
           medicineId: transactionFormData.medicineId,
@@ -698,6 +707,12 @@ export default function StockTab({
                           CURRENT STOCK
                         </th>
                         <th className="px-5 py-3 text-[11px] font-semibold text-[rgb(var(--color-text-muted))] tracking-[0.06em] uppercase">
+                          RATE (COST / SALE)
+                        </th>
+                        <th className="px-5 py-3 text-[11px] font-semibold text-[rgb(var(--color-text-muted))] tracking-[0.06em] uppercase">
+                          VALUE
+                        </th>
+                        <th className="px-5 py-3 text-[11px] font-semibold text-[rgb(var(--color-text-muted))] tracking-[0.06em] uppercase">
                           STOCK LEVEL
                         </th>
                         <th className="px-5 py-3 text-[11px] font-semibold text-[rgb(var(--color-text-muted))] tracking-[0.06em] uppercase">
@@ -717,7 +732,7 @@ export default function StockTab({
                     <tbody className="divide-y divide-[rgb(var(--color-border))] bg-[rgb(var(--color-surface))]">
                       {isLoading ? (
                         <tr>
-                          <td className="px-5 py-10 text-center" colSpan={7}>
+                          <td className="px-5 py-10 text-center" colSpan={9}>
                             <div className="flex flex-col items-center gap-2 text-[rgb(var(--color-text-muted)/0.7)] text-[12.5px]">
                               <div className="h-5 w-5 border-2 border-primary border-t-transparent rounded-full animate-spin" />
                               <span>Loading stock...</span>
@@ -728,7 +743,7 @@ export default function StockTab({
                         <tr>
                           <td
                             className="px-5 py-10 text-center text-[rgb(var(--color-text-muted))]"
-                            colSpan={7}
+                            colSpan={9}
                           >
                             No stock items found
                           </td>
@@ -737,6 +752,10 @@ export default function StockTab({
                         filteredStockItems.map((item) => {
                           const status = getStockStatus(item);
                           const percentage = getStockPercentage(item);
+                          const totalUnits =
+                            item.currentStock + (item.schemeStock || 0);
+                          const batchValue =
+                            totalUnits * (item.costPrice || 0);
 
                           return (
                             <tr
@@ -814,6 +833,31 @@ export default function StockTab({
                                     </div>
                                   )}
                                 </div>
+                              </td>
+                              <td className="px-5 py-3">
+                                {item.costPrice != null ||
+                                item.salePrice != null ? (
+                                  <p className="text-[12.5px] text-[rgb(var(--color-text-muted))]">
+                                    <span className="font-medium">C:</span>{" "}
+                                    {item.costPrice != null
+                                      ? `NPR ${item.costPrice}`
+                                      : "—"}
+                                    <br />
+                                    <span className="font-medium">S:</span>{" "}
+                                    {item.salePrice != null
+                                      ? `NPR ${item.salePrice}`
+                                      : "—"}
+                                  </p>
+                                ) : (
+                                  <span className="text-[12px] text-[rgb(var(--color-text-muted)/0.4)] italic">
+                                    Not set
+                                  </span>
+                                )}
+                              </td>
+                              <td className="px-5 py-3">
+                                <span className="text-[13px] font-semibold text-[rgb(var(--color-text))] font-[tabular-nums]">
+                                  NPR {batchValue.toLocaleString()}
+                                </span>
                               </td>
                               <td className="px-5 py-3">
                                 {item.maximumStock ? (
@@ -899,6 +943,33 @@ export default function StockTab({
                         })
                       )}
                     </tbody>
+                    {filteredStockItems.length > 0 && (
+                      <tfoot>
+                        <tr className="bg-[rgb(var(--color-surface-2))] border-t-2 border-[rgb(var(--color-border))]">
+                          <td
+                            className="px-5 py-3 text-[12px] font-semibold text-[rgb(var(--color-text))] uppercase tracking-[0.04em]"
+                            colSpan={2}
+                          >
+                            Total ({filteredStockItems.length} batches)
+                          </td>
+                          <td className="px-5 py-3" />
+                          <td className="px-5 py-3 text-[13px] font-bold text-[rgb(var(--color-text))] font-[tabular-nums]">
+                            NPR{" "}
+                            {filteredStockItems
+                              .reduce(
+                                (sum, item) =>
+                                  sum +
+                                  (item.currentStock +
+                                    (item.schemeStock || 0)) *
+                                    (item.costPrice || 0),
+                                0,
+                              )
+                              .toLocaleString()}
+                          </td>
+                          <td className="px-5 py-3" colSpan={4} />
+                        </tr>
+                      </tfoot>
+                    )}
                   </table>
                 </div>
               </div>
@@ -1093,7 +1164,8 @@ export default function StockTab({
                             <td className="px-5 py-3">
                               <span
                                 className={`inline-flex px-2 py-0.5 rounded text-[10px] font-bold border uppercase ${
-                                  transaction.type === "purchase"
+                                  transaction.type === "purchase" ||
+                                  transaction.type === "returned"
                                     ? "bg-health-500/10 text-health-500 border-health-500/20"
                                     : transaction.type === "sale"
                                       ? "bg-primary/10 text-primary border-primary/20"
@@ -1102,7 +1174,11 @@ export default function StockTab({
                                         : "bg-rose-500/10 text-rose-500 border-rose-500/20"
                                 }`}
                               >
-                                {transaction.type}
+                                {transaction.type === "returned"
+                                  ? "Sales Return"
+                                  : transaction.type === "purchaseReturn"
+                                    ? "Purchase Return"
+                                    : transaction.type}
                               </span>
                             </td>
                             <td className="px-5 py-3">
@@ -1112,7 +1188,7 @@ export default function StockTab({
                             </td>
                             <td className="px-5 py-3">
                               <div className="flex items-center gap-1.5">
-                                {transaction.type === "purchase" ? (
+                                {signedStockMovement(transaction) >= 0 ? (
                                   <IoTrendingUpOutline className="text-health-500 w-3.5 h-3.5" />
                                 ) : (
                                   <IoTrendingDownOutline className="text-rose-500 w-3.5 h-3.5" />
@@ -1421,7 +1497,10 @@ export default function StockTab({
                     <option value="adjustment">Adjustment</option>
                     <option value="expired">Expired</option>
                     <option value="damaged">Damaged</option>
-                    <option value="returned">Returned</option>
+                    <option value="returned">Sales Return (from patient)</option>
+                    <option value="purchaseReturn">
+                      Purchase Return (to supplier)
+                    </option>
                   </select>
                 </div>
 

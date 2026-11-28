@@ -1360,18 +1360,25 @@ export const medicineService = {
 
       let newStock = currentStock;
 
-      if (transactionData.type === "purchase") {
+      if (transactionData.type === "purchase" || transactionData.type === "returned") {
+        // "returned" here is a patient returning medicine to the pharmacy —
+        // same direction as a purchase. (Previously this branch didn't
+        // exist at all, so selecting "Returned" wrote a transaction record
+        // claiming stock moved while currentStock stayed unchanged — a
+        // silent no-op.)
         newStock = currentStock + transactionData.quantity;
       } else if (
         transactionData.type === "sale" ||
         transactionData.type === "expired" ||
-        transactionData.type === "damaged"
+        transactionData.type === "damaged" ||
+        transactionData.type === "purchaseReturn"
       ) {
         // Same direction as a sale: this quantity has left the sellable
         // pool. Without this, selecting "Expired"/"Damaged" here wrote a
         // transaction record claiming stock was written off while
         // currentStock stayed completely unchanged — the expired batch
-        // stayed fully sellable.
+        // stayed fully sellable. "purchaseReturn" (stock going back to the
+        // supplier) moves the same direction.
         newStock = Math.max(0, currentStock - transactionData.quantity);
       } else if (transactionData.type === "adjustment") {
         newStock = transactionData.quantity;
@@ -1506,7 +1513,8 @@ export const medicineService = {
       | "adjustment"
       | "expired"
       | "damaged"
-      | "returned",
+      | "returned"
+      | "purchaseReturn",
     startDate?: Date,
     endDate?: Date,
   ): Promise<StockTransaction[]> {
