@@ -2378,6 +2378,7 @@ export default function AppointmentBillingPage() {
                                 b.irdSynced || b.cbmsResponseCode,
                               )}
                               invoiceType="appointment"
+                              needsManualReview={b.irdNeedsManualReview}
                               recordId={b.id}
                               responseCode={b.cbmsResponseCode}
                               synced={Boolean(b.irdSynced)}

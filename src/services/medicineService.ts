@@ -924,6 +924,34 @@ export const medicineService = {
     try {
       const docRef = doc(db, MEDICINE_STOCK_COLLECTION, id);
 
+      // Edit Stock lets staff rename a batch's number with no uniqueness
+      // check at all — renaming it to one that already exists for this
+      // medicine left two docs claiming the same batch number, and a
+      // future refill/lookup by batch number (getMedicineStockByBatch)
+      // would non-deterministically hit whichever one Firestore returned
+      // first.
+      if (updateData.batchNumber) {
+        const currentSnap = await getDoc(docRef);
+
+        if (currentSnap.exists()) {
+          const current = currentSnap.data();
+
+          if (current.batchNumber !== updateData.batchNumber) {
+            const existing = await this.getMedicineStockByBatch(
+              current.medicineId,
+              updateData.batchNumber,
+              current.clinicId,
+            );
+
+            if (existing && existing.id !== id) {
+              throw new Error(
+                `Batch number "${updateData.batchNumber}" is already used by another stock entry for this medicine. Choose a different batch number.`,
+              );
+            }
+          }
+        }
+      }
+
       await updateDoc(docRef, {
         ...this.stripUndefined(updateData),
         updatedAt: serverTimestamp(),

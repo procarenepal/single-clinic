@@ -99,7 +99,7 @@ import {
   visitQueueCandidates,
 } from "@/services/core/visitLifecycleCore";
 import { withDoctorPrefix } from "@/utils/clinicianName";
-import { parseLocalDate } from "@/utils/localDate";
+import { parseLocalDate, formatLocalDate } from "@/utils/localDate";
 import { patientPackageService } from "@/services/patientPackageService";
 import { usePaymentIdempotencyKey } from "@/hooks/usePaymentIdempotencyKey";
 import {
@@ -1026,8 +1026,26 @@ export default function FrontOfficeDesk() {
     }
   }, [intakeMode, selectedExistingPatient, clinicId]);
 
-  // Date filter for the queue
-  const [selectedDate, setSelectedDate] = useState<Date>(new Date());
+  // Date filter for the queue — reads/writes ?date= so navigating to an
+  // invoice and back (or sharing the link) returns to the day actually
+  // being viewed instead of silently resetting the board to today.
+  const initialQueueDateParam = searchParams.get("date");
+  const [selectedDate, setSelectedDateState] = useState<Date>(
+    initialQueueDateParam ? parseLocalDate(initialQueueDateParam) : new Date(),
+  );
+  const setSelectedDate = (d: Date) => {
+    setSelectedDateState(d);
+    setSearchParams(
+      (prev) => {
+        const next = new URLSearchParams(prev);
+
+        next.set("date", formatLocalDate(d));
+
+        return next;
+      },
+      { replace: true },
+    );
+  };
 
   // Global Keyboard Shortcuts
   useEffect(() => {

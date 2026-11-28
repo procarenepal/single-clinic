@@ -31,6 +31,13 @@ export function IrdSyncBadge({
    * Failed badge (no click required) instead of making staff retry just to
    * learn why it's already failing. */
   responseCode,
+  /** Set by the Java backend after its own automatic retry schedule (1m,
+   * 5m, 30m, 2h, 12h) exhausts without success — the billing-help page
+   * already documents this state and tells staff to click Retry Sync,
+   * but until now nothing anywhere actually rendered it, so every
+   * manual-review invoice looked identical to a plain, first-attempt
+   * "Failed". */
+  needsManualReview,
 }: {
   attempted: boolean;
   synced: boolean;
@@ -38,6 +45,7 @@ export function IrdSyncBadge({
   invoiceType: "appointment" | "pathology" | "pharmacy";
   onSynced?: () => void;
   responseCode?: string | null;
+  needsManualReview?: boolean;
 }) {
   const [liveReason, setLiveReason] = useState<string | null>(null);
   const [isHistoryOpen, setIsHistoryOpen] = useState(false);
@@ -111,9 +119,18 @@ export function IrdSyncBadge({
 
   return (
     <div className="flex flex-col gap-1 items-start max-w-[220px]">
-      <span className="text-[10px] bg-danger-50 text-danger-600 px-1.5 py-0.5 rounded font-medium border border-danger-200">
-        ⚠️ Failed
-      </span>
+      {needsManualReview ? (
+        <span
+          className="text-[10px] bg-orange-50 text-orange-700 px-1.5 py-0.5 rounded font-medium border border-orange-200"
+          title="The automatic retry schedule has been exhausted — click Retry Sync once the underlying issue is resolved."
+        >
+          🔶 Needs Manual Review
+        </span>
+      ) : (
+        <span className="text-[10px] bg-danger-50 text-danger-600 px-1.5 py-0.5 rounded font-medium border border-danger-200">
+          ⚠️ Failed
+        </span>
+      )}
       {reason && (
         <p className="text-[10px] text-text-muted leading-snug">{reason}</p>
       )}

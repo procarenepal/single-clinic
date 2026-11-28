@@ -1130,6 +1130,8 @@ export interface MedicinePurchaseReturn {
   javaInvoiceId?: number;
   irdSynced?: boolean;
   cbmsResponseCode?: string;
+  /** Set by the Java backend after repeated automatic retry failures — see IrdSyncBadge. */
+  irdNeedsManualReview?: boolean;
 }
 
 // Purchase Item model for unified purchase handling
@@ -1204,6 +1206,8 @@ export interface MedicinePurchase {
   irdSynced?: boolean;
   irdSyncDate?: Date;
   cbmsResponseCode?: string;
+  /** Set by the Java backend after repeated automatic retry failures — see IrdSyncBadge. */
+  irdNeedsManualReview?: boolean;
 
   printCount?: number;
 
@@ -2197,6 +2201,8 @@ export interface AppointmentBilling {
   irdSyncDate?: Date;
   cbmsResponseCode?: string;
   javaInvoiceId?: number;
+  /** Set by the Java backend after repeated automatic retry failures — see IrdSyncBadge. */
+  irdNeedsManualReview?: boolean;
 
   // Credit Note / Returns
   isCreditNote?: boolean;
@@ -2673,6 +2679,8 @@ export interface PathologyBilling {
   irdSynced?: boolean;
   irdSyncDate?: Date;
   cbmsResponseCode?: string;
+  /** Set by the Java backend after repeated automatic retry failures — see IrdSyncBadge. */
+  irdNeedsManualReview?: boolean;
 
   // Credit Note / Returns
   isCreditNote?: boolean;

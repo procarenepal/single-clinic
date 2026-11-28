@@ -515,6 +515,7 @@ interface MedicinePurchase {
   irdSynced?: boolean;
   irdSyncDate?: Date;
   cbmsResponseCode?: string;
+  irdNeedsManualReview?: boolean;
   createdBy: string;
   createdAt: Date;
   updatedAt: Date;
@@ -712,9 +713,26 @@ export default function PharmacyPage() {
   const { clinicId, currentUser, userData } = useAuthContext();
   const effectiveBranchId: string | undefined = undefined;
 
-  const [activeTab, setActiveTab] = useState(
+  const [activeTab, setActiveTabState] = useState(
     () => searchParams.get("tab") || "purchased",
   );
+  // Previously read ?tab= only on mount and never wrote it back — a tab
+  // click never touched the URL, so Back from an invoice always landed
+  // on the default "purchased" tab regardless of which tab was actually
+  // open.
+  const setActiveTab = (tab: string) => {
+    setActiveTabState(tab);
+    setSearchParams(
+      (prev) => {
+        const next = new URLSearchParams(prev);
+
+        next.set("tab", tab);
+
+        return next;
+      },
+      { replace: true },
+    );
+  };
   // One exact day, e.g. deep-linked from the Daily Report's Pharmacy
   // Revenue card — takes precedence over the today/week/month/all preset
   // below, which can't target an arbitrary (possibly past) day at all.
@@ -753,7 +771,11 @@ export default function PharmacyPage() {
     const tab = searchParams.get("tab");
 
     if (tab) {
-      setActiveTab(tab);
+      // The raw state setter, not the URL-syncing setActiveTab wrapper —
+      // this effect is already reacting to a URL change, so writing back
+      // to the URL again here would be redundant (and risks a feedback
+      // loop if it ever diverged from what's already there).
+      setActiveTabState(tab);
     }
   }, [searchParams]);
 
@@ -5063,6 +5085,9 @@ export default function PharmacyPage() {
                                       purchase.sourceType === "billing-counter"
                                         ? "appointment"
                                         : "pharmacy"
+                                    }
+                                    needsManualReview={
+                                      purchase.irdNeedsManualReview
                                     }
                                     recordId={
                                       purchase.sourceType === "billing-counter"

@@ -902,6 +902,15 @@ export default function EditInvoicePage() {
       )}
 
       <div className="bg-white border border-mountain-200 rounded shadow-sm">
+        {/* The banner above says "editing has been disabled below" — until
+            now that was only true of the Save button. A native disabled
+            fieldset (not individual field-by-field props) is what actually
+            disables every input/select/textarea/button nested inside,
+            including Add/Remove Item, regardless of whether each custom
+            field component itself forwards a `disabled` prop. Deliberately
+            excludes the Summary/Cancel/Update row below (Cancel must
+            always work; Update already has its own disabled check). */}
+        <fieldset className="contents" disabled={isLocked}>
         {/* Basic Information */}
         <div className="px-5 py-4 border-b border-mountain-100 bg-mountain-50/50">
           <h4 className="font-semibold text-[15px] text-mountain-900">
@@ -1254,11 +1263,13 @@ export default function EditInvoicePage() {
             );
           })()}
         </div>
+        </fieldset>
 
         {/* Totals Section */}
         {formData.items.length > 0 && (
           <div className="p-6 bg-mountain-50/20">
             <div className="grid grid-cols-1 md:grid-cols-2 gap-8">
+              <fieldset className="contents" disabled={isLocked}>
               <div className="flex flex-col gap-4">
                 <h4 className="font-semibold text-[14.5px] text-mountain-900 border-b border-mountain-200 pb-2">
                   Discount & Extras
@@ -1326,6 +1337,7 @@ export default function EditInvoicePage() {
                   />
                 </div>
               </div>
+              </fieldset>
 
               <div className="flex flex-col gap-4">
                 <h4 className="font-semibold text-[14.5px] text-mountain-900 border-b border-mountain-200 pb-2">

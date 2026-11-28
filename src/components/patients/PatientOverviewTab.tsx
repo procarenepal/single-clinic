@@ -3,7 +3,7 @@
  * Cards: flat bordered, no shadow. Modal: custom inline.
  */
 import { useEffect, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useLocation } from "react-router-dom";
 import {
   IoPersonOutline,
   IoLocationOutline,
@@ -148,6 +148,15 @@ export default function PatientOverviewTab({
 }: PatientOverviewTabProps) {
   const { clinicId } = useAuthContext();
   const navigate = useNavigate();
+  const location = useLocation();
+  // After delete, every other module convention is "go back to wherever
+  // you came from" — this landed on the bare, unfiltered patient list
+  // instead, discarding whatever search/filter the staff member had
+  // actually been using to find this patient.
+  const goBackAfterDelete = () =>
+    location.key !== "default"
+      ? navigate(-1)
+      : navigate("/dashboard/patients");
   const [layoutConfig, setLayoutConfig] = useState<PrintLayoutConfig | null>(
     null,
   );
@@ -284,7 +293,7 @@ export default function PatientOverviewTab({
         description: `"${patient.name}" removed.`,
         color: "success",
       });
-      navigate("/dashboard/patients");
+      goBackAfterDelete();
     } catch (err) {
       // deletePatient refuses when the patient holds wallet money or owes
       // on an invoice, and says which — show that, not a generic failure.

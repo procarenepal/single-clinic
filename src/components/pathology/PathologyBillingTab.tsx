@@ -2981,6 +2981,7 @@ export default function PathologyBillingTab({
                               billing.irdSynced || billing.cbmsResponseCode,
                             )}
                             invoiceType="pathology"
+                            needsManualReview={billing.irdNeedsManualReview}
                             recordId={billing.id}
                             responseCode={billing.cbmsResponseCode}
                             synced={Boolean(billing.irdSynced)}

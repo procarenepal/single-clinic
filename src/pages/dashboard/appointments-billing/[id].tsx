@@ -1094,6 +1094,7 @@ export default function InvoiceDetailPage() {
                     invoice.irdSynced || invoice.cbmsResponseCode,
                   )}
                   invoiceType="appointment"
+                  needsManualReview={invoice.irdNeedsManualReview}
                   recordId={invoice.id}
                   responseCode={invoice.cbmsResponseCode}
                   synced={Boolean(invoice.irdSynced)}

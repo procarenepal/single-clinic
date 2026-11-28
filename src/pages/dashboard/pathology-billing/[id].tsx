@@ -742,6 +742,7 @@ export default function PathologyInvoiceDetailPage() {
                     invoice.irdSynced || invoice.cbmsResponseCode,
                   )}
                   invoiceType="pathology"
+                  needsManualReview={invoice.irdNeedsManualReview}
                   recordId={invoice.id}
                   responseCode={invoice.cbmsResponseCode}
                   synced={Boolean(invoice.irdSynced)}

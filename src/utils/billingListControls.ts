@@ -38,7 +38,16 @@ export function isWithinDateRange(
     startOfWeek.setDate(now.getDate() - now.getDay());
     startOfWeek.setHours(0, 0, 0, 0);
 
-    return d >= startOfWeek && d <= now;
+    // The upper bound must be END of today, not the current instant —
+    // "today" and "month" below are both unbounded by time-of-day, and a
+    // same-week record dated later today (a future-scheduled appointment
+    // checked earlier in the day) was silently excluded by comparing
+    // against `now` instead.
+    const endOfToday = new Date(now);
+
+    endOfToday.setHours(23, 59, 59, 999);
+
+    return d >= startOfWeek && d <= endOfToday;
   }
 
   // month
