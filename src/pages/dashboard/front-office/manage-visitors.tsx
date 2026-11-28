@@ -249,9 +249,14 @@ export default function ManageVisitorsPage() {
 
   const stats = useMemo(() => {
     const today = new Date().toDateString();
+    // Midnight, not "now" — the label reads as a calendar window, but
+    // carrying the current wall-clock time made the cutoff itself
+    // clock-dependent: a visitor from exactly 7 days ago could fall in or
+    // out of "This Week" depending only on what time of day it's checked.
     const weekStart = new Date();
 
     weekStart.setDate(weekStart.getDate() - 7);
+    weekStart.setHours(0, 0, 0, 0);
 
     return {
       total: visitors.length,

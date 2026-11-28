@@ -404,13 +404,27 @@ export const QueueList: React.FC<QueueListProps> = ({
                         walk-in that just arrived. Available at any active
                         pre-billing/pharmacy stage; single click both ways. */}
                     {onToggleUrgent &&
-                      ["scheduled", "lobby", "triage-done", "doctor", "expert"].includes(
-                        getPatientStage(appts[0]),
-                      ) && (() => {
-                        // Match the header badge's basis (appts.some) so the
-                        // button's on/off state — and what clicking it does
-                        // to sibling appointments — stays consistent with
-                        // what's actually displayed.
+                      (() => {
+                        const activeStages = [
+                          "scheduled",
+                          "lobby",
+                          "triage-done",
+                          "doctor",
+                          "expert",
+                        ];
+                        // appts[0] is just whichever appointment happened to
+                        // sort first — if it's already past the active
+                        // stages (billing/completed) while a sibling is
+                        // still active, the button vanished even though a
+                        // genuinely active visit existed. Same basis as the
+                        // header badge (appts.some) for both the gate and
+                        // which appointment gets toggled.
+                        const activeAppt = appts.find((a) =>
+                          activeStages.includes(getPatientStage(a)),
+                        );
+
+                        if (!activeAppt) return null;
+
                         const anyUrgent = appts.some((a) => a.isUrgent);
 
                         return (
@@ -426,7 +440,7 @@ export const QueueList: React.FC<QueueListProps> = ({
                                 : "Flag as clinically urgent"
                             }
                             type="button"
-                            onClick={() => onToggleUrgent(appts[0])}
+                            onClick={() => onToggleUrgent(activeAppt)}
                           >
                             <IoAlertOutline className="w-3.5 h-3.5" />
                             {anyUrgent ? "Urgent" : "Mark Urgent"}

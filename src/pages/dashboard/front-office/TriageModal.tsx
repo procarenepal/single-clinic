@@ -81,8 +81,18 @@ export const TriageModal: React.FC<TriageModalProps> = ({
     }
   };
 
+  // "bp" was always in this function's own type signature but had no
+  // branch — the Systolic/Diastolic inputs below used a static className
+  // instead, so Temperature/Pulse/SpO2 got abnormal-value highlighting and
+  // Blood Pressure never did, despite the plumbing suggesting it was meant
+  // to. Split into bp-systolic/bp-diastolic (not one shared "bp" band) —
+  // a normal diastolic (~70-80) sits well inside a systolic-sized range
+  // and would never flag, and a borderline systolic sits well inside a
+  // diastolic-sized range and would always flag. General flagging
+  // thresholds (not a diagnostic range), matching the same "highlight,
+  // don't block" style the other three vitals use.
   const getTriageClass = (
-    type: "bp" | "temp" | "pulse" | "spo2",
+    type: "bp-systolic" | "bp-diastolic" | "temp" | "pulse" | "spo2",
     valStr: string,
   ) => {
     const val = parseFloat(valStr);
@@ -95,6 +105,10 @@ export const TriageModal: React.FC<TriageModalProps> = ({
       return "border-saffron-500 focus:border-saffron-500 bg-saffron-50/10 text-saffron-600";
     if (type === "spo2" && val < 95)
       return "border-red-500 focus:border-red-500 bg-red-50/10 text-red-600";
+    if (type === "bp-systolic" && (val < 90 || val > 140))
+      return "border-saffron-500 focus:border-saffron-500 bg-saffron-50/10 text-saffron-600";
+    if (type === "bp-diastolic" && (val < 60 || val > 90))
+      return "border-saffron-500 focus:border-saffron-500 bg-saffron-50/10 text-saffron-600";
 
     return "border-border-base focus:border-primary bg-surface text-text-main";
   };
@@ -139,7 +153,7 @@ export const TriageModal: React.FC<TriageModalProps> = ({
                   (Systolic)
                 </label>
                 <input
-                  className="w-full h-9 px-3 text-[13px] border rounded outline-none transition-colors border-border-base focus:border-primary"
+                  className={`w-full h-9 px-3 text-[13px] border rounded outline-none transition-colors ${getTriageClass("bp-systolic", vitals.bpSystolic)}`}
                   id="triage_bpSystolic"
                   placeholder="e.g. 120"
                   type="number"
@@ -159,7 +173,7 @@ export const TriageModal: React.FC<TriageModalProps> = ({
                   (Diastolic)
                 </label>
                 <input
-                  className="w-full h-9 px-3 text-[13px] border rounded outline-none transition-colors border-border-base focus:border-primary"
+                  className={`w-full h-9 px-3 text-[13px] border rounded outline-none transition-colors ${getTriageClass("bp-diastolic", vitals.bpDiastolic)}`}
                   id="triage_bpDiastolic"
                   placeholder="e.g. 80"
                   type="number"
