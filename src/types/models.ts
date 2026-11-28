@@ -2211,6 +2211,16 @@ export interface AppointmentBilling {
   creditNoteReason?: string;
   hasCreditNote?: boolean; // set on the ORIGINAL invoice once it has been reversed — prevents issuing a second Credit Note against it
   /**
+   * Internal-only claim marker, set on the ORIGINAL invoice right before
+   * a credit note's stock-restore/IRD-filing step runs — closes the
+   * window where two concurrent issueCreditNote calls could both pass
+   * the hasCreditNote check and both physically double-restore stock /
+   * double-file with IRD before either reached the after-the-fact
+   * hasCreditNote write. Self-expires after 60s; see
+   * claimCreditNoteIntent in appointmentBillingService.ts.
+   */
+  creditNoteClaimedAt?: Date | null;
+  /**
    * How a credit note's reversed amount, or a cancelled invoice's
    * already-collected payment, was actually given back (cash/card/wallet/
    * other) — pure reporting metadata read by dailyReportService to feed
@@ -2391,7 +2401,14 @@ export interface AuditLog {
   | "wallet_transaction"
   | "package_session_event"
   | "commission_event"
-  | "enquiry_deleted";
+  | "enquiry_deleted"
+  | "patient_created"
+  | "patient_deleted"
+  | "appointment_created"
+  | "appointment_deleted"
+  | "bed_allotment_created"
+  | "bed_allotment_discharged"
+  | "bed_allotment_deleted";
   performedBy: string; // User ID who performed the action
   performedByEmail?: string; // User email for display
   performedByName?: string; // User name for display
@@ -2688,6 +2705,16 @@ export interface PathologyBilling {
   linkedInvoiceNumber?: string; // invoice NUMBER (not doc id) of the original — sent to IRD as ref_invoice_number
   creditNoteReason?: string;
   hasCreditNote?: boolean; // set on the ORIGINAL invoice once it has been reversed — prevents issuing a second Credit Note against it
+  /**
+   * Internal-only claim marker, set on the ORIGINAL invoice right before
+   * a credit note's stock-restore/IRD-filing step runs — closes the
+   * window where two concurrent issueCreditNote calls could both pass
+   * the hasCreditNote check and both physically double-restore stock /
+   * double-file with IRD before either reached the after-the-fact
+   * hasCreditNote write. Self-expires after 60s; see
+   * claimCreditNoteIntent in appointmentBillingService.ts.
+   */
+  creditNoteClaimedAt?: Date | null;
   /** See AppointmentBilling.refundMethod — same meaning, mirrored here for pathology. */
   refundMethod?: string;
   /** See AppointmentBilling.refundedAmount. */

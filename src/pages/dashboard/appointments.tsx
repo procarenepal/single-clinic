@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from "react";
-import { Link, useNavigate, useSearchParams } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import { createPortal } from "react-dom";
 import {
   format,
@@ -10,7 +10,8 @@ import {
   startOfDay,
   startOfMonth,
 } from "date-fns";
-import { parseLocalDate } from "@/utils/localDate";
+import { parseLocalDate, formatLocalDate } from "@/utils/localDate";
+import { useUrlState } from "@/hooks/useUrlState";
 import {
   IoSearchOutline,
   IoCloseOutline,
@@ -210,20 +211,36 @@ function CustomModal({
 
 export default function AppointmentsPage() {
   const navigate = useNavigate();
-  const [searchParams] = useSearchParams();
-  const initialDoctorId = searchParams.get("doctorId") || "all";
-  // The Daily Report's "Appointments" card deep-links here with
-  // ?date=YYYY-MM-DD, but this was never read — the card's own date
-  // never actually scoped what the list showed on arrival.
-  const initialDateParam = searchParams.get("date");
-  const initialDate = initialDateParam ? parseLocalDate(initialDateParam) : null;
 
   const { clinicId, userData, currentUser, isClinicAdmin: checkAdmin, isSystemOwner: checkOwner } = useAuthContext();
-  const [searchQuery, setSearchQuery] = useState("");
+  // URL-backed, like every sibling list page — this was the one holdout
+  // still using plain useState, so every filter reset on navigate-away-
+  // and-back (opening a patient/appointment and hitting Back).
+  const [searchQuery, setSearchQuery] = useUrlState("q", "");
+  const [selectedStatus, setSelectedStatus] = useUrlState("status", "all");
+  const [selectedDoctor, setSelectedDoctor] = useUrlState("doctorId", "all");
+  // useUrlState only handles strings; selectedDate stays a Date | null at
+  // every call site below, converted at this one boundary.
+  const [selectedDateStr, setSelectedDateStr] = useUrlState("date", "");
+  const selectedDate = selectedDateStr ? parseLocalDate(selectedDateStr) : null;
+  const setSelectedDate = (d: Date | null) =>
+    setSelectedDateStr(d ? formatLocalDate(d) : "");
+  const [selectedTab, setSelectedTab] = useUrlState("tab", "today");
+  // The tabbed view's Today/Upcoming/Past split IS its date semantics —
+  // it never consults selectedDate (see the matchesDate filter below) by
+  // design. A ?date= deep link needs the table layout to actually show
+  // that date, or landing here would silently ignore it — handled as a
+  // one-time mount effect below (not a dynamic default) so later
+  // clearing the date filter doesn't snap the layout back on its own.
+  const [layoutType, setLayoutType] = useUrlState<"tabbed" | "table">(
+    "layout",
+    "tabbed",
+  );
+
+  // Pagination cursor, deliberately NOT URL-backed (see useUrlState's own
+  // doc comment) — losing "page 3" on return is acceptable; it always
+  // resets to 1.
   const [currentPage, setCurrentPage] = useState(1);
-  const [selectedStatus, setSelectedStatus] = useState("all");
-  const [selectedDoctor, setSelectedDoctor] = useState(initialDoctorId);
-  const [selectedDate, setSelectedDate] = useState<Date | null>(initialDate);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [isCancelling, setIsCancelling] = useState(false);
@@ -237,15 +254,14 @@ export default function AppointmentsPage() {
   );
   const [updatingStatus, setUpdatingStatus] = useState<string | null>(null);
 
-  // Layout state
-  // The tabbed view's Today/Upcoming/Past split IS its date semantics —
-  // it never consults selectedDate (see the matchesDate filter below) by
-  // design. A ?date= deep link needs the table layout to actually show
-  // that date, or landing here would silently ignore it.
-  const [layoutType, setLayoutType] = useState<"tabbed" | "table">(
-    initialDate ? "table" : "tabbed",
-  );
-  const [selectedTab, setSelectedTab] = useState("today");
+  useEffect(() => {
+    if (selectedDateStr && layoutType === "tabbed") {
+      setLayoutType("table");
+    }
+    // Mount-only: a deep link's date should pick the layout once, not
+    // every time selectedDateStr/layoutType happen to change afterward.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   // Data state
   const [appointments, setAppointments] = useState<Appointment[]>([]);

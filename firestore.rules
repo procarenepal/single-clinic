@@ -3784,6 +3784,7 @@ match /appointmentBilling/{billingId} {
       'paidAmount', 'balanceAmount', 'paymentStatus', 'paymentMethod',
       'paymentDate', 'paymentReference', 'paymentNotes', 'paymentHistory',
       'previousDuePaidAmount', 'printCount', 'status', 'hasCreditNote',
+      'creditNoteClaimedAt',
       'finalizedBy', 'finalizedAt', 'notes', 'javaInvoiceId', 'updatedAt'
     ]);
   }
@@ -3952,7 +3953,8 @@ match /pathologyBilling/{billingId} {
     return request.resource.data.diff(resource.data).affectedKeys().hasOnly([
       'paidAmount', 'balanceAmount', 'paymentStatus', 'paymentMethod',
       'paymentDate', 'paymentReference', 'paymentNotes', 'paymentHistory',
-      'printCount', 'status', 'hasCreditNote', 'finalizedBy', 'finalizedAt',
+      'printCount', 'status', 'hasCreditNote', 'creditNoteClaimedAt',
+      'finalizedBy', 'finalizedAt',
       'notes', 'javaInvoiceId', 'updatedAt',
       'reportStatus', 'labReferenceNo', 'sampleCollectionDate', 'expectedReportDate'
     ]);

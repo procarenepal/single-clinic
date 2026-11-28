@@ -347,6 +347,20 @@ export const appointmentService = {
             appointmentData.doctorId,
           );
         }
+
+        const { auditLogService } = await import("./auditLogService");
+
+        auditLogService
+          .logEvent("appointment_created", appointmentData.clinicId, {
+            appointmentId: docRef.id,
+            patientId: appointmentData.patientId,
+            doctorId: appointmentData.doctorId,
+            assignedExpertId: appointmentData.assignedExpertId,
+            appointmentTypeId: appointmentData.appointmentTypeId,
+          })
+          .catch((err) =>
+            console.error("Failed to audit-log appointment creation:", err),
+          );
       }
 
       return docRef.id;
@@ -900,6 +914,26 @@ export const appointmentService = {
               data.doctorId,
             );
           }
+
+          // A hard delete with no audit trail at all — the record itself
+          // is gone, so this is the only place that can ever say who
+          // deleted which appointment, and when.
+          const { auditLogService } = await import("./auditLogService");
+
+          auditLogService
+            .logEvent("appointment_deleted", data.clinicId, {
+              appointmentId,
+              patientId: data.patientId,
+              doctorId: data.doctorId,
+              assignedExpertId: data.assignedExpertId,
+              status: data.status,
+            })
+            .catch((err) =>
+              console.error(
+                "Failed to audit-log appointment deletion:",
+                err,
+              ),
+            );
         }
       }
     } catch (error) {

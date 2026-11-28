@@ -284,6 +284,21 @@ export const patientService = {
         }).catch((err) => console.error("Auto-welcome SMS failed:", err));
       }
 
+      if (patientData.clinicId) {
+        const { auditLogService } = await import("./auditLogService");
+
+        auditLogService
+          .logEvent("patient_created", patientData.clinicId, {
+            patientId: docRef.id,
+            patientName: patientData.name,
+            regNumber: patientData.regNumber,
+            mobile: patientData.mobile,
+          })
+          .catch((err) =>
+            console.error("Failed to audit-log patient creation:", err),
+          );
+      }
+
       return docRef.id;
     } catch (error) {
       console.error("Error creating patient:", error);
@@ -665,6 +680,24 @@ export const patientService = {
       const docRef = doc(db, PATIENTS_COLLECTION, id);
 
       await deleteDoc(docRef); // Hard delete
+
+      // A hard delete with no audit trail at all — the record itself is
+      // gone, so this is the only place that can ever say who deleted
+      // which patient, and when.
+      if (clinicId) {
+        const { auditLogService } = await import("./auditLogService");
+
+        auditLogService
+          .logEvent("patient_deleted", clinicId, {
+            patientId: id,
+            patientName: existingPatient?.name,
+            regNumber: existingPatient?.regNumber,
+            mobile: existingPatient?.mobile,
+          })
+          .catch((err) =>
+            console.error("Failed to audit-log patient deletion:", err),
+          );
+      }
 
       // Free the mobile number for reuse — createPatient()/updatePatient()
       // claim a patientMobileKeys doc specifically so a number can be

@@ -646,6 +646,20 @@ export const bedService = {
 
       console.log("Bed allotment created with ID:", allotmentRef.id);
 
+      const { auditLogService } = await import("./auditLogService");
+
+      auditLogService
+        .logEvent("bed_allotment_created", allotmentData.clinicId, {
+          allotmentId: allotmentRef.id,
+          bedId: allotmentData.bedId,
+          bedNumber: allotmentData.bedNumber,
+          patientId: allotmentData.patientId,
+          patientName: allotmentData.patientName,
+        })
+        .catch((err) =>
+          console.error("Failed to audit-log bed allotment creation:", err),
+        );
+
       return allotmentRef.id;
     } catch (error) {
       console.error("Error creating bed allotment:", error);
@@ -698,6 +712,7 @@ export const bedService = {
     try {
       const allotmentRef = doc(db, BED_ALLOTMENTS_COLLECTION, id);
       const now = Timestamp.now();
+      let dischargedAllotment: BedAllotment | null = null;
 
       // Transaction (mirroring the createAllotment fix): reads + guards +
       // writes both the allotment and its bed atomically, so a double
@@ -730,9 +745,33 @@ export const bedService = {
           status: "available",
           updatedAt: now,
         });
+        dischargedAllotment = allotment;
       });
 
       console.log("Bed allotment discharged successfully");
+
+      if (dischargedAllotment) {
+        const { auditLogService } = await import("./auditLogService");
+
+        auditLogService
+          .logEvent(
+            "bed_allotment_discharged",
+            dischargedAllotment.clinicId,
+            {
+              allotmentId: id,
+              bedId: dischargedAllotment.bedId,
+              bedNumber: dischargedAllotment.bedNumber,
+              patientId: dischargedAllotment.patientId,
+              patientName: dischargedAllotment.patientName,
+            },
+          )
+          .catch((err) =>
+            console.error(
+              "Failed to audit-log bed allotment discharge:",
+              err,
+            ),
+          );
+      }
     } catch (error) {
       console.error("Error discharging bed allotment:", error);
       throw error;
@@ -745,6 +784,7 @@ export const bedService = {
   async deleteAllotment(id: string): Promise<void> {
     try {
       const allotmentRef = doc(db, BED_ALLOTMENTS_COLLECTION, id);
+      let deletedAllotment: BedAllotment | null = null;
 
       // Transaction, matching createAllotment/dischargeAllotment: deleting
       // the allotment and freeing the bed used to be two separate,
@@ -771,9 +811,30 @@ export const bedService = {
             updatedAt: Timestamp.now(),
           });
         }
+        deletedAllotment = allotment;
       });
 
       console.log("Bed allotment deleted successfully");
+
+      // A hard delete with no audit trail at all — the record itself is
+      // gone, so this is the only place that can ever say who deleted
+      // which allotment, and when.
+      if (deletedAllotment) {
+        const { auditLogService } = await import("./auditLogService");
+
+        auditLogService
+          .logEvent("bed_allotment_deleted", deletedAllotment.clinicId, {
+            allotmentId: id,
+            bedId: deletedAllotment.bedId,
+            bedNumber: deletedAllotment.bedNumber,
+            patientId: deletedAllotment.patientId,
+            patientName: deletedAllotment.patientName,
+            statusAtDeletion: deletedAllotment.status,
+          })
+          .catch((err) =>
+            console.error("Failed to audit-log bed allotment deletion:", err),
+          );
+      }
     } catch (error) {
       console.error("Error deleting bed allotment:", error);
       throw error;

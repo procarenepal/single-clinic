@@ -762,6 +762,76 @@ async function refundWalletIfApplicable(
 }
 
 /**
+ * Atomically claims the INTENT to issue a credit note for this invoice —
+ * called BEFORE the actual credit note document is created, unlike
+ * claimCreditNoteSlot below (claimed AFTER creation, which only closed the
+ * commission/wallet double-payment window). Two concurrent calls could
+ * both pass the top-of-function hasCreditNote check and both go on to
+ * physically double-restore stock (createDispensingCreditNote) and
+ * double-file an IRD /api/billreturn (createBilling) before either ever
+ * reached claimCreditNoteSlot — irreversible side effects on an external
+ * system, not something a later Firestore claim can undo. This closes
+ * that earlier window the same way claimCreditNoteSlot closes the later
+ * one: only one caller's transaction can win.
+ *
+ * Self-expires after 60s (mirrors patientPackageService.refundUnusedSessions'
+ * refundClaimedAt) so a genuinely abandoned attempt doesn't permanently
+ * block a legitimate retry — releaseCreditNoteIntent additionally clears
+ * it immediately on a caught failure, so the common (non-abandoned)
+ * failure case doesn't have to wait out the TTL at all.
+ */
+async function claimCreditNoteIntent(billingId: string): Promise<void> {
+  await runTransaction(db, async (transaction) => {
+    const ref = doc(db, APPOINTMENT_BILLING_COLLECTION, billingId);
+    const snap = await transaction.get(ref);
+
+    if (!snap.exists()) {
+      throw new Error("Original billing record not found");
+    }
+
+    const current = snap.data() as any;
+
+    if (current.hasCreditNote) {
+      throw new Error(
+        "A Credit Note has already been issued for this invoice.",
+      );
+    }
+
+    const claimedAt = current.creditNoteClaimedAt;
+    const claimedAtMs =
+      claimedAt && typeof claimedAt.toDate === "function"
+        ? claimedAt.toDate().getTime()
+        : 0;
+    const claimIsLive = claimedAtMs > 0 && Date.now() - claimedAtMs < 60_000;
+
+    if (claimIsLive) {
+      throw new Error(
+        "A Credit Note is already being issued for this invoice by another action. Please wait a moment and try again.",
+      );
+    }
+
+    transaction.update(ref, { creditNoteClaimedAt: Timestamp.now() });
+  });
+}
+
+/**
+ * Best-effort release of the intent claim above after a failed attempt
+ * (the Java/IRD call itself threw, or anything between the claim and the
+ * final claimCreditNoteSlot did) — never throws; a failure here just
+ * means the 60s TTL already built into claimCreditNoteIntent is the
+ * fallback instead of an immediate release.
+ */
+async function releaseCreditNoteIntent(billingId: string): Promise<void> {
+  try {
+    await updateDoc(doc(db, APPOINTMENT_BILLING_COLLECTION, billingId), {
+      creditNoteClaimedAt: null,
+    });
+  } catch (err) {
+    console.error("Failed to release credit-note intent claim:", err);
+  }
+}
+
+/**
  * Atomically claims the "has a credit note" slot on an invoice — used by
  * issueCreditNote/issuePartialCreditNote/issueItemizedCreditNote right
  * after they create the actual credit note document. This is the one step
@@ -773,11 +843,9 @@ async function refundWalletIfApplicable(
  * either's write landed, and both go on to reverse commission and refund
  * the wallet for the same original invoice. Wrapping the read+write here
  * in one transaction means only one caller can ever win the claim; the
- * other throws before touching commission or the wallet. It does not
- * prevent a rare duplicate CREDIT NOTE DOCUMENT if two calls' createBilling
- * both finish before either reaches this point — that residual document
- * needs manual review, same as the error message already said — but it
- * does eliminate the double money movement, which was the real damage.
+ * other throws before touching commission or the wallet. Combined with
+ * claimCreditNoteIntent above (claimed BEFORE creation), the stock-
+ * restore/IRD-filing window this alone couldn't close is now covered too.
  */
 async function claimCreditNoteSlot(
   billingId: string,
@@ -2989,15 +3057,31 @@ export const appointmentBillingService = {
       // for a second sale.
       const reversesStock = hasDispensableLines(original.items || []);
 
-      // Either way the filing carries isReturn: true and reaches IRD's
-      // /api/billreturn, so no separate sync call is needed here.
-      const { id: newCreditNoteId, invoiceNumber: newCreditNoteInvoiceNumber } =
-        reversesStock
+      // Claims BEFORE the irreversible stock-restore/IRD-filing step below
+      // — see claimCreditNoteIntent's own doc comment for why this has to
+      // come before creation, not just before the final hasCreditNote
+      // write. Throws if a concurrent call already won the claim.
+      await claimCreditNoteIntent(original.id);
+
+      let newCreditNoteId: string;
+      let newCreditNoteInvoiceNumber: string;
+
+      try {
+        // Either way the filing carries isReturn: true and reaches IRD's
+        // /api/billreturn, so no separate sync call is needed here.
+        const result = reversesStock
           ? await createDispensingCreditNote(original, creditNoteData, {
               reason,
               createdBy,
             })
           : await this.createBilling(creditNoteData);
+
+        newCreditNoteId = result.id;
+        newCreditNoteInvoiceNumber = result.invoiceNumber;
+      } catch (creationError) {
+        await releaseCreditNoteIntent(original.id);
+        throw creationError;
+      }
 
       // Atomically claim the hasCreditNote slot (see claimCreditNoteSlot's
       // own doc comment) — closes the window where two concurrent
@@ -3132,8 +3216,39 @@ export const appointmentBillingService = {
       // medicine line. Latent, not reachable today; if a future caller ever
       // partially-reverses a dispensing invoice, mirror the sibling
       // functions' pattern first.
-      const { id: newCreditNoteId, invoiceNumber: newCreditNoteInvoiceNumber } =
-        await this.createBilling(creditNoteData);
+      // Claims BEFORE the IRD-filing call below — see
+      // claimCreditNoteIntent's own doc comment. This function's own
+      // convention is best-effort (log + return rather than throw), so a
+      // lost claim here is caught and treated the same way a lost
+      // claimCreditNoteSlot race already is, below.
+      try {
+        await claimCreditNoteIntent(original.id);
+      } catch (intentError) {
+        console.error(
+          `Could not claim the credit-note slot for invoice ${original.invoiceNumber} — another action is issuing one concurrently:`,
+          intentError,
+        );
+
+        return null;
+      }
+
+      let newCreditNoteId: string;
+      let newCreditNoteInvoiceNumber: string;
+
+      try {
+        const result = await this.createBilling(creditNoteData);
+
+        newCreditNoteId = result.id;
+        newCreditNoteInvoiceNumber = result.invoiceNumber;
+      } catch (creationError) {
+        await releaseCreditNoteIntent(original.id);
+        console.error(
+          `Error creating partial credit note for invoice ${original.invoiceNumber}:`,
+          creationError,
+        );
+
+        return null;
+      }
 
       // Same atomic claim as issueCreditNote — see claimCreditNoteSlot's
       // doc comment. This function's own convention is best-effort (log +
@@ -3290,13 +3405,27 @@ export const appointmentBillingService = {
       );
       const reversesStock = hasDispensableLines(selectedOriginalItems);
 
-      const { id: newCreditNoteId, invoiceNumber: newCreditNoteInvoiceNumber } =
-        reversesStock
+      // Claims BEFORE the irreversible stock-restore/IRD-filing step below
+      // — see claimCreditNoteIntent's own doc comment.
+      await claimCreditNoteIntent(original.id);
+
+      let newCreditNoteId: string;
+      let newCreditNoteInvoiceNumber: string;
+
+      try {
+        const result = reversesStock
           ? await createDispensingCreditNote(original, creditNoteData, {
               reason,
               createdBy,
             })
           : await this.createBilling(creditNoteData);
+
+        newCreditNoteId = result.id;
+        newCreditNoteInvoiceNumber = result.invoiceNumber;
+      } catch (creationError) {
+        await releaseCreditNoteIntent(original.id);
+        throw creationError;
+      }
 
       // Same atomic claim as issueCreditNote — see claimCreditNoteSlot's
       // doc comment.

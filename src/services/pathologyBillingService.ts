@@ -209,6 +209,62 @@ async function refundWalletIfApplicable(
 }
 
 /**
+ * Atomically claims the INTENT to issue a credit note for this invoice,
+ * BEFORE the actual credit note document is created — see
+ * appointmentBillingService.ts's identical helper for the full reasoning
+ * (closes the earlier window claimCreditNoteSlot below can't: two
+ * concurrent calls both double-filing an IRD /api/billreturn before
+ * either reaches the after-the-fact claim).
+ */
+async function claimCreditNoteIntent(billingId: string): Promise<void> {
+  await runTransaction(db, async (transaction) => {
+    const ref = doc(db, PATHOLOGY_BILLING_COLLECTION, billingId);
+    const snap = await transaction.get(ref);
+
+    if (!snap.exists()) {
+      throw new Error("Original billing record not found");
+    }
+
+    const current = snap.data() as any;
+
+    if (current.hasCreditNote) {
+      throw new Error(
+        "A Credit Note has already been issued for this invoice.",
+      );
+    }
+
+    const claimedAt = current.creditNoteClaimedAt;
+    const claimedAtMs =
+      claimedAt && typeof claimedAt.toDate === "function"
+        ? claimedAt.toDate().getTime()
+        : 0;
+    const claimIsLive = claimedAtMs > 0 && Date.now() - claimedAtMs < 60_000;
+
+    if (claimIsLive) {
+      throw new Error(
+        "A Credit Note is already being issued for this invoice by another action. Please wait a moment and try again.",
+      );
+    }
+
+    transaction.update(ref, { creditNoteClaimedAt: Timestamp.now() });
+  });
+}
+
+/**
+ * Best-effort release of the intent claim above after a failed attempt —
+ * never throws; see appointmentBillingService.ts's identical helper.
+ */
+async function releaseCreditNoteIntent(billingId: string): Promise<void> {
+  try {
+    await updateDoc(doc(db, PATHOLOGY_BILLING_COLLECTION, billingId), {
+      creditNoteClaimedAt: null,
+    });
+  } catch (err) {
+    console.error("Failed to release credit-note intent claim:", err);
+  }
+}
+
+/**
  * Atomically claims the "has a credit note" slot on an invoice — see
  * appointmentBillingService.ts's identical helper for the full reasoning.
  * The old plain read-then-separate-write recheck let two concurrent
@@ -1116,15 +1172,29 @@ export const pathologyBillingService = {
         createdBy,
       });
 
-      // createBilling already submitted this to the Java backend with
-      // isReturn: true (routed to IRD's /api/billreturn) — no separate
-      // sync call needed here. Its returned invoiceNumber is the real,
-      // Java-sequence-assigned number — this used to be pre-computed
-      // locally beforehand and used for the note below, but createBilling
-      // always overwrites invoiceNumber with the Java-assigned one, so
-      // that locally-guessed number never matched what was actually saved.
-      const { id: newCreditNoteId, invoiceNumber: creditNoteInvoiceNumber } =
-        await this.createBilling(creditNoteData);
+      // Claims BEFORE the IRD-filing call below — see
+      // claimCreditNoteIntent's own doc comment.
+      await claimCreditNoteIntent(original.id);
+
+      let newCreditNoteId: string;
+      let creditNoteInvoiceNumber: string;
+
+      try {
+        // createBilling already submits this to the Java backend with
+        // isReturn: true (routed to IRD's /api/billreturn) — no separate
+        // sync call needed here. Its returned invoiceNumber is the real,
+        // Java-sequence-assigned number — this used to be pre-computed
+        // locally beforehand and used for the note below, but createBilling
+        // always overwrites invoiceNumber with the Java-assigned one, so
+        // that locally-guessed number never matched what was actually saved.
+        const result = await this.createBilling(creditNoteData);
+
+        newCreditNoteId = result.id;
+        creditNoteInvoiceNumber = result.invoiceNumber;
+      } catch (creationError) {
+        await releaseCreditNoteIntent(original.id);
+        throw creationError;
+      }
 
       // Atomically claim the hasCreditNote slot — see claimCreditNoteSlot's
       // doc comment (mirrors appointmentBillingService.issueCreditNote's
@@ -1232,8 +1302,22 @@ export const pathologyBillingService = {
         { reason, createdBy, refundMethod, nonWalletPaidAmount },
       );
 
-      const { id: newCreditNoteId, invoiceNumber: creditNoteInvoiceNumber } =
-        await this.createBilling(creditNoteData);
+      // Claims BEFORE the IRD-filing call below — see
+      // claimCreditNoteIntent's own doc comment.
+      await claimCreditNoteIntent(original.id);
+
+      let newCreditNoteId: string;
+      let creditNoteInvoiceNumber: string;
+
+      try {
+        const result = await this.createBilling(creditNoteData);
+
+        newCreditNoteId = result.id;
+        creditNoteInvoiceNumber = result.invoiceNumber;
+      } catch (creationError) {
+        await releaseCreditNoteIntent(original.id);
+        throw creationError;
+      }
 
       // Same atomic claim as issueCreditNote — see claimCreditNoteSlot's
       // doc comment.
