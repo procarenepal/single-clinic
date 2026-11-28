@@ -298,6 +298,12 @@ interface PathologyBillingTabProps {
    * the default "all". Takes precedence over the today/week/month preset,
    * which can't target an arbitrary (possibly past) day at all. */
   initialDateFilter?: string;
+  /** Called when the exact-date filter is dismissed (the X, or picking a
+   * preset instead) — lets the parent clear its own `?date=` URL param.
+   * Without this, dismissing the filter only cleared local state: the URL
+   * still carried the date, so a page refresh re-applied it right back,
+   * looking like the dismissal never happened. */
+  onInitialDateFilterConsumed?: () => void;
   onRecordResults?: (billing: PathologyBilling) => void;
   /** When true, render only the create/edit form — no Create/Manage/Settings
    * tab bar or the Manage/Settings tab content. Used by the standalone
@@ -347,6 +353,7 @@ export default function PathologyBillingTab({
   initialEditInvoiceId,
   onInitialEditInvoiceConsumed,
   initialDateFilter,
+  onInitialDateFilterConsumed,
   onRecordResults,
   hideTabBar,
   onEditComplete,
@@ -2841,6 +2848,7 @@ export default function PathologyBillingTab({
                     type="button"
                     onClick={() => {
                       setExactDateFilter(undefined);
+                      onInitialDateFilterConsumed?.();
                       setDateRangeFilter(opt.key);
                     }}
                   >
@@ -2855,7 +2863,10 @@ export default function PathologyBillingTab({
                     <button
                       className="hover:text-primary/70"
                       type="button"
-                      onClick={() => setExactDateFilter(undefined)}
+                      onClick={() => {
+                        setExactDateFilter(undefined);
+                        onInitialDateFilterConsumed?.();
+                      }}
                     >
                       <IoCloseOutline className="w-3.5 h-3.5" />
                     </button>

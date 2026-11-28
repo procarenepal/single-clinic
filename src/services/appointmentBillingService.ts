@@ -2884,25 +2884,29 @@ export const appointmentBillingService = {
       );
     }
 
-    if ((billing as any).javaInvoiceId) {
-      const { billingApi } = await import("./api/billingApi");
-
-      await billingApi.cancelInvoice((billing as any).javaInvoiceId, reason);
-    }
-
     // An invoice that dispensed medicine took stock off the shelf when it
     // was created (unifiedBillingService.createDispensingBill) — cancelling
     // it outright, with no credit note, left that stock gone forever with
     // no record distinguishing it from theft. Mirrors issueCreditNote's own
-    // hasDispensableLines check; ordered before any money moves below, same
-    // as there, so a failure here (e.g. no recorded batch allocations)
-    // leaves the invoice NOT cancelled rather than cancelled with the stock
-    // already lost.
+    // hasDispensableLines check. Ordered BEFORE the Java ledger void below
+    // (not after, as a failure here used to run following it) — the Java
+    // cancel is irreversible (CBMS has no "uncancel"), while this is just a
+    // local write that either succeeds or doesn't run at all. Doing it
+    // first means a failure here (e.g. no recorded batch allocations)
+    // leaves BOTH sides untouched instead of leaving Java already void
+    // while Firestore's invoice is still live — the exact ledger/Firestore
+    // disagreement this ordering exists to prevent.
     if (hasDispensableLines(billing.items || [])) {
       await restoreDispensedStock(billing, {
         reason,
         createdBy: auth.currentUser?.uid || "system",
       });
+    }
+
+    if ((billing as any).javaInvoiceId) {
+      const { billingApi } = await import("./api/billingApi");
+
+      await billingApi.cancelInvoice((billing as any).javaInvoiceId, reason);
     }
 
     const cancellationNote = `Cancelled on ${new Date().toLocaleDateString()}. Reason: ${reason}`;

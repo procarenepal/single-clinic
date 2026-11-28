@@ -41,6 +41,7 @@ import {
 } from "@/services/sendMessageService";
 import { expertService } from "@/services/expertService";
 import { referralCommissionService } from "@/services/referralCommissionService";
+import { auditLogService } from "@/services/auditLogService";
 import { expertCommissionService } from "@/services/expertCommissionService";
 import { doctorCommissionService } from "@/services/doctorCommissionService";
 import { hrService } from "@/services/hrService";
@@ -1549,8 +1550,20 @@ const NewPatientPage: React.FC = () => {
         description: `Reg# ${profile.regNumber}`,
         color: "success",
       });
-    } catch {
-      addToast({ title: "Failed to create patient", color: "danger" });
+    } catch (err) {
+      // createPatient throws a specific, actionable message for the one
+      // case the pre-submit mobile/email checks above can't catch — two
+      // staff registering at once both claiming the same regNumber. A
+      // bare "Failed to create patient" told staff nothing about why, or
+      // that simply retrying (as the message itself says to) would work.
+      addToast({
+        title: "Failed to create patient",
+        description:
+          err instanceof Error
+            ? err.message.replace(/^REG_NUMBER_TAKEN:\s*/, "")
+            : undefined,
+        color: "danger",
+      });
     } finally {
       setLoading(false);
     }
@@ -1749,7 +1762,41 @@ const NewPatientPage: React.FC = () => {
           }
         } catch (commError) {
           console.error("Error creating referral commissions:", commError);
-          // Don't block patient creation for commission errors
+          // Don't block patient creation for commission errors — but
+          // silently swallowing this meant patient creation reported full
+          // success even when a referral partner was never going to get
+          // paid, with nothing anywhere to show it ever happened. A soft
+          // warning (not blocking) plus an audit trail gives staff a
+          // chance to notice and pay the partner manually.
+          addToast({
+            title: "Patient registered, but referral commission failed",
+            description:
+              "The referral payout for this registration could not be recorded. It may need to be entered manually.",
+            color: "warning",
+            duration: 10000,
+          });
+          if (clinicId) {
+            auditLogService
+              .logEvent(
+                "commission_event",
+                clinicId,
+                {
+                  action: "referral_commission_creation_failed",
+                  patientId,
+                  patientName: profile.name,
+                },
+                "failure",
+                commError instanceof Error
+                  ? commError.message
+                  : String(commError),
+              )
+              .catch((auditErr) =>
+                console.error(
+                  "Failed to audit-log the referral commission failure:",
+                  auditErr,
+                ),
+              );
+          }
         }
       }
 
@@ -1847,8 +1894,16 @@ const NewPatientPage: React.FC = () => {
           appointmentType: "",
         });
       }
-    } catch {
-      addToast({ title: "Failed to create patient", color: "danger" });
+    } catch (err) {
+      // Same reasoning as savePatientOnly's matching catch above.
+      addToast({
+        title: "Failed to create patient",
+        description:
+          err instanceof Error
+            ? err.message.replace(/^REG_NUMBER_TAKEN:\s*/, "")
+            : undefined,
+        color: "danger",
+      });
     } finally {
       setLoading(false);
     }

@@ -3607,6 +3607,12 @@ export default function PathologyPage() {
                 clinicId={clinicId!}
                 initialDateFilter={billingDateFilter}
                 initialEditInvoiceId={editInvoiceId}
+                onInitialDateFilterConsumed={() => {
+                  const next = new URLSearchParams(searchParams);
+
+                  next.delete("date");
+                  setSearchParams(next, { replace: true });
+                }}
                 onInitialEditInvoiceConsumed={() => {
                   const next = new URLSearchParams(searchParams);
 

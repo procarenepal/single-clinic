@@ -511,7 +511,17 @@ export const auditLogService = {
     | "session_consumed"
     | "refunded"
     | "next_visit_scheduled"
-    | "next_visit_cleared";
+    | "next_visit_cleared"
+    // consumeSession deducts a session's wallet cost BEFORE marking the
+    // session consumed, then refunds it if consumption itself fails. If
+    // that compensating refund ALSO fails, the deduction is permanently
+    // stranded with no session to show for it — this action is the one
+    // place that failure is recorded anywhere other than a console line
+    // nobody will see, so a clinic admin has something to find and
+    // manually reverse against.
+    | "session_refund_failed";
+    /** Defaults to "success" — pass "failure" for session_refund_failed. */
+    status?: "success" | "failure" | "partial";
     details?: Record<string, any>;
   }): Promise<string> {
     return this.createLog({
@@ -521,7 +531,7 @@ export const auditLogService = {
       performedByEmail: data.performedByEmail,
       clinicId: data.clinicId,
       branchId: data.branchId,
-      status: "success",
+      status: data.status || "success",
       details: {
         packageId: data.packageId,
         packageName: data.packageName,

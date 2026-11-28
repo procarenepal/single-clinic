@@ -552,6 +552,40 @@ export const patientPackageService = {
               "Error reversing wallet deduction after failed session consumption:",
               refundErr,
             );
+
+            // The deduction is now permanently stranded — no session was
+            // consumed, but the money was never given back either. This
+            // is the only durable (non-console) record of that, so a
+            // clinic admin has something to find and manually reverse.
+            auditLogService
+              .logPackageSessionEvent({
+                performedBy: auditData?.performedBy || auditData?.clinicianId || "system",
+                clinicId: data.clinicId,
+                branchId: data.branchId,
+                packageId: id,
+                packageName: data.packageName,
+                patientId: data.patientId,
+                action: "session_refund_failed",
+                status: "failure",
+                details: {
+                  appointmentId: auditData?.appointmentId,
+                  strandedAmount: deductedSessionCost,
+                  originalError:
+                    consumeErr instanceof Error
+                      ? consumeErr.message
+                      : String(consumeErr),
+                  refundError:
+                    refundErr instanceof Error
+                      ? refundErr.message
+                      : String(refundErr),
+                },
+              })
+              .catch((auditErr) =>
+                console.error(
+                  "Failed to even audit-log the stranded refund:",
+                  auditErr,
+                ),
+              );
           }
         }
 

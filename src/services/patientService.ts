@@ -489,21 +489,60 @@ export const patientService = {
         Object.prototype.hasOwnProperty.call(updateData, "mobile") &&
         normalizeMobile(newMobile || "") !== normalizeMobile(oldMobile || "");
 
-      if (mobileIsChanging) {
-        const oldKeyRef = oldMobile
-          ? doc(db, PATIENT_MOBILE_KEYS_COLLECTION, mobileKeyId(clinicId, oldMobile))
-          : null;
-        const newKeyRef = newMobile
-          ? doc(db, PATIENT_MOBILE_KEYS_COLLECTION, mobileKeyId(clinicId, newMobile))
-          : null;
+      // Same gap, same fix, for regNumber: createPatient() claims a
+      // regNumberKeys doc so two patients can never share one registration
+      // number — but this was the only other place regNumber ever changed,
+      // and it never touched that ledger either. An edited regNumber left
+      // the old number permanently blocked from reuse AND left the new
+      // number unprotected, so a different patient could register with the
+      // number this one just moved to.
+      const oldRegNumber = existingPatient?.regNumber;
+      const newRegNumber = (updateData as any).regNumber as
+        | string
+        | undefined;
+      const regNumberIsChanging =
+        clinicId &&
+        Object.prototype.hasOwnProperty.call(updateData, "regNumber") &&
+        String(newRegNumber ?? "") !== String(oldRegNumber ?? "");
+
+      if (mobileIsChanging || regNumberIsChanging) {
+        const oldMobileKeyRef =
+          mobileIsChanging && oldMobile
+            ? doc(db, PATIENT_MOBILE_KEYS_COLLECTION, mobileKeyId(clinicId, oldMobile))
+            : null;
+        const newMobileKeyRef =
+          mobileIsChanging && newMobile
+            ? doc(db, PATIENT_MOBILE_KEYS_COLLECTION, mobileKeyId(clinicId, newMobile))
+            : null;
+        const oldRegKeyRef =
+          regNumberIsChanging && oldRegNumber
+            ? doc(db, REG_NUMBER_KEYS_COLLECTION, regNumberKeyId(clinicId, String(oldRegNumber)))
+            : null;
+        const newRegKeyRef =
+          regNumberIsChanging && newRegNumber
+            ? doc(db, REG_NUMBER_KEYS_COLLECTION, regNumberKeyId(clinicId, String(newRegNumber)))
+            : null;
 
         await runTransaction(db, async (transaction) => {
-          if (newKeyRef) {
-            const existingNewKey = await transaction.get(newKeyRef);
+          if (newMobileKeyRef) {
+            const existingNewKey = await transaction.get(newMobileKeyRef);
 
             if (existingNewKey.exists() && existingNewKey.data().patientId !== id) {
               throw new Error(
                 "A patient with this mobile number already exists. Search for them instead.",
+              );
+            }
+          }
+
+          if (newRegKeyRef) {
+            const existingNewRegKey = await transaction.get(newRegKeyRef);
+
+            if (
+              existingNewRegKey.exists() &&
+              existingNewRegKey.data().patientId !== id
+            ) {
+              throw new Error(
+                "A patient with this registration number already exists. Choose a different one.",
               );
             }
           }
@@ -513,16 +552,28 @@ export const patientService = {
             updatedAt: serverTimestamp(),
           });
 
-          if (newKeyRef) {
-            transaction.set(newKeyRef, {
+          if (newMobileKeyRef) {
+            transaction.set(newMobileKeyRef, {
               patientId: id,
               clinicId,
               mobile: normalizeMobile(newMobile!),
               createdAt: serverTimestamp(),
             });
           }
-          if (oldKeyRef) {
-            transaction.delete(oldKeyRef);
+          if (oldMobileKeyRef) {
+            transaction.delete(oldMobileKeyRef);
+          }
+
+          if (newRegKeyRef) {
+            transaction.set(newRegKeyRef, {
+              patientId: id,
+              clinicId,
+              regNumber: String(newRegNumber),
+              createdAt: serverTimestamp(),
+            });
+          }
+          if (oldRegKeyRef) {
+            transaction.delete(oldRegKeyRef);
           }
         });
       } else {
@@ -637,6 +688,26 @@ export const patientService = {
         } catch (keyError) {
           console.error(
             "Error releasing mobile-number key for deleted patient:",
+            keyError,
+          );
+        }
+      }
+
+      // Same reasoning, same fix, for regNumber — deleting an erroneous
+      // duplicate registration otherwise permanently blocked that
+      // registration number from ever being reused, clinic-wide.
+      if (existingPatient?.regNumber && clinicId) {
+        try {
+          await deleteDoc(
+            doc(
+              db,
+              REG_NUMBER_KEYS_COLLECTION,
+              regNumberKeyId(clinicId, String(existingPatient.regNumber)),
+            ),
+          );
+        } catch (keyError) {
+          console.error(
+            "Error releasing registration-number key for deleted patient:",
             keyError,
           );
         }

@@ -176,6 +176,62 @@ describe("patientService.updatePatient — mobile-key ledger stays in sync", () 
   });
 });
 
+describe("patientService.updatePatient — regNumber-key ledger stays in sync", () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  it("claims the new regNumber key and releases the old one when regNumber changes", async () => {
+    getDocMock.mockResolvedValueOnce(
+      docSnap(true, { clinicId: "clinic1", regNumber: "1050", name: "A" }),
+    );
+    // The transaction's check of the NEW reg key — not taken.
+    getDocMock.mockResolvedValueOnce(docSnap(false));
+
+    await patientService.updatePatient("pat1", { regNumber: "1099" });
+
+    expect(runTransactionMock).toHaveBeenCalledTimes(1);
+    expect(setDocMock).toHaveBeenCalledWith(
+      expect.objectContaining({ __collection: "regNumberKeys" }),
+      expect.objectContaining({ patientId: "pat1", regNumber: "1099" }),
+    );
+    expect(deleteDocMock).toHaveBeenCalledTimes(1); // old reg key released
+    expect(updateDocMock).toHaveBeenCalledTimes(1); // patient doc itself
+  });
+
+  it("rejects when the new regNumber already belongs to a different patient", async () => {
+    getDocMock.mockResolvedValueOnce(
+      docSnap(true, { clinicId: "clinic1", regNumber: "1050" }),
+    );
+    getDocMock.mockResolvedValueOnce(
+      docSnap(true, { patientId: "a_different_patient" }),
+    );
+
+    await expect(
+      patientService.updatePatient("pat1", { regNumber: "1099" }),
+    ).rejects.toThrow(/already exists/i);
+  });
+
+  it("does not touch the regNumber-key ledger when regNumber is not part of the update", async () => {
+    getDocMock.mockResolvedValueOnce(
+      docSnap(true, { clinicId: "clinic1", regNumber: "1050" }),
+    );
+
+    await patientService.updatePatient("pat1", { name: "New Name" });
+
+    expect(runTransactionMock).not.toHaveBeenCalled();
+    expect(updateDocMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("is a no-op on the ledger when regNumber is set to its own current value", async () => {
+    getDocMock.mockResolvedValueOnce(
+      docSnap(true, { clinicId: "clinic1", regNumber: "1050" }),
+    );
+
+    await patientService.updatePatient("pat1", { regNumber: "1050" });
+
+    expect(runTransactionMock).not.toHaveBeenCalled();
+  });
+});
+
 describe("patientService.deletePatient — releases the mobile-number claim", () => {
   beforeEach(() => vi.clearAllMocks());
 
@@ -195,6 +251,26 @@ describe("patientService.deletePatient — releases the mobile-number claim", ()
     expect(deleteDocMock).toHaveBeenCalledTimes(2);
     expect(deleteDocMock).toHaveBeenCalledWith(
       expect.objectContaining({ __collection: "patientMobileKeys" }),
+    );
+  });
+
+  it("also releases the regNumberKeys doc when the patient had a regNumber", async () => {
+    getDocMock.mockResolvedValueOnce(
+      docSnap(true, {
+        clinicId: "clinic1",
+        mobile: "9801111111",
+        regNumber: "1050",
+        walletBalance: 0,
+        name: "A",
+      }),
+    );
+
+    await patientService.deletePatient("pat1");
+
+    // One deleteDoc for the patient document, one for its mobile key, one for its reg key.
+    expect(deleteDocMock).toHaveBeenCalledTimes(3);
+    expect(deleteDocMock).toHaveBeenCalledWith(
+      expect.objectContaining({ __collection: "regNumberKeys" }),
     );
   });
 
