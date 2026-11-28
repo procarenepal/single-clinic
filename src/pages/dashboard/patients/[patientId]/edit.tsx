@@ -32,6 +32,7 @@ import {
   debounce,
 } from "@/utils/dateConverterApi";
 import { formatLocalDate, parseLocalDate } from "@/utils/localDate";
+import { calculatePatientAge } from "@/utils/patientAge";
 
 // ── Custom UI Helpers ────────────────────────────────────────────────────────
 function CustomInput({
@@ -573,32 +574,8 @@ export default function PatientEditPage() {
     }
   };
 
-  const calculateAge = (dateOfBirth: string): string => {
-    if (!dateOfBirth) return "";
-    const b = parseLocalDate(dateOfBirth);
-    const t = new Date();
-
-    let years = t.getFullYear() - b.getFullYear();
-    let months = t.getMonth() - b.getMonth();
-    let days = t.getDate() - b.getDate();
-
-    if (days < 0) {
-      months--;
-      const prevMonth = new Date(t.getFullYear(), t.getMonth(), 0).getDate();
-
-      days += prevMonth;
-    }
-    if (months < 0) {
-      years--;
-      months += 12;
-    }
-
-    if (years > 0) return `${years} Year${years > 1 ? "s" : ""}`;
-    if (months > 0) return `${months} Month${months > 1 ? "s" : ""}`;
-    if (days > 0) return `${days} Day${days > 1 ? "s" : ""}`;
-
-    return "0 Days";
-  };
+  const calculateAge = (dateOfBirth: string): string =>
+    calculatePatientAge(dateOfBirth);
 
   const debouncedConvert = useCallback(
     debounce(
@@ -713,6 +690,21 @@ export default function PatientEditPage() {
       addToast({
         title: "Validation Error",
         description: "Please fill in all required fields.",
+        color: "warning",
+      });
+
+      return false;
+    }
+
+    // calculatePatientAge already flags a future DOB on display, but
+    // nothing stopped one from being saved in the first place — a
+    // mistyped birth year (e.g. the current year, by habit) saved
+    // silently and then showed a small, plausible-looking wrong age
+    // everywhere this patient's record was read.
+    if (formData.dob && parseLocalDate(formData.dob) > new Date()) {
+      addToast({
+        title: "Invalid Date of Birth",
+        description: "Date of birth cannot be in the future.",
         color: "warning",
       });
 

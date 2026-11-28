@@ -40,6 +40,7 @@ import {
 } from "@/utils/printBranding";
 import { printHtmlViaIframe } from "@/utils/printHtmlViaIframe";
 import { parseLocalDate } from "@/utils/localDate";
+import { calculatePatientAge } from "@/utils/patientAge";
 import { Patient } from "@/types/models";
 // ── Custom UI (zero HeroUI) ───────────────────────────────────────────────────
 import { Button } from "@/components/ui/button";
@@ -188,34 +189,7 @@ export default function PatientDetailPage() {
   };
 
   // Calculate age from date of birth
-  const calculateAge = (dob: Date | any): string => {
-    if (!dob) return "";
-    const b = parseLocalDate(dob);
-
-    if (isNaN(b.getTime())) return "";
-    const t = new Date();
-
-    let years = t.getFullYear() - b.getFullYear();
-    let months = t.getMonth() - b.getMonth();
-    let days = t.getDate() - b.getDate();
-
-    if (days < 0) {
-      months--;
-      const prevMonth = new Date(t.getFullYear(), t.getMonth(), 0).getDate();
-
-      days += prevMonth;
-    }
-    if (months < 0) {
-      years--;
-      months += 12;
-    }
-
-    if (years > 0) return `${years} Year${years > 1 ? "s" : ""}`;
-    if (months > 0) return `${months} Month${months > 1 ? "s" : ""}`;
-    if (days > 0) return `${days} Day${days > 1 ? "s" : ""}`;
-
-    return "0 Days";
-  };
+  const calculateAge = (dob: Date | any): string => calculatePatientAge(dob);
 
   // Format date for display
   const formatDate = (date: Date | any): string => {

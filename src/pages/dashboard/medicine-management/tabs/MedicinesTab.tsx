@@ -1612,7 +1612,11 @@ export default function MedicinesTab({
     const totalStock =
       (medicineStocks[medicine.id] || 0) +
       (medicineSchemeStocks[medicine.id] || 0);
-    const threshold = clinicSettings?.lowStockThreshold || 10;
+    // `??`, not `||` — a clinic that deliberately configures a threshold
+    // of 0 (alert only when truly out of stock) must be respected, not
+    // silently coerced to 10 (see medicine-management/index.tsx's
+    // matching fix/comment).
+    const threshold = clinicSettings?.lowStockThreshold ?? 10;
 
     return totalStock > 0 && totalStock <= threshold;
   };
@@ -2095,8 +2099,16 @@ export default function MedicinesTab({
                         : parseLocalDate(rawExpiry)
                     : null;
                   const isExpired = expiryDate && expiryDate < new Date();
+                  // Was hardcoded to 10, shadowing (and disagreeing with)
+                  // the threshold-aware isLowStock() filter function above
+                  // — a clinic with a configured threshold saw the Low
+                  // Stock filter and this row badge disagree.
+                  const lowStockThreshold =
+                    clinicSettings?.lowStockThreshold ?? 10;
                   const isLowStock =
-                    hasStockData && totalStock > 0 && totalStock <= 10;
+                    hasStockData &&
+                    totalStock > 0 &&
+                    totalStock <= lowStockThreshold;
                   const supplierOrManufacturer =
                     getSupplierOrManufacturer(medicine);
 

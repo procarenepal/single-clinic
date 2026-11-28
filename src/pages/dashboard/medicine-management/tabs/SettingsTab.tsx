@@ -89,7 +89,11 @@ const SettingsTab: React.FC<SettingsTabProps> = ({
         enableInventoryManagement:
           clinicSettings?.enableInventoryManagement || false,
         enableLowStockAlerts: clinicSettings?.enableLowStockAlerts || false,
-        lowStockThreshold: clinicSettings?.lowStockThreshold || 10,
+        // `??`, not `||` — a clinic that deliberately saved a threshold
+        // of 0 must see that reflected here, not silently see "10" and
+        // either think that's what's configured or re-save it, clobbering
+        // their real setting.
+        lowStockThreshold: clinicSettings?.lowStockThreshold ?? 10,
         enableExpiryAlerts: clinicSettings?.enableExpiryAlerts || false,
         expiryAlertDays: clinicSettings?.expiryAlertDays || 30,
       });

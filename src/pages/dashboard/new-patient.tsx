@@ -1406,6 +1406,19 @@ const NewPatientPage: React.FC = () => {
 
         return false;
       }
+
+      // A mistyped birth year (e.g. the current year, by habit) saved
+      // silently and then showed a small, plausible-looking wrong age
+      // everywhere this patient's record was read.
+      if (profile.dob && parseLocalDate(profile.dob) > new Date()) {
+        addToast({
+          title: "Invalid Date of Birth",
+          description: "Date of birth cannot be in the future.",
+          color: "warning",
+        });
+
+        return false;
+      }
     } else {
       if (!appt.appointmentDate || !appt.doctor || !appt.appointmentType) {
         addToast({

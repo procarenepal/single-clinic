@@ -38,6 +38,7 @@ import {
 } from "@/utils/printBranding";
 import { printHtmlViaIframe } from "@/utils/printHtmlViaIframe";
 import { formatLocalDate, parseLocalDate } from "@/utils/localDate";
+import { getPatientAgeDisplay } from "@/utils/patientAge";
 // Custom UI
 import { title } from "@/components/primitives";
 import {
@@ -630,37 +631,7 @@ export default function PatientsPage() {
   ]);
 
   // ── Helpers ─────────────────────────────────────────────────────────────────
-  const getAge = (p: Patient): string => {
-    if (typeof p.age === "string" && p.age !== "") return p.age;
-    if (typeof p.age === "number" && p.age > 0) return `${p.age} Years`;
-
-    if (p.dob) {
-      const b = new Date(p.dob);
-      const t = new Date();
-      let years = t.getFullYear() - b.getFullYear();
-      let months = t.getMonth() - b.getMonth();
-      let days = t.getDate() - b.getDate();
-
-      if (days < 0) {
-        months--;
-        const prevMonth = new Date(t.getFullYear(), t.getMonth(), 0).getDate();
-
-        days += prevMonth;
-      }
-      if (months < 0) {
-        years--;
-        months += 12;
-      }
-
-      if (years > 0) return `${years} Year${years > 1 ? "s" : ""}`;
-      if (months > 0) return `${months} Month${months > 1 ? "s" : ""}`;
-      if (days > 0) return `${days} Day${days > 1 ? "s" : ""}`;
-
-      return "0 Days";
-    }
-
-    return "";
-  };
+  const getAge = (p: Patient): string => getPatientAgeDisplay(p);
 
   const fmt = (d: Date) => {
     const dt = new Date(d);

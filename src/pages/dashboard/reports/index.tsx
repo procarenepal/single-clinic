@@ -1051,7 +1051,13 @@ export default function ReportsPage() {
     // Create issued items worksheet
     const issuedItemsSheetData = reportData.issuedItems
       .filter((issuedItem) => {
-        if (!dateRange.start || !dateRange.end) return true;
+        // allDates must bypass date filtering here the same way it does
+        // everywhere else in this file — dateRange.start/.end can hold a
+        // non-empty value even while "Show all dates" is checked (the
+        // date pickers are only disabled, not cleared), so checking just
+        // those two silently restricted this one sheet to the current
+        // month-to-date regardless of the checkbox.
+        if (allDates || !dateRange.start || !dateRange.end) return true;
         if (!issuedItem.issuedDate) return false;
 
         const issuedDate = new Date(issuedItem.issuedDate);
@@ -1121,7 +1127,12 @@ export default function ReportsPage() {
   };
 
   const exportBillingReport = () => {
-    if (!reportData.billingSettings || !reportData.billings.length) {
+    // Checking the unfiltered reportData.billings here (while the export
+    // below uses filteredBillings) let this pass with billings SOMEWHERE
+    // in the clinic but none matching the current date/doctor/type
+    // filters — producing a silently empty export instead of a clear
+    // "No Data for these filters" message.
+    if (!reportData.billingSettings || !filteredBillings.length) {
       addToast({
         title: "No Data",
         description: "No billing data available for export.",
@@ -2560,7 +2571,7 @@ export default function ReportsPage() {
                     <h3 className="text-sm font-semibold">Billing Report</h3>
                     <Button
                       color="primary"
-                      isDisabled={!reportData.billings.length}
+                      isDisabled={!filteredBillings.length}
                       isLoading={isGenerating}
                       size="sm"
                       startContent={
