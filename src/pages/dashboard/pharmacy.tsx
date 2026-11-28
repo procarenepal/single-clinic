@@ -708,7 +708,7 @@ const DEFERRED_TAB_DATASETS: Record<string, DeferredPharmacyDataset[]> = {
 
 export default function PharmacyPage() {
   const navigate = useNavigate();
-  const [searchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSearchParams();
   const { clinicId, currentUser, userData } = useAuthContext();
   const effectiveBranchId: string | undefined = undefined;
 
@@ -719,6 +719,26 @@ export default function PharmacyPage() {
   // Revenue card — takes precedence over the today/week/month/all preset
   // below, which can't target an arbitrary (possibly past) day at all.
   const exactDateFilter = searchParams.get("date");
+
+  // The preset buttons (All/Today/This Week/This Month) must be able to
+  // escape an exact-date deep link, or they'd silently do nothing once
+  // ?date= is present — it would keep outranking whatever preset the
+  // buttons set, with no visible reason why clicking them had no effect.
+  const selectPurchasesDateRange = (key: DateRangeFilter) => {
+    if (searchParams.has("date")) {
+      setSearchParams(
+        (prev) => {
+          const params = new URLSearchParams(prev);
+
+          params.delete("date");
+
+          return params;
+        },
+        { replace: true },
+      );
+    }
+    setPurchasesDateRangeFilter(key);
+  };
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
@@ -4754,17 +4774,31 @@ export default function PharmacyPage() {
                       <button
                         key={opt.key}
                         className={`px-2.5 py-1 text-[11.5px] rounded transition-colors ${
-                          purchasesDateRangeFilter === opt.key
+                          !exactDateFilter && purchasesDateRangeFilter === opt.key
                             ? "bg-primary text-white font-medium"
                             : "text-text-muted hover:bg-surface-2"
                         }`}
                         type="button"
-                        onClick={() => setPurchasesDateRangeFilter(opt.key)}
+                        onClick={() => selectPurchasesDateRange(opt.key)}
                       >
                         {opt.label}
                       </button>
                     ))}
                   </div>
+                  {exactDateFilter && (
+                    <div className="flex items-center gap-2">
+                      <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-primary/10 border border-primary/20 text-primary text-[12px] font-medium">
+                        Date: {formatLocalDate(parseLocalDate(exactDateFilter))}
+                        <button
+                          className="hover:text-primary/70"
+                          type="button"
+                          onClick={() => selectPurchasesDateRange("all")}
+                        >
+                          <IoCloseOutline className="w-3.5 h-3.5" />
+                        </button>
+                      </span>
+                    </div>
+                  )}
                   {activeFilter && (
                     <div className="flex items-center gap-2">
                       <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-primary/10 border border-primary/20 text-primary text-[12px] font-medium">

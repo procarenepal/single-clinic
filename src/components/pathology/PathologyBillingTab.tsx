@@ -1665,17 +1665,21 @@ export default function PathologyBillingTab({
 
   const [dateRangeFilter, setDateRangeFilter] =
     useState<DateRangeFilter>("all");
+  // Local state seeded from the deep-linked prop (not read directly) so the
+  // preset buttons below have something to clear — otherwise a date-locked
+  // deep link would outrank every preset click with no way to escape it.
+  const [exactDateFilter, setExactDateFilter] = useState(initialDateFilter);
   const [sortField, setSortField] = useState<"date" | "amount" | null>(null);
   const [sortDir, setSortDir] = useState<SortDirection>("desc");
 
   const dateFilteredBillings = useMemo(
     () =>
       searchedBillings.filter((b) =>
-        initialDateFilter
-          ? isOnExactDate(b.invoiceDate, initialDateFilter)
+        exactDateFilter
+          ? isOnExactDate(b.invoiceDate, exactDateFilter)
           : isWithinDateRange(b.invoiceDate, dateRangeFilter),
       ),
-    [searchedBillings, dateRangeFilter, initialDateFilter],
+    [searchedBillings, dateRangeFilter, exactDateFilter],
   );
 
   const filteredBillings = useMemo(() => {
@@ -2814,17 +2818,34 @@ export default function PathologyBillingTab({
                   <button
                     key={opt.key}
                     className={`px-2.5 py-1 text-[11.5px] rounded transition-colors ${
-                      dateRangeFilter === opt.key
+                      !exactDateFilter && dateRangeFilter === opt.key
                         ? "bg-primary text-white font-medium"
                         : "text-text-muted hover:bg-surface-2"
                     }`}
                     type="button"
-                    onClick={() => setDateRangeFilter(opt.key)}
+                    onClick={() => {
+                      setExactDateFilter(undefined);
+                      setDateRangeFilter(opt.key);
+                    }}
                   >
                     {opt.label}
                   </button>
                 ))}
               </div>
+              {exactDateFilter && (
+                <div className="flex items-center gap-2">
+                  <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-primary/10 border border-primary/20 text-primary text-[12px] font-medium">
+                    Date: {formatLocalDate(parseLocalDate(exactDateFilter))}
+                    <button
+                      className="hover:text-primary/70"
+                      type="button"
+                      onClick={() => setExactDateFilter(undefined)}
+                    >
+                      <IoCloseOutline className="w-3.5 h-3.5" />
+                    </button>
+                  </span>
+                </div>
+              )}
             </div>
 
             {filteredBillings.length > 0 ? (
