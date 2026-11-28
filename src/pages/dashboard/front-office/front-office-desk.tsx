@@ -263,6 +263,16 @@ export default function FrontOfficeDesk() {
   // appointment status. Keyed by an action-specific string, not just the
   // appointment id, so unrelated actions on the same appointment can't
   // block each other.
+  // handleOpenProcedure fires two async fetches (procedure history,
+  // active packages) keyed on the clicked appointment's patientId, with
+  // no guard against a second, faster click opening a DIFFERENT
+  // patient's modal before the first patient's fetch resolves — the
+  // first patient's stale result would then land on top of the second
+  // patient's now-open modal. A ref (not state) because it must be
+  // readable synchronously inside the .then() callbacks below, with the
+  // latest value at resolution time, not whatever was captured in the
+  // closure when the fetch started.
+  const procedureModalTargetPatientIdRef = useRef<string | null>(null);
   const inFlightActionsRef = useRef<Set<string>>(new Set());
   // Mirrors inFlightActionsRef into React state so buttons can actually show
   // a disabled/loading state while an action is in flight — the ref alone
@@ -2914,6 +2924,11 @@ export default function FrontOfficeDesk() {
     setIsProcedureModalOpen(true);
 
     if (clinicId && appt.patientId) {
+      procedureModalTargetPatientIdRef.current = appt.patientId;
+      const requestedPatientId = appt.patientId;
+      const isStillCurrent = () =>
+        procedureModalTargetPatientIdRef.current === requestedPatientId;
+
       setLoadingHistory(true);
       PatientNoteEntriesService.getSectionNoteEntries(
         clinicId,
@@ -2921,18 +2936,19 @@ export default function FrontOfficeDesk() {
         "laser-procedure",
       )
         .then((entries) => {
-          setHistoricalProcedures(entries);
+          if (isStillCurrent()) setHistoricalProcedures(entries);
         })
         .catch((err) => {
           console.error("Error loading patient procedure history:", err);
         })
         .finally(() => {
-          setLoadingHistory(false);
+          if (isStillCurrent()) setLoadingHistory(false);
         });
 
       patientPackageService
         .getPatientPackages(appt.patientId, clinicId)
         .then((data) => {
+          if (!isStillCurrent()) return;
           setModalActivePackages(
             data.filter(
               (p) => p.status !== "expired" && p.status !== "completed",

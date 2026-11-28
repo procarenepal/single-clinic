@@ -10,6 +10,7 @@ import {
   startOfDay,
   startOfMonth,
 } from "date-fns";
+import { parseLocalDate } from "@/utils/localDate";
 import {
   IoSearchOutline,
   IoCloseOutline,
@@ -211,13 +212,18 @@ export default function AppointmentsPage() {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const initialDoctorId = searchParams.get("doctorId") || "all";
+  // The Daily Report's "Appointments" card deep-links here with
+  // ?date=YYYY-MM-DD, but this was never read — the card's own date
+  // never actually scoped what the list showed on arrival.
+  const initialDateParam = searchParams.get("date");
+  const initialDate = initialDateParam ? parseLocalDate(initialDateParam) : null;
 
   const { clinicId, userData, currentUser, isClinicAdmin: checkAdmin, isSystemOwner: checkOwner } = useAuthContext();
   const [searchQuery, setSearchQuery] = useState("");
   const [currentPage, setCurrentPage] = useState(1);
   const [selectedStatus, setSelectedStatus] = useState("all");
   const [selectedDoctor, setSelectedDoctor] = useState(initialDoctorId);
-  const [selectedDate, setSelectedDate] = useState<Date | null>(null);
+  const [selectedDate, setSelectedDate] = useState<Date | null>(initialDate);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [isCancelling, setIsCancelling] = useState(false);
@@ -232,7 +238,13 @@ export default function AppointmentsPage() {
   const [updatingStatus, setUpdatingStatus] = useState<string | null>(null);
 
   // Layout state
-  const [layoutType, setLayoutType] = useState<"tabbed" | "table">("tabbed");
+  // The tabbed view's Today/Upcoming/Past split IS its date semantics —
+  // it never consults selectedDate (see the matchesDate filter below) by
+  // design. A ?date= deep link needs the table layout to actually show
+  // that date, or landing here would silently ignore it.
+  const [layoutType, setLayoutType] = useState<"tabbed" | "table">(
+    initialDate ? "table" : "tabbed",
+  );
   const [selectedTab, setSelectedTab] = useState("today");
 
   // Data state

@@ -693,7 +693,17 @@ export default function PatientsPage() {
       const reg = new Date(p.createdAt);
 
       if (regStart && reg < parseLocalDate(regStart)) return false;
-      if (regEnd && reg > parseLocalDate(regEnd)) return false;
+      // Exclusive upper bound, to keep the WHOLE end day inclusive —
+      // parseLocalDate(regEnd) is that day's midnight, so comparing
+      // reg > that excluded every registration except one at exactly
+      // 00:00:00, silently hiding today's own registrations when
+      // filtering "through today."
+      if (regEnd) {
+        const endExclusive = parseLocalDate(regEnd);
+
+        endExclusive.setDate(endExclusive.getDate() + 1);
+        if (reg >= endExclusive) return false;
+      }
 
       return true;
     })

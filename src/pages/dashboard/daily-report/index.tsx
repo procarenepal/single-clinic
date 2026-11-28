@@ -511,7 +511,11 @@ export default function DailyReportPage() {
               {/* New Patients */}
               <div
                 className="bg-surface border border-border-base rounded-md p-3.5 flex flex-col justify-between cursor-pointer hover:border-primary/40 transition-colors shadow-sm min-h-[90px]"
-                onClick={() => navigate("/dashboard/patients")}
+                onClick={() =>
+                  navigate(
+                    `/dashboard/patients?regStart=${selectedDate}&regEnd=${selectedDate}`,
+                  )
+                }
               >
                 <div className="flex items-start justify-between">
                   <div>
