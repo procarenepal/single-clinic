@@ -590,7 +590,9 @@ export default function ManageVisitorsPage() {
               </button>
               <button
                 className="clarity-btn clarity-btn-danger"
-                disabled={!deletingVisitor}
+                disabled={
+                  !deletingVisitor || actionLoading === deletingVisitor.id
+                }
                 type="button"
                 onClick={() =>
                   deletingVisitor && handleDeleteVisitor(deletingVisitor.id)

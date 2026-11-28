@@ -655,7 +655,9 @@ export default function ManageCallLogsPage() {
               </button>
               <button
                 className="clarity-btn clarity-btn-danger"
-                disabled={!deletingCallLog}
+                disabled={
+                  !deletingCallLog || actionLoading === deletingCallLog.id
+                }
                 type="button"
                 onClick={() =>
                   deletingCallLog && handleDeleteCallLog(deletingCallLog.id)

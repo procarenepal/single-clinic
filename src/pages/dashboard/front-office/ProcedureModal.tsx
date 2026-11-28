@@ -113,6 +113,12 @@ export const ProcedureModal: React.FC<ProcedureModalProps> = ({
   React.useEffect(() => {
     if (!isOpen || !appointment) return;
 
+    // This modal is mounted once and reused across every patient all day
+    // (unlike QuickIntakeModal, which remounts) — a search term typed for
+    // one patient otherwise stayed in the box for the next patient opened
+    // after it, silently filtering out procedures that should be visible.
+    setProcedureSearch("");
+
     const ids: string[] = [];
 
     // 1. Booked procedure first (if not a standard type)

@@ -13,7 +13,10 @@ import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { useAuthContext } from "@/context/AuthContext";
 import { addToast } from "@/components/ui/toast";
-import { appointmentService } from "@/services/appointmentService";
+import {
+  appointmentService,
+  hasConflictingAppointment,
+} from "@/services/appointmentService";
 import { patientService } from "@/services/patientService";
 import { doctorService } from "@/services/doctorService";
 import { expertService } from "@/services/expertService";
@@ -417,6 +420,44 @@ export default function EditAppointmentPage() {
         reason: formData.reason || undefined,
         notes: formData.notes || undefined,
       };
+
+      // Only worth re-querying when the clinician, date or time actually
+      // moved — most edits here touch unrelated fields (notes, status,
+      // registration date) and re-checking those would just slow the save
+      // down for no reason.
+      const clinicianChanged =
+        updateData.doctorId !== appointment.doctorId ||
+        updateData.assignedExpertId !== (appointment.assignedExpertId ?? null);
+      const dateChanged =
+        updateData.appointmentDate?.getTime() !==
+        appointment.appointmentDate?.getTime();
+      const timeChanged = updateData.startTime !== appointment.startTime;
+
+      if (
+        (clinicianChanged || dateChanged || timeChanged) &&
+        updateData.appointmentDate &&
+        updateData.startTime
+      ) {
+        const conflict = await hasConflictingAppointment({
+          clinicId: appointment.clinicId,
+          doctorId: updateData.doctorId,
+          assignedExpertId: updateData.assignedExpertId ?? undefined,
+          appointmentDate: updateData.appointmentDate,
+          startTime: updateData.startTime,
+          excludeAppointmentId: appointment.id,
+        });
+
+        if (conflict) {
+          addToast({
+            title: "Scheduling conflict",
+            description:
+              "This clinician already has an appointment booked at this exact date and time. Please choose a different slot.",
+            color: "danger",
+          });
+
+          return;
+        }
+      }
 
       await appointmentService.updateAppointment(appointment.id, updateData);
 

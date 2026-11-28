@@ -113,6 +113,65 @@ const handleAppointmentSnapshot = (
   onData(nextAppointments);
 };
 
+/**
+ * Same exact-slot-collision check createAppointment runs, generalized with
+ * an excludeAppointmentId so an edit/reschedule can run it too without
+ * tripping over the appointment's own existing booking. Previously only
+ * createAppointment had this check at all — editing a scheduled/confirmed
+ * appointment's date, time or clinician had no re-check, so a reschedule
+ * could land two patients on the same clinician at the same exact time
+ * with nothing to stop it. A plain query-then-decide check (not the
+ * transactional slot lock createAppointment now uses), since a reschedule
+ * colliding with another reschedule in the same instant is a narrower race
+ * than two brand-new bookings landing on the same slot.
+ */
+export async function hasConflictingAppointment(params: {
+  clinicId: string;
+  doctorId?: string;
+  assignedExpertId?: string;
+  appointmentDate: Date;
+  startTime: string;
+  excludeAppointmentId?: string;
+}): Promise<boolean> {
+  const clinicianId =
+    params.doctorId && params.doctorId !== "unassigned"
+      ? params.doctorId
+      : params.assignedExpertId;
+
+  if (!clinicianId) return false;
+
+  const dayStart = new Date(params.appointmentDate);
+
+  dayStart.setHours(0, 0, 0, 0);
+  const dayEnd = new Date(dayStart);
+
+  dayEnd.setDate(dayEnd.getDate() + 1);
+
+  const conflictQuery = query(
+    collection(db, "appointments"),
+    where("clinicId", "==", resolveClinicId(params.clinicId)),
+    where(
+      params.doctorId && params.doctorId !== "unassigned"
+        ? "doctorId"
+        : "assignedExpertId",
+      "==",
+      clinicianId,
+    ),
+    where("startTime", "==", params.startTime),
+    where("appointmentDate", ">=", Timestamp.fromDate(dayStart)),
+    where("appointmentDate", "<", Timestamp.fromDate(dayEnd)),
+  );
+  const conflictSnap = await getDocs(conflictQuery);
+
+  return conflictSnap.docs.some((d) => {
+    if (d.id === params.excludeAppointmentId) return false;
+
+    const status = d.data().status;
+
+    return status !== "cancelled" && status !== "no-show";
+  });
+}
+
 export const appointmentService = {
   /**
    * Create a new appointment

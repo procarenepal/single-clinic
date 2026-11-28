@@ -315,6 +315,33 @@ export const QuickIntakeModal: React.FC<QuickIntakeModalProps> = ({
   // instead of passing isOpen=false to a live instance.
   const navigate = useNavigate();
 
+  // Covers every close path (backdrop click, X, Escape, Cancel) — only the
+  // "Go to Full Patient Registration" link used to check for unsaved input
+  // before closing, and even that check was narrow (new-patient name/
+  // mobile only, missing a selected existing patient or any entered
+  // clinician/referral row). A receptionist mid-entry who fat-fingered the
+  // backdrop or Escape lost everything typed with no warning.
+  const hasUnsavedQuickIntakeInput = Boolean(
+    selectedExistingPatient ||
+      (intakeMode === "new" &&
+        (quickIntakeForm?.name?.trim() || quickIntakeForm?.mobile?.trim())) ||
+      (quickIntakeForm?.clinicians || []).some(
+        (c: any) => c.clinicianId && c.clinicianId !== "unassigned",
+      ) ||
+      (quickIntakeForm?.referrals || []).length > 0,
+  );
+  const attemptClose = () => {
+    if (
+      hasUnsavedQuickIntakeInput &&
+      !window.confirm(
+        "You've already entered details for this check-in. Closing now will discard them. Continue?",
+      )
+    ) {
+      return;
+    }
+    onClose();
+  };
+
   useEffect(() => {
     if (!isOpen) return;
     panelRef.current?.focus();
@@ -324,17 +351,18 @@ export const QuickIntakeModal: React.FC<QuickIntakeModalProps> = ({
   useEffect(() => {
     if (!isOpen) return;
     const handler = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
+      if (e.key === "Escape") attemptClose();
     };
 
     window.addEventListener("keydown", handler);
 
     return () => window.removeEventListener("keydown", handler);
-  }, [isOpen, onClose]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOpen, onClose, hasUnsavedQuickIntakeInput]);
 
   if (!isOpen) return null;
   const setIsQuickIntakeOpen = (open: boolean) => {
-    if (!open) onClose();
+    if (!open) attemptClose();
   };
   const handleQuickIntakeSubmit = onSubmit;
 
@@ -412,6 +440,14 @@ export const QuickIntakeModal: React.FC<QuickIntakeModalProps> = ({
         )
       );
     });
+  // The "Total Split" banner further down visibly warns once referral
+  // commission percentages sum past 100%, but nothing stopped the form
+  // from submitting anyway — the banner turning red was cosmetic.
+  const quickIntakeReferralSplitExceeded =
+    (quickIntakeForm.referrals || []).reduce(
+      (sum: number, ref: any) => sum + (Number(ref.commissionPercentage) || 0),
+      0,
+    ) > 100;
   const modalRoot = document.body;
 
   return createPortal(
@@ -1759,25 +1795,20 @@ export const QuickIntakeModal: React.FC<QuickIntakeModalProps> = ({
                       className="text-[11px] font-semibold text-primary hover:underline mt-1"
                       type="button"
                       onClick={() => {
-                        // Typed-in-progress demographics for a new walk-in
-                        // would otherwise be silently discarded — confirm
-                        // first rather than surprising whoever already
-                        // filled in a name/mobile before realizing they
-                        // need the full registration page.
-                        const hasUnsavedInput =
-                          intakeMode === "new" &&
-                          (quickIntakeForm?.name?.trim() ||
-                            quickIntakeForm?.mobile?.trim());
-
+                        // Typed-in-progress details (demographics, a
+                        // selected existing patient, clinician/referral
+                        // rows) would otherwise be silently discarded —
+                        // confirm first, same check every other close path
+                        // on this modal now uses.
                         if (
-                          hasUnsavedInput &&
+                          hasUnsavedQuickIntakeInput &&
                           !window.confirm(
-                            "You've already entered patient details here. Leaving now will discard them. Continue to the full registration page?",
+                            "You've already entered details here. Leaving now will discard them. Continue to the full registration page?",
                           )
                         ) {
                           return;
                         }
-                        setIsQuickIntakeOpen(false);
+                        onClose();
                         navigate("/dashboard/patients/new");
                       }}
                     >
@@ -1801,12 +1832,15 @@ export const QuickIntakeModal: React.FC<QuickIntakeModalProps> = ({
                 disabled={
                   quickIntakeSaving ||
                   quickIntakeDiscountCapExceeded ||
-                  quickIntakeRowDiscountCapExceeded
+                  quickIntakeRowDiscountCapExceeded ||
+                  quickIntakeReferralSplitExceeded
                 }
                 title={
                   quickIntakeDiscountCapExceeded || quickIntakeRowDiscountCapExceeded
                     ? "This discount is over your role's limit."
-                    : undefined
+                    : quickIntakeReferralSplitExceeded
+                      ? "The referral commission split exceeds 100% — fix it before checking in."
+                      : undefined
                 }
                 type="submit"
               >
