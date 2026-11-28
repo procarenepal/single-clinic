@@ -1300,20 +1300,28 @@ export default function AppointmentBillingPage() {
   // silently do nothing once ?date= is present — it would keep outranking
   // whatever preset they set, with no visible reason why clicking them
   // had no effect.
+  //
+  // One setSearchParams call, not two: react-router's setter reads the
+  // CURRENT render's searchParams closure on every call, not whatever an
+  // earlier call in the same tick just computed — calling it once to
+  // delete `date` and again (via setDateRangeFilter's own useUrlState
+  // setter) to set `range` meant the second call silently overwrote the
+  // first's deletion with a copy of the ORIGINAL params that still had
+  // `date` in it, so clicking a preset appeared to do nothing. Doing both
+  // edits inside one updater avoids the race.
   const selectDateRange = (key: DateRangeFilter) => {
-    if (searchParams.has("date")) {
-      setSearchParams(
-        (prev) => {
-          const params = new URLSearchParams(prev);
+    setSearchParams(
+      (prev) => {
+        const params = new URLSearchParams(prev);
 
-          params.delete("date");
+        params.delete("date");
+        if (key === "all") params.delete("range");
+        else params.set("range", key);
 
-          return params;
-        },
-        { replace: true },
-      );
-    }
-    setDateRangeFilter(key);
+        return params;
+      },
+      { replace: true },
+    );
   };
 
   const filteredBillings = sortField

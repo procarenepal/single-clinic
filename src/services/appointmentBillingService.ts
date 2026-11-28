@@ -1904,6 +1904,20 @@ export const appointmentBillingService = {
    */
   async finalizeInvoice(id: string, finalizedBy: string): Promise<void> {
     try {
+      // Once finalized, Cancel Invoice refuses (status !== "finalized")
+      // and Issue Credit Note requires irdSynced — so an invoice finalized
+      // before IRD actually acknowledged it (sync can retry for up to 12
+      // hours) had no reversal path left at all if that sync never landed.
+      // Refusing to finalize until irdSynced is true keeps that state from
+      // ever being reachable in the first place.
+      const current = await this.getBillingById(id);
+
+      if (current && !current.irdSynced) {
+        throw new Error(
+          "This invoice hasn't been synced with IRD yet — wait for the sync to complete (or retry it from the invoice's IRD status) before finalizing.",
+        );
+      }
+
       await this.updateBilling(id, {
         status: "finalized",
         finalizedBy,

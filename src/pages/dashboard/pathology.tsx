@@ -1903,20 +1903,32 @@ export default function PathologyPage() {
       return;
     }
 
-    let targetName = "Unknown";
-    let targetId = "";
+    // categories/parameters only ever list currently-active (non-deleted)
+    // records, but testTypeForm.categoryId/parameterId can still be
+    // pointing at one that was since (soft-)deleted — editTestType
+    // populates them straight from the stored id with no existence check.
+    // Saving anyway used to fall through to "Unknown" and silently
+    // overwrite this Test Price's real catalog name with that placeholder.
+    const resolvedTarget =
+      testTypeForm.targetType === "category"
+        ? categories.find((c) => c.id === testTypeForm.categoryId)
+        : parameters.find((p) => p.id === testTypeForm.parameterId);
 
-    if (testTypeForm.targetType === "category") {
-      targetName =
-        categories.find((c) => c.id === testTypeForm.categoryId)?.name ||
-        "Unknown";
-      targetId = testTypeForm.categoryId;
-    } else {
-      targetName =
-        parameters.find((p) => p.id === testTypeForm.parameterId)?.name ||
-        "Unknown";
-      targetId = testTypeForm.parameterId;
+    if (!resolvedTarget) {
+      addToast({
+        title: "Error",
+        description: `The selected ${testTypeForm.targetType} no longer exists (it may have been deleted) — choose a different one before saving.`,
+        color: "danger",
+      });
+
+      return;
     }
+
+    const targetName = resolvedTarget.name;
+    const targetId =
+      testTypeForm.targetType === "category"
+        ? testTypeForm.categoryId
+        : testTypeForm.parameterId;
 
     try {
       const testTypeData: Omit<
@@ -3394,46 +3406,48 @@ export default function PathologyPage() {
               Manage pathology tests, categories, units, and parameters
             </p>
           </div>
-          <div className="flex gap-2">
-            {!seeded && (
+          {(isClinicAdmin() || isSystemOwner()) && (
+            <div className="flex gap-2">
+              {!seeded && (
+                <Button
+                  color="default"
+                  isDisabled={seeding}
+                  size="sm"
+                  variant="flat"
+                  onClick={seedHIVTest}
+                >
+                  {seeding ? "Seeding…" : "🧪 Seed HIV Test"}
+                </Button>
+              )}
               <Button
                 color="default"
                 isDisabled={seeding}
                 size="sm"
                 variant="flat"
-                onClick={seedHIVTest}
+                onClick={seedCBC}
               >
-                {seeding ? "Seeding…" : "🧪 Seed HIV Test"}
+                {seeding ? "Seeding…" : "🩸 Seed CBC Test"}
               </Button>
-            )}
-            <Button
-              color="default"
-              isDisabled={seeding}
-              size="sm"
-              variant="flat"
-              onClick={seedCBC}
-            >
-              {seeding ? "Seeding…" : "🩸 Seed CBC Test"}
-            </Button>
-            <Button
-              color="default"
-              isDisabled={seeding}
-              size="sm"
-              variant="flat"
-              onClick={seedSugarTest}
-            >
-              {seeding ? "Seeding…" : "🩸 Seed Sugar Test"}
-            </Button>
-            <Button
-              color="default"
-              isDisabled={seeding}
-              size="sm"
-              variant="flat"
-              onClick={seedLipidProfile}
-            >
-              {seeding ? "Seeding…" : "🧪 Seed Lipid Profile"}
-            </Button>
-          </div>
+              <Button
+                color="default"
+                isDisabled={seeding}
+                size="sm"
+                variant="flat"
+                onClick={seedSugarTest}
+              >
+                {seeding ? "Seeding…" : "🩸 Seed Sugar Test"}
+              </Button>
+              <Button
+                color="default"
+                isDisabled={seeding}
+                size="sm"
+                variant="flat"
+                onClick={seedLipidProfile}
+              >
+                {seeding ? "Seeding…" : "🧪 Seed Lipid Profile"}
+              </Button>
+            </div>
+          )}
         </div>
 
         {/* Main Content */}

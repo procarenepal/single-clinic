@@ -724,20 +724,28 @@ export default function PharmacyPage() {
   // escape an exact-date deep link, or they'd silently do nothing once
   // ?date= is present — it would keep outranking whatever preset the
   // buttons set, with no visible reason why clicking them had no effect.
+  //
+  // One setSearchParams call, not two: react-router's setter reads the
+  // CURRENT render's searchParams closure on every call, not whatever an
+  // earlier call in the same tick just computed — calling it once to
+  // delete `date` and again (via setPurchasesDateRangeFilter's own
+  // useUrlState setter) to set `soldRange` meant the second call silently
+  // overwrote the first's deletion with a copy of the ORIGINAL params
+  // that still had `date` in it, so clicking a preset appeared to do
+  // nothing. Doing both edits inside one updater avoids the race.
   const selectPurchasesDateRange = (key: DateRangeFilter) => {
-    if (searchParams.has("date")) {
-      setSearchParams(
-        (prev) => {
-          const params = new URLSearchParams(prev);
+    setSearchParams(
+      (prev) => {
+        const params = new URLSearchParams(prev);
 
-          params.delete("date");
+        params.delete("date");
+        if (key === "all") params.delete("soldRange");
+        else params.set("soldRange", key);
 
-          return params;
-        },
-        { replace: true },
-      );
-    }
-    setPurchasesDateRangeFilter(key);
+        return params;
+      },
+      { replace: true },
+    );
   };
   const [loading, setLoading] = useState(true);
 

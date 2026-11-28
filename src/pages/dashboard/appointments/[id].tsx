@@ -10,17 +10,26 @@ import { Chip } from "@/components/ui/chip";
 import { Divider } from "@/components/ui/divider";
 import { Spinner } from "@/components/ui/spinner";
 import { Avatar } from "@/components/ui/avatar";
+import { addToast } from "@/components/ui/toast";
 import { useAuthContext } from "@/context/AuthContext";
 import { appointmentService } from "@/services/appointmentService";
 import { patientService } from "@/services/patientService";
 import { doctorService } from "@/services/doctorService";
 import { appointmentTypeService } from "@/services/appointmentTypeService";
+import { appointmentBillingService } from "@/services/appointmentBillingService";
+import { walletService } from "@/services/walletService";
+import { patientPackageService } from "@/services/patientPackageService";
+import { auditLogService } from "@/services/auditLogService";
+import {
+  reverseVisitPlan,
+  canCompleteCheckout,
+} from "@/services/core/visitLifecycleCore";
 import { Appointment, Patient, Doctor, AppointmentType } from "@/types/models";
 
 export default function AppointmentDetailsPage() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
-  const { clinicId, isSystemOwner } = useAuthContext();
+  const { clinicId, currentUser, isSystemOwner } = useAuthContext();
 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -29,6 +38,9 @@ export default function AppointmentDetailsPage() {
   const [doctor, setDoctor] = useState<Doctor | null>(null);
   const [appointmentType, setAppointmentType] =
     useState<AppointmentType | null>(null);
+  // Tracks which action button is in flight, so a double-click can't fire
+  // the same status change twice while the first is still being applied.
+  const [actionLoading, setActionLoading] = useState<string | null>(null);
 
   // Load appointment details
   useEffect(() => {
@@ -80,6 +92,165 @@ export default function AppointmentDetailsPage() {
 
     loadAppointmentDetails();
   }, [id, clinicId]);
+
+  /**
+   * Mirrors appointments.tsx's applyStatusChange exactly (the same
+   * outstanding-invoice/package-release/wallet-refund gates a status
+   * change must go through) — this page's three action buttons here
+   * previously had no onPress/onClick handler at all and did nothing.
+   */
+  const applyStatusChange = async (
+    appt: Appointment,
+    newStatus: string,
+    reason?: string,
+  ): Promise<{ ok: boolean; reason?: string }> => {
+    if (newStatus === "cancelled" || newStatus === "no-show") {
+      const plan = reverseVisitPlan(
+        newStatus === "cancelled" ? "cancel" : "no-show",
+        appt as any,
+        { by: currentUser?.uid || "system", now: new Date(), reason },
+      );
+
+      if (!plan.allowed) return { ok: false, reason: plan.reason };
+
+      const priorNotes = appt.notes || "";
+
+      if (plan.walletCreditToReturn > 0) {
+        await walletService.refundFunds(
+          appt.patientId,
+          appt.clinicId || clinicId || "",
+          plan.walletCreditToReturn,
+          appt.id,
+          `Visit credit returned — ${newStatus === "cancelled" ? "cancelled" : "marked no-show"}`,
+          currentUser?.uid || "system",
+        );
+      }
+
+      await appointmentService.updateAppointment(appt.id, {
+        ...plan.patch,
+        ...(plan.note
+          ? { notes: priorNotes ? `${priorNotes}\n${plan.note}` : plan.note }
+          : {}),
+        updatedAt: new Date(),
+      } as any);
+
+      if (plan.releasesSession && appt.patientPackageId) {
+        await patientPackageService
+          .releaseSession(appt.patientPackageId, appt.id)
+          .catch((err) =>
+            console.error(
+              "Failed to release the visit's package session:",
+              err,
+            ),
+          );
+      }
+
+      if (appt.clinicId || clinicId) {
+        auditLogService
+          .logEvent(
+            newStatus === "cancelled" ? "visit_cancelled" : "visit_marked_no_show",
+            appt.clinicId || clinicId || "",
+            {
+              appointmentId: appt.id,
+              patientId: appt.patientId,
+              depositReleasedAsCredit: plan.walletCreditRetained,
+              creditReturnedToWallet: plan.walletCreditToReturn,
+              reason,
+            },
+          )
+          .catch((auditErr) =>
+            console.error("Failed to audit-log the status change:", auditErr),
+          );
+      }
+
+      return { ok: true };
+    }
+
+    if (newStatus === "completed") {
+      const invoice = appt.billingId
+        ? await appointmentBillingService.getBillingById(appt.billingId)
+        : null;
+      const eligibility = canCompleteCheckout(appt as any, { invoice });
+
+      if (!eligibility.allowed) {
+        return { ok: false, reason: eligibility.reason };
+      }
+    }
+
+    await appointmentService.updateAppointmentStatus(appt.id, newStatus as any);
+
+    return { ok: true };
+  };
+
+  const handleStatusAction = async (newStatus: string, reason?: string) => {
+    if (!appointment || actionLoading) return;
+
+    setActionLoading(newStatus);
+    try {
+      const result = await applyStatusChange(appointment, newStatus, reason);
+
+      if (!result.ok) {
+        addToast({
+          title: "Couldn't update this appointment",
+          description: result.reason || "Please try again.",
+          color: "danger",
+        });
+
+        return;
+      }
+
+      const refreshed = await appointmentService.getAppointmentById(
+        appointment.id,
+      );
+
+      if (refreshed) setAppointment(refreshed);
+      addToast({
+        title:
+          newStatus === "cancelled"
+            ? "Appointment cancelled"
+            : newStatus === "confirmed"
+              ? "Appointment confirmed"
+              : "Appointment updated",
+        color: "success",
+      });
+    } catch (err) {
+      console.error("Error updating appointment status:", err);
+      addToast({
+        title: "Couldn't update this appointment",
+        description: "Please try again.",
+        color: "danger",
+      });
+    } finally {
+      setActionLoading(null);
+    }
+  };
+
+  const handleProcessPayment = () => {
+    if (!appointment) return;
+    if (!appointment.billingId) {
+      addToast({
+        title: "No invoice yet",
+        description:
+          "This appointment hasn't been billed yet — create its invoice from Appointments Billing or the Billing Counter first.",
+        color: "warning",
+      });
+
+      return;
+    }
+    navigate(`/dashboard/appointments-billing/${appointment.billingId}`);
+  };
+
+  const handleCancelClick = () => {
+    if (!appointment) return;
+    if (
+      !window.confirm(
+        "Cancel this appointment? Any deposit already collected will be refunded or released to the patient's wallet.",
+      )
+    ) {
+      return;
+    }
+    handleStatusAction("cancelled");
+  };
 
   // Helper function to get status color
   const getStatusColor = (status: string) => {
@@ -549,6 +720,7 @@ export default function AppointmentDetailsPage() {
           <div className="flex flex-wrap gap-3 justify-center">
             <Button
               color="warning"
+              isLoading={actionLoading === "process-payment"}
               startContent={
                 <svg
                   fill="none"
@@ -565,13 +737,12 @@ export default function AppointmentDetailsPage() {
                 </svg>
               }
               variant="flat"
+              onClick={handleProcessPayment}
             >
               Process Payment
             </Button>
 
-            <Link
-              to={`/dashboard/appointments/${appointment.id}/medical-records`}
-            >
+            <Link to={`/dashboard/patients/${appointment.patientId}?tab=medical-records`}>
               <Button
                 color="primary"
                 startContent={
@@ -614,6 +785,7 @@ export default function AppointmentDetailsPage() {
             {appointment.status === "scheduled" && (
               <Button
                 color="success"
+                isLoading={actionLoading === "confirmed"}
                 startContent={
                   <svg
                     fill="none"
@@ -630,6 +802,7 @@ export default function AppointmentDetailsPage() {
                   </svg>
                 }
                 variant="flat"
+                onClick={() => handleStatusAction("confirmed")}
               >
                 Confirm Appointment
               </Button>
@@ -639,6 +812,7 @@ export default function AppointmentDetailsPage() {
               appointment.status === "confirmed") && (
               <Button
                 color="danger"
+                isLoading={actionLoading === "cancelled"}
                 startContent={
                   <svg
                     fill="none"
@@ -657,6 +831,7 @@ export default function AppointmentDetailsPage() {
                   </svg>
                 }
                 variant="flat"
+                onClick={handleCancelClick}
               >
                 Cancel Appointment
               </Button>

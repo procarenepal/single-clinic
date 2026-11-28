@@ -731,6 +731,23 @@ export default function EditInvoicePage() {
 
       const newTotalAmount = calculations.totalAmount;
       const existingPaidAmount = freshInvoice.paidAmount;
+
+      // Math.max(0, ...) below would otherwise silently clamp the balance
+      // to 0 and mark this "paid" — absorbing the overpayment with no
+      // trail of the patient now being owed money back. Refuse instead:
+      // the overage needs an explicit refund/credit note, not a shrunk
+      // total that makes it disappear.
+      if (newTotalAmount < existingPaidAmount) {
+        addToast({
+          title: "This total is less than what's already been paid",
+          description: `NPR ${existingPaidAmount.toFixed(2)} has already been collected on this invoice, but the edited total is only NPR ${newTotalAmount.toFixed(2)}. Issue a credit note for the difference instead of shrinking the total — otherwise the overpayment has nowhere recorded for it to go.`,
+          color: "danger",
+        });
+        setSaving(false);
+
+        return;
+      }
+
       const newBalanceAmount = Math.max(0, newTotalAmount - existingPaidAmount);
 
       let paymentStatus: "unpaid" | "partial" | "paid" = "unpaid";
