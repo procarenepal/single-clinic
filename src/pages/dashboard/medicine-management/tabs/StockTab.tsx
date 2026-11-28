@@ -330,6 +330,19 @@ export default function StockTab({
       return;
     }
 
+    if (
+      (!isEdit && parseInt(stockFormData.currentStock) < 0) ||
+      parseInt(stockFormData.minimumStock) < 0 ||
+      parseInt(stockFormData.reorderLevel) < 0
+    ) {
+      addToast({
+        title: "Validation Error",
+        description: "Stock quantities cannot be negative.",
+      });
+
+      return;
+    }
+
     if (!clinicId || !userData?.id) return;
 
     setIsLoading(true);
@@ -410,6 +423,19 @@ export default function StockTab({
       addToast({
         title: "Validation Error",
         description: "Please fill in all required fields",
+      });
+
+      return;
+    }
+
+    // The input's min={0} is cosmetic only — browsers don't block a typed
+    // minus sign — so a negative quantity here would otherwise flip a
+    // sale/write-off into a silent stock increase (or an adjustment into
+    // a negative stock count).
+    if (parseInt(transactionFormData.quantity) < 0) {
+      addToast({
+        title: "Validation Error",
+        description: "Quantity cannot be negative.",
       });
 
       return;
@@ -1506,12 +1532,25 @@ export default function StockTab({
 
                 <div>
                   <label className="text-sm font-medium text-default-700 mb-1.5 block">
-                    Quantity <span className="text-danger">*</span>
+                    {transactionFormData.type === "adjustment"
+                      ? "New Total Stock Count"
+                      : "Quantity"}{" "}
+                    <span className="text-danger">*</span>
                   </label>
                   <Input
                     required
+                    description={
+                      transactionFormData.type === "adjustment"
+                        ? "This REPLACES the batch's stock count — it is not added to what's currently there. Enter the actual counted total, not how many you're adding or removing."
+                        : undefined
+                    }
+                    min={0}
                     name="quantity"
-                    placeholder="Enter quantity"
+                    placeholder={
+                      transactionFormData.type === "adjustment"
+                        ? "Enter the actual counted stock total"
+                        : "Enter quantity"
+                    }
                     type="number"
                     value={transactionFormData.quantity}
                     variant="bordered"

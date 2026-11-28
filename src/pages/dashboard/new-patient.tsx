@@ -1305,7 +1305,14 @@ const NewPatientPage: React.FC = () => {
           current.commissionPercentage = match?.defaultCommission || 0;
         }
       } else if (key === "commissionPercentage") {
-        current.commissionPercentage = Number(value) || 0;
+        // The input's max="100" is cosmetic only — it doesn't block a typed
+        // value above 100 — so without this clamp a typo (e.g. 1000 instead
+        // of 10) pays out that many times the intended commission with no
+        // validation catching it anywhere in the submit path.
+        current.commissionPercentage = Math.min(
+          100,
+          Math.max(0, Number(value) || 0),
+        );
       } else if (key === "referredById") {
         current.referredById = value;
         const matchDoc = doctors.find((d) => d.id === value);

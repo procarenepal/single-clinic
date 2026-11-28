@@ -1213,11 +1213,15 @@ export const medicineService = {
       const currentRegularStock = existingData?.currentStock || 0;
       const currentSchemeStock = existingData?.schemeStock || 0;
 
+      // Math.max(0, ...) on both branches: a negative qty slipping past a
+      // caller's own validation must never produce negative stock, whether
+      // it's being added (currentStock + a negative qty) or subtracted
+      // (double-negation: subtracting a negative qty is itself an add).
       const newRegularStock = params.isAdd
-        ? currentRegularStock + params.regularQty
+        ? Math.max(0, currentRegularStock + params.regularQty)
         : Math.max(0, currentRegularStock - params.regularQty);
       const newSchemeStock = params.isAdd
-        ? currentSchemeStock + params.schemeQty
+        ? Math.max(0, currentSchemeStock + params.schemeQty)
         : Math.max(0, currentSchemeStock - params.schemeQty);
 
       if (existingData) {

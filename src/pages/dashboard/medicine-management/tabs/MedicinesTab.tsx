@@ -985,6 +985,20 @@ export default function MedicinesTab({
         }
       }
 
+      if (row.currentStock.trim()) {
+        const stockValue = parseFloat(row.currentStock);
+
+        if (!Number.isFinite(stockValue) || stockValue < 0) {
+          addToast({
+            title: "Validation Error",
+            description: `Current Stock must be a positive number${rowNum}`,
+            color: "danger",
+          });
+
+          return;
+        }
+      }
+
       // Removed validation that blocks adding same medicine name to allow
       // updating existing stocks via Add modal — kept, but now surfaced:
       // typing an existing medicine's name here is a deliberate shortcut
@@ -1326,6 +1340,20 @@ export default function MedicinesTab({
       addToast({
         title: "Validation Error",
         description: "Please fill in at least one quantity (regular or scheme)",
+        color: "danger",
+      });
+
+      return;
+    }
+
+    // The inputs' min={0} is cosmetic only — it doesn't block a typed minus
+    // sign. Letting a negative through here is especially dangerous on
+    // "Subtract from Stock": currentStock - (-10) adds 10 instead of
+    // removing it, silently inverting the action the user picked.
+    if (regularQty < 0 || schemeQty < 0) {
+      addToast({
+        title: "Validation Error",
+        description: "Quantity cannot be negative.",
         color: "danger",
       });
 

@@ -537,8 +537,22 @@ export const pharmacyService = {
             transaction.update(medRef, updates);
         }
 
-        // Update Stock Batch Documents
+        // Update Stock Batch Documents. Two cart lines for the same
+        // medicine can both draw from the same batch (stockFefoCore's
+        // working-copy mutation is what makes that correct), which pushes
+        // two entries here for the same docRef — each already reflecting
+        // the cumulative post-deduction state, so the LAST one for a given
+        // doc is the correct final write. Applying every entry as its own
+        // transaction.update() throws at runtime ("a document cannot be
+        // updated twice in the same transaction") — the same failure mode
+        // medicineService.adjustStock was fixed for; this merges the same
+        // way, by doc id, right before the writes happen.
+        const updateByDocId = new Map<string, { docRef: any; data: any }>();
+
         for (const update of stockUpdates) {
+          updateByDocId.set(update.docRef.id, update);
+        }
+        for (const update of updateByDocId.values()) {
           transaction.update(update.docRef, update.data);
         }
 
@@ -1476,6 +1490,15 @@ export const pharmacyService = {
           string,
           { regularQty: number; schemeQty: number }
         > = {};
+        // Two returned items (or two entries of a partial return) can land
+        // on the same batch doc — accumulated here and applied with one
+        // transaction.update() per doc after the loop, since Firestore
+        // throws ("a document cannot be updated twice in the same
+        // transaction") if each entry writes immediately instead.
+        const restoreUpdateByDocId = new Map<
+          string,
+          { stockRef: any; data: Record<string, any> }
+        >();
 
         for (const item of medicineItems) {
           const itemType = purchaseItemTypeMap.get(item.purchaseItemId);
@@ -1495,10 +1518,17 @@ export const pharmacyService = {
             const pool = entry.isSchemeStock ? "schemeStock" : "currentStock";
             const newStock = (currentStockData[pool] || 0) + entry.quantity;
 
-            transaction.update(entry.stockRef, {
-              [pool]: newStock,
-              updatedBy: returnData.createdBy,
-              updatedAt: now,
+            const docId = entry.stockRef.id;
+            const existing = restoreUpdateByDocId.get(docId);
+
+            restoreUpdateByDocId.set(docId, {
+              stockRef: entry.stockRef,
+              data: {
+                ...(existing?.data || {}),
+                [pool]: newStock,
+                updatedBy: returnData.createdBy,
+                updatedAt: now,
+              },
             });
             // Keep the cache in sync in case a later plan entry (a
             // different item) touches the same batch doc again in this
@@ -1544,6 +1574,10 @@ export const pharmacyService = {
               createdAt: now,
             });
           }
+        }
+
+        for (const update of restoreUpdateByDocId.values()) {
+          transaction.update(update.stockRef, update.data);
         }
 
         // Put the medicine's roll-up total back, matching the decrement the

@@ -41,6 +41,7 @@ import {
 import { useAuthContext } from "@/context/AuthContext";
 import { addToast } from "@/components/ui/toast";
 import { appointmentService } from "@/services/appointmentService";
+import { appointmentBillingService } from "@/services/appointmentBillingService";
 import { patientPackageService } from "@/services/patientPackageService";
 import { auditLogService } from "@/services/auditLogService";
 import { walletService } from "@/services/walletService";
@@ -586,7 +587,16 @@ export default function AppointmentsPage() {
     }
 
     if (newStatus === "completed") {
-      const eligibility = canCompleteCheckout(appt as any, {});
+      // canCompleteCheckout's outstanding-balance check only fires when
+      // it's actually given the filed invoice — an empty context here
+      // silently skipped it, letting this page close a visit that still
+      // owed money (the front desk's own checkout always passes its
+      // invoice in, which is why this page's own comment above claiming
+      // that guarantee didn't actually match what it did).
+      const invoice = appt.billingId
+        ? await appointmentBillingService.getBillingById(appt.billingId)
+        : null;
+      const eligibility = canCompleteCheckout(appt as any, { invoice });
 
       if (!eligibility.allowed) {
         return { ok: false, reason: eligibility.reason };
@@ -1378,17 +1388,20 @@ export default function AppointmentsPage() {
                                     Edit
                                   </DropdownItem>
                                 ) : null}
-                                <DropdownItem
-                                  key="cancel"
-                                  onClick={() => {
-                                    setSelectedAppointment(app);
-                                    setIsCancelModalOpen(true);
-                                  }}
-                                >
-                                  <span className="text-red-500">
-                                    Cancel Appt
-                                  </span>
-                                </DropdownItem>
+                                {app.status.toLowerCase() !== "cancelled" &&
+                                  app.status.toLowerCase() !== "completed" ? (
+                                  <DropdownItem
+                                    key="cancel"
+                                    onClick={() => {
+                                      setSelectedAppointment(app);
+                                      setIsCancelModalOpen(true);
+                                    }}
+                                  >
+                                    <span className="text-red-500">
+                                      Cancel Appt
+                                    </span>
+                                  </DropdownItem>
+                                ) : null}
                               </DropdownMenu>
                             </Dropdown>
                           )}

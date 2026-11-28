@@ -49,6 +49,7 @@ import { formatLocalDate, parseLocalDate } from "@/utils/localDate";
 import {
   DateRangeFilter,
   DATE_RANGE_OPTIONS,
+  isOnExactDate,
   isWithinDateRange,
   SortDirection,
 } from "@/utils/billingListControls";
@@ -415,7 +416,7 @@ function ModalShell({
 export default function AppointmentBillingPage() {
   const { clinicId, currentUser, userData } = useAuthContext();
   const navigate = useNavigate();
-  const [searchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSearchParams();
   const filterDate = searchParams.get("date");
 
   const isClinicAdmin = userData?.role === "clinic-admin";
@@ -558,7 +559,7 @@ export default function AppointmentBillingPage() {
 
   useEffect(() => {
     loadData();
-  }, [clinicId, filterDate]);
+  }, [clinicId]);
   useEffect(() => {
     if (filterDate) setActiveTab("manage");
   }, [filterDate]);
@@ -604,28 +605,13 @@ export default function AppointmentBillingPage() {
       setExperts(expData || []);
       setAppointmentTypes(aData);
       setTreatmentCategories(tcData);
-      let filtered = bData || [];
-
-      if (filterDate) {
-        const d = parseLocalDate(filterDate);
-        const start = new Date(d.getFullYear(), d.getMonth(), d.getDate());
-        const end = new Date(
-          d.getFullYear(),
-          d.getMonth(),
-          d.getDate(),
-          23,
-          59,
-          59,
-        );
-
-        filtered = filtered.filter((b) => {
-          if (!b.invoiceDate) return false;
-          const bd = new Date(b.invoiceDate);
-
-          return bd >= start && bd <= end;
-        });
-      }
-      setBillings(filtered);
+      // The exact-date deep link (filterDate) is applied as a display
+      // filter below, alongside the All/Today/Week/Month preset — not
+      // here at fetch time. Pre-restricting the fetched data to one day
+      // used to mean the preset buttons had nothing but that one day left
+      // to filter, making them look broken (every click did nothing)
+      // whenever the deep-linked day wasn't today.
+      setBillings(bData || []);
       setFormData((p) => ({
         ...p,
         discountType: settings.defaultDiscountType,
@@ -1304,8 +1290,31 @@ export default function AppointmentBillingPage() {
     : billings;
 
   const dateFilteredBillings = searchedBillings.filter((b) =>
-    isWithinDateRange(b.invoiceDate, dateRangeFilter),
+    filterDate
+      ? isOnExactDate(b.invoiceDate, filterDate)
+      : isWithinDateRange(b.invoiceDate, dateRangeFilter),
   );
+
+  // The preset buttons must be able to escape an exact-date deep link
+  // (e.g. from the Daily Report's Total/Clinical Revenue cards), or they'd
+  // silently do nothing once ?date= is present — it would keep outranking
+  // whatever preset they set, with no visible reason why clicking them
+  // had no effect.
+  const selectDateRange = (key: DateRangeFilter) => {
+    if (searchParams.has("date")) {
+      setSearchParams(
+        (prev) => {
+          const params = new URLSearchParams(prev);
+
+          params.delete("date");
+
+          return params;
+        },
+        { replace: true },
+      );
+    }
+    setDateRangeFilter(key);
+  };
 
   const filteredBillings = sortField
     ? [...dateFilteredBillings].sort((a, b) => {
@@ -2101,13 +2110,13 @@ export default function AppointmentBillingPage() {
                     <button
                       key={opt.key}
                       className={`px-2.5 py-1 text-[11.5px] rounded transition-colors ${
-                        dateRangeFilter === opt.key
+                        !filterDate && dateRangeFilter === opt.key
                           ? "bg-primary text-white font-medium"
                           : "text-text-muted hover:bg-surface-2"
                       }`}
                       type="button"
                       onClick={() => {
-                        setDateRangeFilter(opt.key);
+                        selectDateRange(opt.key);
                         setCurrentPage(1);
                       }}
                     >
@@ -2115,6 +2124,21 @@ export default function AppointmentBillingPage() {
                     </button>
                   ))}
                 </div>
+                {filterDate && (
+                  <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-primary/10 border border-primary/20 text-primary text-[12px] font-medium">
+                    Date: {formatLocalDate(parseLocalDate(filterDate))}
+                    <button
+                      className="hover:text-primary/70"
+                      type="button"
+                      onClick={() => {
+                        selectDateRange("all");
+                        setCurrentPage(1);
+                      }}
+                    >
+                      <IoCloseOutline className="w-3.5 h-3.5" />
+                    </button>
+                  </span>
+                )}
               </div>
             )}
 
