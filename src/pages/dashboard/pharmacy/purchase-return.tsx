@@ -27,7 +27,7 @@ import {
   IoWarningOutline,
   IoReloadOutline,
 } from "react-icons/io5";
-import { addToast } from "@heroui/toast";
+import { addToast } from "@/components/ui/toast";
 
 import { title } from "@/components/primitives";
 import { useAuthContext } from "@/context/AuthContext";

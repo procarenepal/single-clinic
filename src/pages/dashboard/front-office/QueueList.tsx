@@ -350,32 +350,6 @@ export const QueueList: React.FC<QueueListProps> = ({
                       return visitActionNode;
                     })()}
 
-                    {/* No-Show — only for a patient who hasn't checked in
-                        yet; single-click, no reason required, see
-                        front-office-desk.tsx's handleMarkNoShow */}
-                    {onMarkNoShow &&
-                      (() => {
-                        const scheduledAppts = appts.filter(
-                          (a) => getPatientStage(a) === "scheduled",
-                        );
-                        const firstScheduledAppt =
-                          scheduledAppts.find(
-                            (a) => a.doctorId && a.doctorId !== "unassigned",
-                          ) || scheduledAppts[0];
-
-                        if (!firstScheduledAppt) return null;
-
-                        return (
-                          <button
-                            className="h-8 px-2.5 whitespace-nowrap rounded text-[11.5px] font-medium border border-border-base text-text-muted hover:text-danger hover:border-danger/30 hover:bg-danger/5 transition-colors outline-none"
-                            title="Mark as no-show — patient did not check in"
-                            type="button"
-                            onClick={() => onMarkNoShow(firstScheduledAppt)}
-                          >
-                            No-Show
-                          </button>
-                        );
-                      })()}
 
                     {/* Undo for a mistaken No-Show — previously a dead-end
                         status with no way back to "scheduled". */}
@@ -787,6 +761,24 @@ export const QueueList: React.FC<QueueListProps> = ({
                             }
                             return null;
                           })()}
+
+                          {/* No-Show — only for a patient who hasn't checked
+                              in yet; single-click, no reason required, see
+                              front-office-desk.tsx's handleMarkNoShow. Scoped
+                              to THIS sub-row's own appt (not just the first
+                              scheduled one in the group) — a patient with two
+                              bookings today previously had no way to no-show
+                              the second one from this list at all. */}
+                          {onMarkNoShow && stage === "scheduled" && (
+                            <button
+                              className="h-8 px-2.5 whitespace-nowrap rounded text-[11.5px] font-medium border border-border-base text-text-muted hover:text-danger hover:border-danger/30 hover:bg-danger/5 transition-colors outline-none"
+                              title="Mark as no-show — patient did not check in"
+                              type="button"
+                              onClick={() => onMarkNoShow(appt)}
+                            >
+                              No-Show
+                            </button>
+                          )}
 
                           {onPrintAdvanceReceipt &&
                             (appt.depositedAmount || 0) > 0 &&

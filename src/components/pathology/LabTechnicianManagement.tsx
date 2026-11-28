@@ -18,7 +18,7 @@ import {
   ModalBody,
   ModalFooter,
 } from "@heroui/modal";
-import { addToast } from "@heroui/toast";
+import { addToast } from "@/components/ui/toast";
 import {
   IoAddOutline,
   IoSearchOutline,

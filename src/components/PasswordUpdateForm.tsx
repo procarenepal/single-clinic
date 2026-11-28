@@ -3,7 +3,7 @@ import { Button } from "@heroui/button";
 import { Input } from "@heroui/input";
 import { Card, CardBody, CardHeader } from "@heroui/card";
 import { Eye, EyeOff, CheckCircle, XCircle } from "lucide-react";
-import { addToast } from "@heroui/toast";
+import { addToast } from "@/components/ui/toast";
 
 import { passwordService } from "@/services/passwordService";
 

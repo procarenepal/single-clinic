@@ -42,7 +42,7 @@ import {
   IoRefreshOutline,
 } from "react-icons/io5";
 import { Link } from "@heroui/link";
-import { addToast } from "@heroui/toast";
+import { addToast } from "@/components/ui/toast";
 
 import { User, UserRole } from "@/types/models";
 import { userService } from "@/services/userService";

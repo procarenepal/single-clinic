@@ -1,7 +1,7 @@
 import React, { useState, useId } from "react";
 import { Button } from "@heroui/button";
 import { Card, CardBody } from "@heroui/card";
-import { addToast } from "@heroui/toast";
+import { addToast } from "@/components/ui/toast";
 import {
   IoCloudUploadOutline,
   IoDocumentOutline,

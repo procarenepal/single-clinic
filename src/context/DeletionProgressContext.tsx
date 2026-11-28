@@ -5,7 +5,7 @@ import React, {
   useCallback,
   useRef,
 } from "react";
-import { addToast } from "@heroui/toast";
+import { addToast } from "@/components/ui/toast";
 
 interface DeletionProgressState {
   isDeleting: boolean;

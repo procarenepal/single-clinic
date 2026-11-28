@@ -20,7 +20,7 @@ import {
   IoColorPaletteOutline,
 } from "react-icons/io5";
 import { useNavigate } from "react-router-dom";
-import { addToast } from "@heroui/toast";
+import { addToast } from "@/components/ui/toast";
 import { Progress } from "@heroui/progress";
 
 import { uploadFileToFirebase } from "@/services/firebaseStorageService";

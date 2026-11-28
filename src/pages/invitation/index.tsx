@@ -8,7 +8,7 @@ import {
   sendEmailVerification,
 } from "firebase/auth";
 import { doc, serverTimestamp, setDoc } from "firebase/firestore";
-import { addToast } from "@heroui/toast";
+import { addToast } from "@/components/ui/toast";
 
 import { title } from "@/components/primitives";
 import { invitationService } from "@/services/invitationService";

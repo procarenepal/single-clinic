@@ -25,7 +25,7 @@ import {
   IoChevronDownOutline,
 } from "react-icons/io5";
 import { Link } from "@heroui/link";
-import { addToast } from "@heroui/toast";
+import { addToast } from "@/components/ui/toast";
 
 import { NotesSection } from "@/types/models";
 import { notesSectionService } from "@/services/notesSectionService";

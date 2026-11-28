@@ -3,7 +3,7 @@ import { useSearchParams, useNavigate } from "react-router-dom";
 import { Card, CardBody, CardHeader } from "@heroui/card";
 import { Button } from "@heroui/button";
 import { verifyPasswordResetCode } from "firebase/auth";
-import { addToast } from "@heroui/toast";
+import { addToast } from "@/components/ui/toast";
 
 import { PasswordResetForm } from "@/components/PasswordResetForm";
 import { auth } from "@/config/firebase";

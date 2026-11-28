@@ -359,9 +359,19 @@ export const PatientMedicalReportTab: React.FC<
             placeholder={field.placeholder}
             type="number"
             value={val}
-            onChange={(e) =>
-              handleChange(field.fieldKey, parseFloat(e.target.value) || "")
-            }
+            onChange={(e) => {
+              // `|| ""` discarded a legitimately-zero value (e.g. "0
+              // relapses") the instant it was typed — parseFloat("0") is
+              // 0, which is falsy. Only fall back to "" when the raw
+              // input is actually empty or unparseable.
+              const raw = e.target.value;
+              const parsed = parseFloat(raw);
+
+              handleChange(
+                field.fieldKey,
+                raw === "" || isNaN(parsed) ? "" : parsed,
+              );
+            }}
           />
         );
       case "date":

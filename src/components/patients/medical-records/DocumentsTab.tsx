@@ -10,7 +10,7 @@ import {
   IoDownloadOutline,
   IoTrashOutline,
 } from "react-icons/io5";
-import { addToast } from "@heroui/toast";
+import { addToast } from "@/components/ui/toast";
 
 import AddDocumentModal from "./AddDocumentModal.tsx";
 

@@ -25,7 +25,7 @@ import {
 import { Spinner } from "@heroui/spinner";
 import { Avatar } from "@heroui/avatar";
 import { Textarea } from "@heroui/input";
-import { addToast } from "@heroui/toast";
+import { addToast } from "@/components/ui/toast";
 import {
   IoAddOutline,
   IoSearchOutline,
