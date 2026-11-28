@@ -184,6 +184,13 @@ interface OverviewStats {
   totalAppointments: number;
   completedAppointments: number;
   cancelledAppointments: number;
+  // Previously the only 2 statuses shown — scheduled/confirmed/
+  // in-progress/no-show appointments were silently invisible anywhere on
+  // this overview, so the breakdown never added up to totalAppointments.
+  scheduledAppointments: number;
+  confirmedAppointments: number;
+  inProgressAppointments: number;
+  noShowAppointments: number;
   totalPatients: number;
   activeDoctors: number;
   criticalPatients: number;
@@ -755,6 +762,18 @@ export default function ReportsPage() {
     const cancelledAppointments = filteredAppointments.filter(
       (a) => a.status === "cancelled",
     ).length;
+    const scheduledAppointments = filteredAppointments.filter(
+      (a) => a.status === "scheduled",
+    ).length;
+    const confirmedAppointments = filteredAppointments.filter(
+      (a) => a.status === "confirmed",
+    ).length;
+    const inProgressAppointments = filteredAppointments.filter(
+      (a) => a.status === "in-progress",
+    ).length;
+    const noShowAppointments = filteredAppointments.filter(
+      (a) => a.status === "no-show",
+    ).length;
     const totalPatients = filteredPatients.length;
     const activeDoctors = reportData.doctors.filter((d) => d.isActive).length;
     const criticalPatients = filteredPatients.filter(
@@ -770,6 +789,10 @@ export default function ReportsPage() {
       totalAppointments,
       completedAppointments,
       cancelledAppointments,
+      scheduledAppointments,
+      confirmedAppointments,
+      inProgressAppointments,
+      noShowAppointments,
       totalPatients,
       activeDoctors,
       criticalPatients,
@@ -1402,6 +1425,38 @@ export default function ReportsPage() {
                       </span>
                       <Chip color="success" size="sm" variant="flat">
                         {stats.completedAppointments}
+                      </Chip>
+                    </div>
+                    <div className="flex justify-between items-center">
+                      <span className="text-sm text-mountain-600">
+                        Scheduled Appointments
+                      </span>
+                      <Chip color="primary" size="sm" variant="flat">
+                        {stats.scheduledAppointments}
+                      </Chip>
+                    </div>
+                    <div className="flex justify-between items-center">
+                      <span className="text-sm text-mountain-600">
+                        Confirmed Appointments
+                      </span>
+                      <Chip color="primary" size="sm" variant="flat">
+                        {stats.confirmedAppointments}
+                      </Chip>
+                    </div>
+                    <div className="flex justify-between items-center">
+                      <span className="text-sm text-mountain-600">
+                        In Progress
+                      </span>
+                      <Chip color="secondary" size="sm" variant="flat">
+                        {stats.inProgressAppointments}
+                      </Chip>
+                    </div>
+                    <div className="flex justify-between items-center">
+                      <span className="text-sm text-mountain-600">
+                        No-Show Appointments
+                      </span>
+                      <Chip color="warning" size="sm" variant="flat">
+                        {stats.noShowAppointments}
                       </Chip>
                     </div>
                     <div className="flex justify-between items-center">
