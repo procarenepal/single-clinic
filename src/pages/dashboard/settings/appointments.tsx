@@ -28,6 +28,7 @@ import {
 } from "@/components/ui";
 import { AppointmentType } from "@/types/models";
 import { appointmentTypeService } from "@/services/appointmentTypeService";
+import { addToast } from "@/components/ui/toast";
 import { useAuthContext } from "@/context/AuthContext";
 import {
   APPOINTMENT_COLORS,
@@ -230,6 +231,14 @@ export default function AppointmentSettingsPage() {
       setEditingType(null);
     } catch (error) {
       console.error("Error saving appointment type:", error);
+      addToast({
+        title: "Error",
+        description:
+          error instanceof Error
+            ? error.message
+            : "Failed to save appointment type.",
+        color: "danger",
+      });
       // Don't close modal on error - let user try again or manually close
     } finally {
       setIsLoading(false);
@@ -246,6 +255,18 @@ export default function AppointmentSettingsPage() {
       await loadAppointmentTypes();
     } catch (error) {
       console.error("Error deleting appointment type:", error);
+      // deleteAppointmentType deliberately throws when the type is still
+      // referenced by a live appointment — without this toast, that
+      // protection was indistinguishable from a UI glitch: the row just
+      // silently stayed in the list with no explanation.
+      addToast({
+        title: "Could not delete",
+        description:
+          error instanceof Error
+            ? error.message
+            : "Failed to delete appointment type.",
+        color: "danger",
+      });
     }
   };
 
@@ -279,6 +300,14 @@ export default function AppointmentSettingsPage() {
       console.log("Batch delete completed successfully");
     } catch (error) {
       console.error("Error batch deleting appointment types:", error);
+      addToast({
+        title: "Error",
+        description:
+          error instanceof Error
+            ? error.message
+            : "Failed to delete one or more appointment types — a type still referenced by a live appointment can't be deleted.",
+        color: "danger",
+      });
     } finally {
       setIsBatchDeleting(false);
     }
@@ -328,6 +357,14 @@ export default function AppointmentSettingsPage() {
       await loadAppointmentTypes();
     } catch (error) {
       console.error("Error toggling appointment type status:", error);
+      addToast({
+        title: "Error",
+        description:
+          error instanceof Error
+            ? error.message
+            : "Failed to update appointment type status.",
+        color: "danger",
+      });
     }
   };
 
@@ -727,7 +764,11 @@ function AppointmentTypeModal({
   const handleSubmit = () => {
     console.log("Form submission attempted with data:", formData);
     if (!formData.name?.trim()) {
-      console.error("Name is required");
+      addToast({
+        title: "Validation Error",
+        description: "Name is required.",
+        color: "warning",
+      });
 
       return;
     }
@@ -736,7 +777,11 @@ function AppointmentTypeModal({
       Number.isNaN(formData.price) ||
       formData.price < 0
     ) {
-      console.error("Price must be a number (0 means free)");
+      addToast({
+        title: "Validation Error",
+        description: "Price must be a number (0 means free).",
+        color: "warning",
+      });
 
       return;
     }
@@ -1104,8 +1149,9 @@ function AppointmentTypeModal({
           isDisabled={
             isLoading ||
             !formData.name?.trim() ||
-            !formData.price ||
-            formData.price <= 0
+            typeof formData.price !== "number" ||
+            Number.isNaN(formData.price) ||
+            formData.price < 0
           }
           isLoading={isLoading}
           onClick={handleSubmit}

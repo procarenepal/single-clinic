@@ -24,6 +24,7 @@ import {
   SMSSettings,
 } from "@/services/sendMessageService";
 import { title } from "@/components/primitives";
+import { addToast } from "@/components/ui/toast";
 
 type TabKey = "send-sms" | "bulk-sms" | "templates" | "sms-logs" | "settings";
 
@@ -60,6 +61,7 @@ const CommunicationPage: React.FC = () => {
   const [activeTab, setActiveTab] = useState<TabKey>("send-sms");
   const [loading, setLoading] = useState(false);
   const [settings, setSettings] = useState<SMSSettings | null>(null);
+  const [processingReminders, setProcessingReminders] = useState(false);
   const [stats, setStats] = useState({
     sentToday: 0,
     totalHistory: 0,
@@ -101,6 +103,40 @@ const CommunicationPage: React.FC = () => {
     loadGlobalStats();
   }, [clinicId, activeTab]);
 
+  // Matches SendSMSTab's own definition of "configured" — this badge was
+  // previously static markup, always showing "Online" regardless of
+  // whether sending was actually possible.
+  const isConfigured = !!(
+    settings?.isActive &&
+    settings.apiKey &&
+    settings.senderId &&
+    settings.apiUrl
+  );
+
+  const handleProcessReminders = async () => {
+    setProcessingReminders(true);
+    try {
+      await smsService.sendAppointmentReminders();
+      addToast({
+        title: "Reminders processed",
+        description: "Appointment reminders for tomorrow have been sent.",
+        color: "success",
+      });
+    } catch (error) {
+      console.error("Error processing reminders:", error);
+      addToast({
+        title: "Error",
+        description:
+          error instanceof Error
+            ? error.message
+            : "Failed to process reminders.",
+        color: "danger",
+      });
+    } finally {
+      setProcessingReminders(false);
+    }
+  };
+
   return (
     <div className="flex flex-col gap-4">
       <div className="flex justify-between items-center">
@@ -111,13 +147,30 @@ const CommunicationPage: React.FC = () => {
           </p>
         </div>
         <div className="flex gap-2">
-          <div className="flex items-center gap-2 px-3 py-1.5 bg-success-50 text-success-700 rounded-md border border-success-100 font-bold text-[10px] uppercase tracking-wider">
-            <IoCheckmarkCircleOutline size={14} />
-            Service: Online
+          <div
+            className={
+              isConfigured
+                ? "flex items-center gap-2 px-3 py-1.5 bg-success-50 text-success-700 rounded-md border border-success-100 font-bold text-[10px] uppercase tracking-wider"
+                : "flex items-center gap-2 px-3 py-1.5 bg-danger-50 text-danger-700 rounded-md border border-danger-100 font-bold text-[10px] uppercase tracking-wider"
+            }
+          >
+            {isConfigured ? (
+              <IoCheckmarkCircleOutline size={14} />
+            ) : (
+              <IoAlertCircleOutline size={14} />
+            )}
+            Service: {isConfigured ? "Online" : "Not Configured"}
           </div>
-          <button className="clarity-btn clarity-btn-ghost text-[10px] uppercase font-bold tracking-wider">
-            <IoSyncOutline className="animate-spin-slow" size={14} />
-            Process Reminders
+          <button
+            className="clarity-btn clarity-btn-ghost text-[10px] uppercase font-bold tracking-wider"
+            disabled={processingReminders}
+            onClick={handleProcessReminders}
+          >
+            <IoSyncOutline
+              className={processingReminders ? "animate-spin" : ""}
+              size={14}
+            />
+            {processingReminders ? "Processing..." : "Process Reminders"}
           </button>
         </div>
       </div>

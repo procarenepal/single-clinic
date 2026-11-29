@@ -252,6 +252,29 @@ const BulkMessagingTab: React.FC = () => {
 
     if (!confirmSend) return;
 
+    // A single dismissible confirm is the only thing standing between a
+    // click and thousands of real, billed SMS sends — add a second,
+    // harder-to-reflexively-click-through barrier for a genuinely large
+    // campaign (typing a number takes real attention; a second
+    // click-through confirm doesn't).
+    const LARGE_CAMPAIGN_THRESHOLD = 100;
+
+    if (targetedPatients.length > LARGE_CAMPAIGN_THRESHOLD) {
+      const typed = window.prompt(
+        `This will send a REAL SMS to ${targetedPatients.length} patients. Type the recipient count (${targetedPatients.length}) to confirm.`,
+      );
+
+      if (typed?.trim() !== String(targetedPatients.length)) {
+        addToast({
+          title: "Campaign cancelled",
+          description: "Recipient count didn't match — nothing was sent.",
+          color: "warning",
+        });
+
+        return;
+      }
+    }
+
     setSending(true);
     setProgress({ current: 0, total: targetedPatients.length });
 

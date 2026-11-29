@@ -199,28 +199,29 @@ const SMSTemplatesTab: React.FC = () => {
     if (!templateName.trim() || !templateMessage.trim()) return;
     setSaving(true);
     try {
-      const templateData = {
+      const editableFields = {
         clinicId: clinicId!,
         name: templateName,
         message: templateMessage,
         type: templateType,
         language: templateLanguage,
         isActive: true,
-        createdBy: currentUser?.uid || "system",
         updatedBy: currentUser?.uid || "system",
         updatedAt: new Date(),
-        createdAt: new Date(),
       };
 
       if (isEditing && editingTemplate) {
+        // Deliberately excludes createdAt/createdBy — this used to reuse
+        // the create-path payload verbatim, so every edit silently
+        // rewrote who created the template and when.
         await updateSMSTemplate(
           editingTemplate.id!,
-          templateData,
+          editableFields,
           currentUser?.uid || "system",
         );
         setTemplates((prev) =>
           prev.map((t) =>
-            t.id === editingTemplate.id ? { ...t, ...templateData } : t,
+            t.id === editingTemplate.id ? { ...t, ...editableFields } : t,
           ),
         );
         addToast({
@@ -229,6 +230,11 @@ const SMSTemplatesTab: React.FC = () => {
           color: "success",
         });
       } else {
+        const templateData = {
+          ...editableFields,
+          createdBy: currentUser?.uid || "system",
+          createdAt: new Date(),
+        };
         const id = await addSMSTemplate(templateData);
 
         setTemplates((prev) => [{ ...templateData, id }, ...prev]);

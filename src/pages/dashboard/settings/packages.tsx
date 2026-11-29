@@ -139,16 +139,52 @@ export default function PackagesSettingsPage() {
     e.preventDefault();
     if (!clinicId) return;
 
+    const price = parseFloat(formData.price) || 0;
+    // Only fall back to price when the field was left blank — `|| price`
+    // on the parsed number treated an explicitly-entered 0 the same as
+    // "nothing entered" (0 is falsy), silently overwriting a deliberate
+    // "collects money but funds nothing to the wallet" package with the
+    // full price instead.
+    const walletCredit = formData.walletCreditAmount.trim()
+      ? parseFloat(formData.walletCreditAmount) || 0
+      : price;
+    const totalSessions = formData.totalSessions
+      ? parseInt(formData.totalSessions)
+      : undefined;
+    const validityDays = formData.validityDays
+      ? parseInt(formData.validityDays)
+      : undefined;
+
+    if (price < 0 || walletCredit < 0) {
+      addToast({
+        title: "Invalid amount",
+        description: "Price and wallet credit cannot be negative.",
+        color: "warning",
+      });
+
+      return;
+    }
+    if (totalSessions !== undefined && totalSessions < 0) {
+      addToast({
+        title: "Invalid sessions",
+        description: "Total sessions cannot be negative.",
+        color: "warning",
+      });
+
+      return;
+    }
+    if (validityDays !== undefined && validityDays < 0) {
+      addToast({
+        title: "Invalid validity",
+        description: "Validity days cannot be negative.",
+        color: "warning",
+      });
+
+      return;
+    }
+
     try {
       setIsSaving(true);
-      const price = parseFloat(formData.price) || 0;
-      const walletCredit = parseFloat(formData.walletCreditAmount) || price;
-      const totalSessions = formData.totalSessions
-        ? parseInt(formData.totalSessions)
-        : undefined;
-      const validityDays = formData.validityDays
-        ? parseInt(formData.validityDays)
-        : undefined;
 
       const commissionValue =
         formData.calculateCommission && formData.defaultCommission.trim()
@@ -692,6 +728,12 @@ export default function PackagesSettingsPage() {
                     setFormData((prev) => ({
                       ...prev,
                       sessionPerformerKind: e.target.value,
+                      // Clear the now-possibly-incompatible selection
+                      // (the performer dropdown below re-filters by kind)
+                      // rather than let a saved record end up with
+                      // sessionPerformerKind: "expert" but
+                      // defaultPerformerId pointing at a doctor.
+                      defaultPerformerId: "",
                     }))
                   }
                 >
@@ -735,7 +777,9 @@ export default function PackagesSettingsPage() {
               </div>
               {(() => {
                 const price = parseFloat(formData.price) || 0;
-                const credit = parseFloat(formData.walletCreditAmount) || price;
+                const credit = formData.walletCreditAmount.trim()
+                  ? parseFloat(formData.walletCreditAmount) || 0
+                  : price;
                 const sessions = parseInt(formData.totalSessions) || 0;
                 const perSession = perSessionValue(credit, sessions);
 
