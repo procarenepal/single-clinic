@@ -532,6 +532,27 @@ export default function ClinicSettingsPage() {
       return;
     }
 
+    // Live mode files REAL invoices with IRD CBMS — unlike mock/sandbox,
+    // blank credentials here aren't a "try it and see" situation, they're
+    // a silently broken real tax filing. Nothing previously stopped
+    // saving irdEnabled + Live with an empty URL/username/password.
+    if (
+      formData.irdEnabled &&
+      formData.irdEnvironment === "live" &&
+      (!formData.irdApiUrl.trim() ||
+        !formData.irdApiUsername.trim() ||
+        !formData.irdApiPassword.trim())
+    ) {
+      addToast({
+        title: "Live IRD sync needs real credentials",
+        description:
+          "IRD API URL, Username and Password are all required before enabling Live mode.",
+        color: "danger",
+      });
+
+      return;
+    }
+
     // Check if form has changes
     const hasChanges = Object.keys(formData).some(
       (key) =>
@@ -1533,7 +1554,8 @@ export default function ClinicSettingsPage() {
                     <label className="block text-sm font-medium text-[rgb(var(--color-text))] mb-1.5">
                       IRD API URL{" "}
                       <span className="text-xs text-gray-400 font-normal">
-                        (auto-set by environment, or override manually)
+                        (set this manually — it does not change when you
+                        switch environment above)
                       </span>
                     </label>
                     <Input

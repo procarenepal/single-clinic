@@ -64,23 +64,16 @@ const SettingsTab: React.FC = () => {
 
   const refreshUsage = async () => {
     if (clinicId) {
-      const [updatedSettings, logs] = await Promise.all([
-        getSMSSettings(clinicId),
-        smsService.getSMSLogs(clinicId, 500),
-      ]);
+      const updatedSettings = await getSMSSettings(clinicId);
 
       if (updatedSettings) {
-        const today = new Date().toDateString();
-        const todayCount = logs.filter(
-          (l) =>
-            new Date(l.createdAt).toDateString() === today &&
-            l.status === "sent",
-        ).length;
-
-        setSettings({
-          ...updatedSettings,
-          currentDailySMS: todayCount,
-        });
+        // Show the real counter sendManualSMS actually enforces the daily
+        // cap against (it increments on every attempt, success or
+        // failure, inside the same transaction as the cap check) — this
+        // used to recompute a different, smaller number here (only
+        // successful "sent" logs for today), so the displayed usage
+        // could under-report how much headroom was actually left.
+        setSettings(updatedSettings);
 
         // Sync local states
         setEnableReminders(updatedSettings.enableReminders);

@@ -401,6 +401,15 @@ export default function PrescriptionsPage() {
     if (newPage >= 1 && newPage <= totalPages) setCurrentPage(newPage);
   };
 
+  // Defense in depth alongside the individual filter-change handlers
+  // above (which reset to page 1 explicitly) — if currentPage is ever
+  // left past totalPages for any reason, slice() would silently return
+  // nothing and render the "No prescriptions found" empty state even
+  // though matching rows exist on an earlier page.
+  useEffect(() => {
+    if (currentPage > totalPages) setCurrentPage(totalPages);
+  }, [totalPages, currentPage]);
+
   const clearAllFilters = () => {
     setSearchTerm("");
     setSelectedStatus("all");
@@ -684,7 +693,10 @@ export default function PrescriptionsPage() {
                   Status: <span className="capitalize">{selectedStatus}</span>
                   <button
                     className="text-primary hover:text-primary-dark transition-colors"
-                    onClick={() => setSelectedStatus("all")}
+                    onClick={() => {
+                      setSelectedStatus("all");
+                      setCurrentPage(1);
+                    }}
                   >
                     <IoAddOutline className="w-3.5 h-3.5 rotate-45" />
                   </button>
@@ -696,7 +708,10 @@ export default function PrescriptionsPage() {
                   {allDoctors.find((d) => d.id === selectedDoctor)?.name}
                   <button
                     className="text-text-muted hover:text-text-main transition-colors"
-                    onClick={() => setSelectedDoctor("all")}
+                    onClick={() => {
+                      setSelectedDoctor("all");
+                      setCurrentPage(1);
+                    }}
                   >
                     <IoAddOutline className="w-3.5 h-3.5 rotate-45" />
                   </button>
@@ -707,7 +722,10 @@ export default function PrescriptionsPage() {
                   Date: {dateRange.start || "Any"} - {dateRange.end || "Any"}
                   <button
                     className="text-primary hover:text-primary-dark transition-colors"
-                    onClick={() => setDateRange({ start: "", end: "" })}
+                    onClick={() => {
+                      setDateRange({ start: "", end: "" });
+                      setCurrentPage(1);
+                    }}
                   >
                     <IoAddOutline className="w-3.5 h-3.5 rotate-45" />
                   </button>
@@ -733,9 +751,10 @@ export default function PrescriptionsPage() {
                 className="h-[36px] bg-surface-2 border border-border-base rounded-[10px] px-3 text-sm text-text-main focus:outline-none focus:border-primary transition-all font-medium"
                 type="date"
                 value={dateRange.start}
-                onChange={(e) =>
-                  setDateRange((prev) => ({ ...prev, start: e.target.value }))
-                }
+                onChange={(e) => {
+                  setDateRange((prev) => ({ ...prev, start: e.target.value }));
+                  setCurrentPage(1);
+                }}
               />
             </div>
             <div className="flex flex-col gap-2">
@@ -746,9 +765,10 @@ export default function PrescriptionsPage() {
                 className="h-[36px] bg-surface-2 border border-border-base rounded-[10px] px-3 text-sm text-text-main focus:outline-none focus:border-primary transition-all font-medium"
                 type="date"
                 value={dateRange.end}
-                onChange={(e) =>
-                  setDateRange((prev) => ({ ...prev, end: e.target.value }))
-                }
+                onChange={(e) => {
+                  setDateRange((prev) => ({ ...prev, end: e.target.value }));
+                  setCurrentPage(1);
+                }}
               />
             </div>
           </div>
