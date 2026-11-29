@@ -220,6 +220,11 @@ export default function ClinicSettingsPage() {
     irdApiUsername: "",
     irdApiPassword: "",
   });
+  // Whether the Java backend already has an IRD password stored for this
+  // clinic — the field itself is never pre-filled (see loadClinicData),
+  // so this is the only way to tell "nothing configured yet" apart from
+  // "configured, just not shown."
+  const [hasExistingIrdPassword, setHasExistingIrdPassword] = useState(false);
   const [logoPreview, setLogoPreview] = useState<string | null>(null);
   const [isUploadingLogo, setIsUploadingLogo] = useState(false);
   // undefined = no pending logo change (whatever's already saved stays as
@@ -409,13 +414,33 @@ export default function ClinicSettingsPage() {
             "mock",
           irdApiUrl: clinicData.irdApiUrl || "",
           irdApiUsername: clinicData.irdApiUsername || "",
-          irdApiPassword: clinicData.irdApiPassword || "",
+          // Never pre-filled from Firestore — the Java backend is the
+          // only place this is meant to be stored (encrypted,
+          // IRD_CONFIG_ENC_KEY). A plaintext copy used to sit in this
+          // Firestore document too, readable by any authenticated user
+          // (not just an admin) via a direct read, bypassing this page's
+          // own isClinicAdmin() gate entirely.
+          irdApiPassword: "",
         };
 
         setFormData(initialFormData);
         setOriginalFormData(initialFormData);
         setValidationErrors({});
         setTouchedFields(new Set());
+
+        // Best-effort: find out whether a password is already configured
+        // server-side, so Live-mode validation and the field's own hint
+        // don't demand a RE-TYPE on every save of an unrelated field.
+        // Never blocks the rest of the page loading if the billing
+        // backend happens to be unreachable.
+        try {
+          const { billingApi } = await import("@/services/api/billingApi");
+          const irdConfig = await billingApi.getClinicIrdConfig();
+
+          setHasExistingIrdPassword(!!irdConfig?.hasPassword);
+        } catch (err) {
+          console.warn("Could not check existing IRD password state:", err);
+        }
 
         // Get logo preview URL if logo exists
         if (clinicData.logo) {
@@ -541,7 +566,7 @@ export default function ClinicSettingsPage() {
       formData.irdEnvironment === "live" &&
       (!formData.irdApiUrl.trim() ||
         !formData.irdApiUsername.trim() ||
-        !formData.irdApiPassword.trim())
+        (!formData.irdApiPassword.trim() && !hasExistingIrdPassword))
     ) {
       addToast({
         title: "Live IRD sync needs real credentials",
@@ -575,6 +600,7 @@ export default function ClinicSettingsPage() {
     setLoadingStates((prev) => ({ ...prev, saving: true }));
 
     try {
+      const { deleteField } = await import("firebase/firestore");
       const updateData: Partial<Clinic> = {
         name: formData.name.trim(),
         email: formData.email.trim(),
@@ -591,7 +617,12 @@ export default function ClinicSettingsPage() {
         irdEnvironment: formData.irdEnvironment,
         irdApiUrl: formData.irdApiUrl.trim(),
         irdApiUsername: formData.irdApiUsername.trim(),
-        irdApiPassword: formData.irdApiPassword.trim(),
+        // Never written here — the Java backend's encrypted store (via
+        // saveClinicIrdConfig below) is the only place this is meant to
+        // live. deleteField() also removes any plaintext copy a save
+        // before this fix already left in this document, rather than
+        // just not adding new ones.
+        irdApiPassword: deleteField() as any,
         ...(hasPendingLogoChange ? { logo: pendingLogoUrl } : {}),
       };
 
@@ -1578,11 +1609,18 @@ export default function ClinicSettingsPage() {
                   </div>
                   <div>
                     <label className="block text-sm font-medium text-[rgb(var(--color-text))] mb-1.5">
-                      API Password
+                      API Password{" "}
+                      <span className="text-xs text-gray-400 font-normal">
+                        (never shown — type a new one only to change it)
+                      </span>
                     </label>
                     <Input
                       name="irdApiPassword"
-                      placeholder="Taxpayer Portal Password"
+                      placeholder={
+                        hasExistingIrdPassword
+                          ? "Already configured — leave blank to keep it"
+                          : "Taxpayer Portal Password"
+                      }
                       type="password"
                       value={formData.irdApiPassword}
                       onChange={handleInputChange}
