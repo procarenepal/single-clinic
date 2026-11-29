@@ -123,14 +123,17 @@ export default function PatientDetailPage() {
       isDoctorOrExpert
     ) {
       setSelectedTab("overview");
-      setSearchParams({ tab: "overview" });
+      setSearchParams({ tab: "overview" }, { replace: true });
     }
   }, [selectedTab, isDoctorOrExpert]);
 
-  // Update URL when tab is selected
+  // Update URL when tab is selected. `replace: true` so switching tabs
+  // doesn't push a new history entry per click — without it, Back had to
+  // be clicked once per tab switch before it would actually leave the
+  // page.
   const handleTabChange = (tabKey: string) => {
     setSelectedTab(tabKey);
-    setSearchParams({ tab: tabKey });
+    setSearchParams({ tab: tabKey }, { replace: true });
   };
 
   useEffect(() => {

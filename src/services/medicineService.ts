@@ -671,8 +671,21 @@ export const medicineService = {
         0,
       );
 
-      // Find the first stock document to preserve main details (min stock, reorder levels, etc.)
-      const baseStock = stocks[0];
+      // Which batch's own fields (expiryDate, manufactureDate, id, ...)
+      // represent "the" stock entry when a medicine has several — picking
+      // stocks[0] relied on Firestore's query order, which has no
+      // guaranteed stability without an explicit orderBy, so the same
+      // medicine could show a different batch's expiry date from one
+      // call to the next. Earliest-expiry-first is also the useful
+      // choice for expiry alerting (FEFO), not just a deterministic one.
+      const sortedByExpiry = [...stocks].sort((a, b) => {
+        if (!a.expiryDate && !b.expiryDate) return 0;
+        if (!a.expiryDate) return 1;
+        if (!b.expiryDate) return -1;
+
+        return a.expiryDate.getTime() - b.expiryDate.getTime();
+      });
+      const baseStock = sortedByExpiry[0];
 
       return {
         ...baseStock,

@@ -113,19 +113,25 @@ export const pharmacyService = {
       );
       const allStockRefs: Record<string, { docRef: any; id: string }[]> = {};
 
-      for (const medicineId of medicineIds) {
-        const q = query(
-          collection(db, "medicineStock"),
-          where("medicineId", "==", medicineId),
-          where("clinicId", "==", purchaseData.clinicId),
-        );
-        const snap = await getDocs(q);
+      // One round trip per medicine, run concurrently instead of one at a
+      // time — a purchase with many distinct line items previously paid a
+      // full sequential network round trip per medicine before the
+      // transaction below could even start.
+      await Promise.all(
+        medicineIds.map(async (medicineId) => {
+          const q = query(
+            collection(db, "medicineStock"),
+            where("medicineId", "==", medicineId),
+            where("clinicId", "==", purchaseData.clinicId),
+          );
+          const snap = await getDocs(q);
 
-        allStockRefs[medicineId] = snap.docs.map((docVal) => ({
-          docRef: docVal.ref,
-          id: docVal.id,
-        }));
-      }
+          allStockRefs[medicineId] = snap.docs.map((docVal) => ({
+            docRef: docVal.ref,
+            id: docVal.id,
+          }));
+        }),
+      );
 
       // Hoisted above the transaction so the outbox entry can be written
       // INSIDE it: a Firestore transaction may not perform reads of its own
@@ -1171,22 +1177,31 @@ export const pharmacyService = {
       // purchase's per-item batchAllocations are known.
       const fallbackStockRefs: Record<string, any> = {};
 
-      for (const item of medicineItems) {
-        const q = query(
-          collection(db, "medicineStock"),
-          where("medicineId", "==", item.medicineId),
-          where("clinicId", "==", returnData.clinicId),
-        );
-        const snap = await getDocs(q);
+      // Dedup by medicineId first (a return can list the same medicine
+      // across multiple line items) then fetch concurrently instead of
+      // one sequential round trip per item.
+      const fallbackMedicineIds = Array.from(
+        new Set(medicineItems.map((item) => item.medicineId)),
+      );
 
-        if (!snap.empty) {
-          fallbackStockRefs[item.medicineId] = doc(
-            db,
-            "medicineStock",
-            snap.docs[0].id,
+      await Promise.all(
+        fallbackMedicineIds.map(async (medicineId) => {
+          const q = query(
+            collection(db, "medicineStock"),
+            where("medicineId", "==", medicineId),
+            where("clinicId", "==", returnData.clinicId),
           );
-        }
-      }
+          const snap = await getDocs(q);
+
+          if (!snap.empty) {
+            fallbackStockRefs[medicineId] = doc(
+              db,
+              "medicineStock",
+              snap.docs[0].id,
+            );
+          }
+        }),
+      );
 
       // Hoisted above the transaction so the outbox entry can be written
       // inside it — a Firestore transaction cannot read after it writes.

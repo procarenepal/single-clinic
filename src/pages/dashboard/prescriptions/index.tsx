@@ -30,6 +30,7 @@ import {
 import { printHtmlViaIframe } from "@/utils/printHtmlViaIframe";
 import { formatLocalDate, parseLocalDate } from "@/utils/localDate";
 import { escapeHtml } from "@/utils/escapeHtml";
+import { useUrlState } from "@/hooks/useUrlState";
 import { clinicService } from "@/services/clinicService";
 import { PrintLayoutConfig } from "@/types/printLayout";
 import { title } from "@/components/primitives";
@@ -182,11 +183,28 @@ export default function PrescriptionsPage() {
   );
   const [clinic, setClinic] = useState<any>(null);
 
-  // Filters & Search
-  const [searchTerm, setSearchTerm] = useState("");
-  const [selectedStatus, setSelectedStatus] = useState("all");
-  const [selectedDoctor, setSelectedDoctor] = useState("all");
-  const [dateRange, setDateRange] = useState({ start: "", end: "" });
+  // Filters & Search — URL-backed so they survive navigating to a
+  // prescription's detail page and back (a plain useState lost all of
+  // this on every such round trip).
+  const [searchTerm, setSearchTerm] = useUrlState("q", "");
+  const [selectedStatus, setSelectedStatus] = useUrlState("status", "all");
+  const [selectedDoctor, setSelectedDoctor] = useUrlState("doctorId", "all");
+  const [rangeStart, setRangeStart] = useUrlState("start", "");
+  const [rangeEnd, setRangeEnd] = useUrlState("end", "");
+  const dateRange = { start: rangeStart, end: rangeEnd };
+  const setDateRange = (
+    updater:
+      | { start: string; end: string }
+      | ((prev: { start: string; end: string }) => {
+          start: string;
+          end: string;
+        }),
+  ) => {
+    const next = typeof updater === "function" ? updater(dateRange) : updater;
+
+    if (next.start !== dateRange.start) setRangeStart(next.start);
+    if (next.end !== dateRange.end) setRangeEnd(next.end);
+  };
   const [isFiltersOpen, setIsFiltersOpen] = useState(false);
 
   // Pagination
