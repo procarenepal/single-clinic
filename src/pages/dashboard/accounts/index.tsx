@@ -629,6 +629,39 @@ export default function AccountsPage() {
     v.name.toLowerCase().includes(vendorSearchQuery.toLowerCase()),
   );
 
+  // Everything filteredBills applies EXCEPT the status filter itself — used
+  // only to compute each status pill's count against the category/date/
+  // search filters currently active, so the badges don't just repeat
+  // whichever status is already selected.
+  const billsForStatusCounts = bills.filter((bill) => {
+    const matchesSearch =
+      bill.vendorName.toLowerCase().includes(searchQuery.toLowerCase()) ||
+      bill.billNumber.toLowerCase().includes(searchQuery.toLowerCase());
+    const matchesCategory =
+      activeCategory === "all" || bill.category === activeCategory;
+
+    let matchesDate = true;
+
+    if (dateRange.start || dateRange.end) {
+      const billDate = new Date(bill.billDate);
+
+      if (dateRange.start) {
+        const start = parseLocalDate(dateRange.start);
+
+        start.setHours(0, 0, 0, 0);
+        matchesDate = matchesDate && billDate >= start;
+      }
+      if (dateRange.end) {
+        const end = parseLocalDate(dateRange.end);
+
+        end.setHours(23, 59, 59, 999);
+        matchesDate = matchesDate && billDate <= end;
+      }
+    }
+
+    return matchesSearch && matchesCategory && matchesDate;
+  });
+
   const filteredBills = bills.filter((bill) => {
     const matchesSearch =
       bill.vendorName.toLowerCase().includes(searchQuery.toLowerCase()) ||
@@ -638,17 +671,27 @@ export default function AccountsPage() {
     const matchesStatus =
       statusFilter === "all" || bill.paymentStatus === statusFilter;
 
+    // Each side applies independently — clearing just one date (or only
+    // ever setting one, meaning "from this date onward" / "up to this
+    // date") used to disable date filtering ENTIRELY and silently show
+    // the whole unfiltered history instead of an open-ended range.
     let matchesDate = true;
 
-    if (dateRange.start && dateRange.end) {
+    if (dateRange.start || dateRange.end) {
       const billDate = new Date(bill.billDate);
-      const start = parseLocalDate(dateRange.start);
 
-      start.setHours(0, 0, 0, 0);
-      const end = parseLocalDate(dateRange.end);
+      if (dateRange.start) {
+        const start = parseLocalDate(dateRange.start);
 
-      end.setHours(23, 59, 59, 999);
-      matchesDate = billDate >= start && billDate <= end;
+        start.setHours(0, 0, 0, 0);
+        matchesDate = matchesDate && billDate >= start;
+      }
+      if (dateRange.end) {
+        const end = parseLocalDate(dateRange.end);
+
+        end.setHours(23, 59, 59, 999);
+        matchesDate = matchesDate && billDate <= end;
+      }
     }
 
     return matchesSearch && matchesCategory && matchesStatus && matchesDate;
@@ -947,9 +990,10 @@ export default function AccountsPage() {
               <span className="ml-1 text-[9px] opacity-60">
                 (
                 {s === "all"
-                  ? bills.filter(isEffective).length
-                  : bills.filter((b) => isEffective(b) && b.paymentStatus === s)
-                      .length}
+                  ? billsForStatusCounts.filter(isEffective).length
+                  : billsForStatusCounts.filter(
+                      (b) => isEffective(b) && b.paymentStatus === s,
+                    ).length}
                 )
               </span>
             </button>

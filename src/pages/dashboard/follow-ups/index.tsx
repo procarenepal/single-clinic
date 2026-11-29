@@ -25,7 +25,7 @@ import {
   IoTrashOutline,
   IoChevronDownOutline,
 } from "react-icons/io5";
-import { format, isToday, isTomorrow, isYesterday } from "date-fns";
+import { format, isToday, isTomorrow, isYesterday, startOfDay } from "date-fns";
 import toast from "react-hot-toast";
 
 import FollowupModal from "./FollowupModal";
@@ -198,10 +198,14 @@ export default function FollowupsPage() {
 
       const cat = f.category || "general";
 
-      // If "all" is selected, only show allowed categories
+      // If "all" is selected, only show allowed categories. allowedCategories
+      // always lists the real permitted category strings directly (the
+      // leading "all" entry is only a UI tab-key sentinel) — checking for
+      // the literal string "all" here defeated the role-scoping above by
+      // treating its own sentinel as "permitted to see every category."
       const matchesCategory =
         categoryFilter === "all"
-          ? allowedCategories.includes(cat) || allowedCategories.includes("all")
+          ? allowedCategories.includes(cat)
           : cat === categoryFilter;
 
       let matchesDate = true;
@@ -224,9 +228,15 @@ export default function FollowupsPage() {
           if (f.followupDates.fifth) datesToCheck.push(new Date(f.followupDates.fifth));
         }
 
-        const now = new Date();
+        // Day-boundary, not an instant comparison — a follow-up due TODAY
+        // isn't overdue yet just because the current time of day is past
+        // midnight; it only used to take one `d < now` for a same-day
+        // follow-up to show up here (and simultaneously under "Today")
+        // for nearly the entire day.
+        const todayStart = startOfDay(new Date());
         const allPast =
-          datesToCheck.length === 0 || datesToCheck.every((d) => d < now);
+          datesToCheck.length === 0 ||
+          datesToCheck.every((d) => d < todayStart);
 
         matchesDate = isOpen && allPast;
       } else if (dateFilter !== "all") {
@@ -261,7 +271,7 @@ export default function FollowupsPage() {
   // remember to switch the date filter. Previously there was no "overdue"
   // concept anywhere in the app (not stored, not computed, not shown).
   const overdueCount = useMemo(() => {
-    const now = new Date();
+    const todayStart = startOfDay(new Date());
 
     return followups.filter((f) => {
       if (!isFollowupOpen(f.overallStatus)) return false;
@@ -277,7 +287,10 @@ export default function FollowupsPage() {
         if (f.followupDates.fifth) datesToCheck.push(new Date(f.followupDates.fifth));
       }
 
-      return datesToCheck.length === 0 || datesToCheck.every((d) => d < now);
+      return (
+        datesToCheck.length === 0 ||
+        datesToCheck.every((d) => d < todayStart)
+      );
     }).length;
   }, [followups]);
 
@@ -367,9 +380,10 @@ export default function FollowupsPage() {
       payload.sessionStatuses = newSessionStatuses;
     }
 
-    if (field === "updatedStatus" && value) {
-      payload.overallStatus = "completed";
-    }
+    // See the matching comment in FollowupModal.tsx — recording an outcome
+    // doesn't by itself mean the follow-up is done; this used to force
+    // completion on ANY Updated Status pick, including negative/unresolved
+    // outcomes. Use the explicit "Mark Complete" action instead.
 
     // Auto-generate log for status/session change
     const newLog = {

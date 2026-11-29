@@ -300,9 +300,14 @@ export default function FollowupModal({
           (sessionToUse === "1st" ? prev.updatedStatus : "");
       }
 
-      if (field === "updatedStatus" && value) {
-        next.overallStatus = "completed";
-      }
+      // Recording an outcome does NOT by itself close the follow-up —
+      // followupService's own CLOSED_STATUSES/isFollowupOpen comment is
+      // explicit that satisfy/not-satisfy/will-come/angry/no-answer/
+      // wrong-no (and by the same logic, solved/not-solved/good/neutral)
+      // are outcome values, not lifecycle values. This used to force
+      // overallStatus to "completed" on ANY selection here, silently
+      // hiding patients who were still angry/unresolved/unreached from
+      // Pending/Overdue. Use the explicit "Mark Complete" action instead.
 
       if (field === "initStatus" || field === "updatedStatus") {
         const currentSession = prev.session || "1st";

@@ -50,6 +50,7 @@ const STATUS_OPTIONS: {
   // Backward-compatible: underlying status key stays `converted` but UI label is "Done"
   { key: "converted", label: "Done", color: "success" },
   { key: "closed", label: "Closed", color: "danger" },
+  { key: "lost", label: "Lost", color: "danger" },
 ];
 
 const ACTION_OPTIONS: { key: "call" | "offer" | "council"; label: string }[] = [
@@ -78,8 +79,13 @@ export default function EnquiriesPage() {
   const [datePreset, setDatePreset] = useState<DatePreset>("all");
   const [rangeStart, setRangeStart] = useState<string>("");
   const [rangeEnd, setRangeEnd] = useState<string>("");
+  // Defaults to createdAt, not appointmentDate — a freshly-logged lead
+  // ("just called, no appointment booked yet") has no appointmentDate, so
+  // clicking "Today" with the other default silently excluded every
+  // same-day enquiry that hadn't been booked yet, which is the common
+  // case for a brand-new lead.
   const [dateField, setDateField] = useState<"appointmentDate" | "createdAt">(
-    "appointmentDate",
+    "createdAt",
   );
   const [statusFilter, setStatusFilter] = useState<EnquiryStatus | "all">(
     "all",
@@ -245,24 +251,28 @@ export default function EnquiriesPage() {
     setIsSaving(true);
     try {
       if (editingEnquiry) {
-        await enquiryService.updateEnquiry(editingEnquiry.id, {
-          fullName: form.fullName.trim(),
-          phone: form.phone.trim(),
-          reasonForVisit: form.reasonForVisit.trim() || undefined,
-          appointmentDate: form.appointmentDate
-            ? parseLocalDate(form.appointmentDate)
-            : undefined,
-          source: form.source.trim() || undefined,
-          note: form.note.trim() || undefined,
-          lastContactedAt: form.lastContactedAt
-            ? parseLocalDate(form.lastContactedAt)
-            : undefined,
-          nextContactAt: form.nextContactAt
-            ? parseLocalDate(form.nextContactAt)
-            : undefined,
-          action: form.action || undefined,
-          status: form.status,
-        });
+        await enquiryService.updateEnquiry(
+          editingEnquiry.id,
+          {
+            fullName: form.fullName.trim(),
+            phone: form.phone.trim(),
+            reasonForVisit: form.reasonForVisit.trim() || undefined,
+            appointmentDate: form.appointmentDate
+              ? parseLocalDate(form.appointmentDate)
+              : undefined,
+            source: form.source.trim() || undefined,
+            note: form.note.trim() || undefined,
+            lastContactedAt: form.lastContactedAt
+              ? parseLocalDate(form.lastContactedAt)
+              : undefined,
+            nextContactAt: form.nextContactAt
+              ? parseLocalDate(form.nextContactAt)
+              : undefined,
+            action: form.action || undefined,
+            status: form.status,
+          },
+          clinicId,
+        );
         addToast({
           title: "Updated",
           description: "Enquiry updated successfully.",
@@ -337,7 +347,7 @@ export default function EnquiriesPage() {
     status: EnquiryStatus,
   ) => {
     try {
-      await enquiryService.updateEnquiryStatus(enquiryId, status);
+      await enquiryService.updateEnquiryStatus(enquiryId, status, clinicId);
       setEnquiries((prev) =>
         prev.map((enquiry) =>
           enquiry.id === enquiryId ? { ...enquiry, status } : enquiry,

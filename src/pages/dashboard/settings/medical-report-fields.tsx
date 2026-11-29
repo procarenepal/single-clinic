@@ -102,7 +102,15 @@ export default function MedicalReportFieldsPage() {
       required: false,
       placeholder: "",
       options: [],
-      displayOrder: fields.length,
+      // Not fields.length: the seeded defaults use 1-based displayOrder
+      // (1..6), so a 0-based count collides with the last seeded field's
+      // order the very first time a clinic adds a custom field. Highest
+      // existing order + 1 is always past every current field regardless
+      // of how they were numbered.
+      displayOrder:
+        fields.length === 0
+          ? 0
+          : Math.max(...fields.map((f) => f.displayOrder)) + 1,
     });
     setOptionInput("");
     modalState.open();
@@ -305,8 +313,18 @@ export default function MedicalReportFieldsPage() {
 
     if (newOrder < 0 || newOrder >= fields.length) return;
 
+    // A genuine swap, not a one-sided overwrite — writing only this
+    // field's new displayOrder left its neighbor holding that same value
+    // (a collision) with nobody left at the vacated slot.
+    const sibling = fields.find((f) => f.displayOrder === newOrder);
+
+    if (!sibling) return;
+
     try {
-      await medicalReportFieldService.updateFieldOrder(fieldId, newOrder);
+      await medicalReportFieldService.updateFieldOrders([
+        { id: field.id, order: newOrder },
+        { id: sibling.id, order: field.displayOrder },
+      ]);
       await loadFields();
     } catch (error) {
       console.error("Error updating field order:", error);

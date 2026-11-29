@@ -572,17 +572,25 @@ export const smsService = {
     limitCount = 50,
   ): Promise<SMSLog[]> {
     try {
-      let q = query(
+      // limit() was applied BEFORE the client-side sort below, so once a
+      // clinic's log collection grew past limitCount, the N documents
+      // Firestore happened to return were whatever its default scan order
+      // gave back (not the most recent) — "Sent Today" counts, daily-usage
+      // display, and every date filter in ViewSMSLogsTab could all
+      // silently miss recent logs while including stale ones, with no
+      // visible error. Over-fetch a bound well past any realistic
+      // limitCount (still avoiding a composite-index-requiring orderBy in
+      // the query itself, matching the rest of this codebase's services),
+      // sort client-side, THEN take the most recent `limitCount`.
+      const q = query(
         collection(db, SMS_LOGS_COLLECTION),
         where("clinicId", "==", resolveClinicId(clinicId)),
-        limit(limitCount),
+        limit(Math.max(limitCount * 10, 2000)),
       );
-
 
       const querySnapshot = await getDocs(q);
 
-      // Sort client-side by createdAt descending (avoids composite index requirement)
-      return querySnapshot.docs
+      const sorted = querySnapshot.docs
         .map((doc) => {
           const data = doc.data();
 
@@ -594,6 +602,8 @@ export const smsService = {
           } as SMSLog;
         })
         .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
+
+      return sorted.slice(0, limitCount);
     } catch (error) {
       console.error("Error fetching SMS logs:", error);
       throw error;

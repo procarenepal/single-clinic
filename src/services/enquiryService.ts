@@ -31,6 +31,7 @@ function normalizeEnquiryStatus(input: unknown): EnquiryStatus {
   if (raw === "new") return "new";
   if (raw === "contacted") return "contacted";
   if (raw === "closed") return "closed";
+  if (raw === "lost") return "lost";
 
   // Fallback to 'new' to avoid breaking UI if unexpected values exist in old data
   return "new";
@@ -80,6 +81,18 @@ export const enquiryService = {
       });
 
       const docRef = await addDoc(enquiriesRef, payload);
+
+      const { auditLogService } = await import("./auditLogService");
+
+      auditLogService
+        .logEvent("enquiry_created", enquiryData.clinicId, {
+          enquiryId: docRef.id,
+          fullName: enquiryData.fullName,
+          phone: enquiryData.phone,
+        })
+        .catch((err) =>
+          console.error("Failed to log enquiry creation event:", err),
+        );
 
       return docRef.id;
     } catch (error) {
@@ -179,6 +192,7 @@ export const enquiryService = {
   async updateEnquiry(
     enquiryId: string,
     updateData: Partial<Omit<Enquiry, "id">>,
+    clinicId?: string,
   ): Promise<void> {
     try {
       const docRef = doc(db, ENQUIRIES_COLLECTION, enquiryId);
@@ -210,6 +224,19 @@ export const enquiryService = {
       });
 
       await updateDoc(docRef, payload);
+
+      if (clinicId) {
+        const { auditLogService } = await import("./auditLogService");
+
+        auditLogService
+          .logEvent("enquiry_updated", clinicId, {
+            enquiryId,
+            changes: Object.keys(payload),
+          })
+          .catch((err) =>
+            console.error("Failed to log enquiry update event:", err),
+          );
+      }
     } catch (error) {
       console.error("Error updating enquiry:", error);
       throw error;
@@ -219,14 +246,29 @@ export const enquiryService = {
   async updateEnquiryStatus(
     enquiryId: string,
     status: EnquiryStatus,
+    clinicId?: string,
   ): Promise<void> {
     try {
       const docRef = doc(db, ENQUIRIES_COLLECTION, enquiryId);
+      const normalized = normalizeEnquiryStatus(status);
 
       await updateDoc(docRef, {
-        status: normalizeEnquiryStatus(status),
+        status: normalized,
         updatedAt: serverTimestamp(),
       });
+
+      if (clinicId) {
+        const { auditLogService } = await import("./auditLogService");
+
+        auditLogService
+          .logEvent("enquiry_status_changed", clinicId, {
+            enquiryId,
+            newStatus: normalized,
+          })
+          .catch((err) =>
+            console.error("Failed to log enquiry status change event:", err),
+          );
+      }
     } catch (error) {
       console.error("Error updating enquiry status:", error);
       throw error;

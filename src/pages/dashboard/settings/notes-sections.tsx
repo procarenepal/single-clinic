@@ -223,8 +223,20 @@ export default function NotesSectionsPage() {
 
     if (newOrder < 0 || newOrder >= sections.length) return;
 
+    // A genuine swap, not a one-sided overwrite: writing only the moved
+    // section's new displayOrder left its neighbor still holding that same
+    // value, producing a duplicate and leaving nobody at the vacated slot —
+    // the ordering degraded into effectively-random after the very first
+    // use of these buttons.
+    const sibling = sections.find((s) => s.displayOrder === newOrder);
+
+    if (!sibling) return;
+
     try {
-      await notesSectionService.updateSectionOrder(sectionId, newOrder);
+      await notesSectionService.updateSectionOrders([
+        { id: section.id, order: newOrder },
+        { id: sibling.id, order: section.displayOrder },
+      ]);
       await loadSections();
     } catch (error) {
       console.error("Error updating section order:", error);

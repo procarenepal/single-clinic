@@ -223,6 +223,29 @@ const BulkMessagingTab: React.FC = () => {
       return;
     }
 
+    // Only {patientName} ever gets substituted in the send loop below —
+    // any OTHER {placeholder} (e.g. {date}/{time}/{doctorName} from an
+    // appointment-reminder template picked for a bulk campaign) would
+    // otherwise go out to every real recipient as literal, unresolved
+    // text with no warning.
+    const unresolvedPlaceholders = Array.from(
+      new Set(
+        (message.match(/\{[^{}]+\}/g) || []).filter(
+          (token) => token !== "{patientName}",
+        ),
+      ),
+    );
+
+    if (unresolvedPlaceholders.length > 0) {
+      addToast({
+        title: "Unresolved Placeholder",
+        description: `This message still contains ${unresolvedPlaceholders.join(", ")}, which won't be filled in for a bulk send. Remove it or replace it with real text before sending.`,
+        color: "danger",
+      });
+
+      return;
+    }
+
     const confirmSend = window.confirm(
       `Confirm Campaign:\n- Recipients: ${targetedPatients.length}\n- Est. Cost: Rs. ${(targetedPatients.length * 1.5).toFixed(2)}\n\nProceed?`,
     );

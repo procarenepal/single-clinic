@@ -33,6 +33,7 @@ const SettingsTab: React.FC = () => {
   const [smsAppointmentTypes, setSmsAppointmentTypes] = useState<string[]>([]);
   const [apiKey, setApiKey] = useState("");
   const [apiUrl, setApiUrl] = useState("");
+  const [senderId, setSenderId] = useState("");
   const [campaign, setCampaign] = useState("9569");
   const [routeId, setRouteId] = useState("10255");
 
@@ -94,6 +95,7 @@ const SettingsTab: React.FC = () => {
         );
         setApiKey(updatedSettings.apiKey || "");
         setApiUrl(updatedSettings.apiUrl || "");
+        setSenderId(updatedSettings.senderId || "");
         setCampaign(updatedSettings.campaign || "9569");
         setRouteId(updatedSettings.routeId || "10255");
       } else {
@@ -111,6 +113,7 @@ const SettingsTab: React.FC = () => {
           setMaxDailySMS(freshSettings.maxDailySMS);
           setApiKey(freshSettings.apiKey || "");
           setApiUrl(freshSettings.apiUrl || "");
+          setSenderId(freshSettings.senderId || "");
           setCampaign(freshSettings.campaign || "9569");
           setRouteId(freshSettings.routeId || "10255");
         }
@@ -137,6 +140,7 @@ const SettingsTab: React.FC = () => {
         smsAppointmentTypes,
         apiKey,
         apiUrl,
+        senderId,
         campaign,
         routeId,
       };
@@ -377,6 +381,18 @@ const SettingsTab: React.FC = () => {
           </div>
         </div>
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mt-4">
+          <div>
+            <label className="block text-[9px] font-bold text-text-muted uppercase mb-1 tracking-wide">
+              SMS Sender ID
+            </label>
+            <input
+              className="clarity-input w-full text-[11px] h-8"
+              placeholder="Your registered sender name, e.g. hsclaserhospital"
+              type="text"
+              value={senderId}
+              onChange={(e) => setSenderId(e.target.value)}
+            />
+          </div>
           <div>
             <label className="block text-[9px] font-bold text-text-muted uppercase mb-1 tracking-wide">
               SMS Campaign ID (Required for Custom Sender Name)
