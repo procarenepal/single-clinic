@@ -249,10 +249,14 @@ export const prescriptionService = {
   },
 
   /**
-   * Alias for backward compatibility
+   * Alias for backward compatibility. When `branchId` is given, prescriptions
+   * tagged with a DIFFERENT branch are excluded — a prescription with no
+   * `branchId` at all (predates branch scoping) is still shown to every
+   * branch, matching the detail page's own access check.
    */
   async getPrescriptionsByClinic(
     clinicId?: string,
+    branchId?: string,
   ): Promise<Prescription[]> {
     try {
       if (!clinicId) return [];
@@ -263,7 +267,7 @@ export const prescriptionService = {
       );
       const querySnapshot = await getDocs(q);
 
-      const list = querySnapshot.docs.map((docSnap) => {
+      let list = querySnapshot.docs.map((docSnap) => {
         const data = docSnap.data();
 
         return {
@@ -275,6 +279,12 @@ export const prescriptionService = {
           updatedAt: safeToDate(data.updatedAt),
         };
       }) as Prescription[];
+
+      if (branchId) {
+        list = list.filter(
+          (p: any) => p.branchId == null || p.branchId === branchId,
+        );
+      }
 
       // Sort in-memory (descending by createdAt) to avoid manual composite index configuration in Firestore
       list.sort((a, b) => {

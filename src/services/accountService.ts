@@ -9,6 +9,7 @@ import {
   serverTimestamp,
   Timestamp,
   writeBatch,
+  runTransaction,
 } from "firebase/firestore";
 
 import { db } from "@/config/firebase";
@@ -16,6 +17,11 @@ import { AccountBill, Vendor } from "@/types/models";
 
 const BILLS_COLLECTION = "account_bills";
 const VENDORS_COLLECTION = "vendors";
+
+// Mirrors paymentApplicationCore's convention — avoids a fully-settled bill
+// getting stuck on a tiny floating-point epsilon (e.g. dueAmount: 0.0000001)
+// forever showing "Partial" with a stray "Pay Due" button.
+const round2 = (n: number) => Math.round(n * 100) / 100;
 
 export const accountService = {
   // --- Bill Operations ---
@@ -30,7 +36,86 @@ export const accountService = {
       updatedAt: serverTimestamp(),
     });
 
+    const { auditLogService } = await import("./auditLogService");
+
+    auditLogService
+      .logEvent("account_bill_created", bill.clinicId, {
+        billId: docRef.id,
+        billNumber: bill.billNumber,
+        vendorName: bill.vendorName,
+        category: bill.category,
+        totalAmount: bill.totalAmount,
+        paidAmount: bill.paidAmount,
+      })
+      .catch(console.error);
+
     return docRef.id;
+  },
+
+  /**
+   * Record a payment against a bill. Reads the bill INSIDE the transaction
+   * (not from a possibly-stale caller-held copy) so two staff recording a
+   * payment on the same bill around the same time can't silently lose one
+   * payment's amount/entry to a last-write-wins race.
+   */
+  async recordPayment(
+    billId: string,
+    payment: { amount: number; method: string; recordedBy: string },
+  ): Promise<void> {
+    const billRef = doc(db, BILLS_COLLECTION, billId);
+
+    const result = await runTransaction(db, async (transaction) => {
+      const snap = await transaction.get(billRef);
+
+      if (!snap.exists()) throw new Error("Bill not found.");
+
+      const data = snap.data();
+      const dueAmount = round2(data.dueAmount ?? 0);
+
+      if (payment.amount <= 0) {
+        throw new Error("Payment amount must be greater than zero.");
+      }
+      if (payment.amount > dueAmount) {
+        throw new Error("Payment cannot exceed due amount.");
+      }
+
+      const newPaidAmount = round2((data.paidAmount ?? 0) + payment.amount);
+      const newDueAmount = Math.max(0, round2(dueAmount - payment.amount));
+      const newStatus = newDueAmount <= 0 ? "paid" : "partial";
+      const existingPayments = Array.isArray(data.payments)
+        ? data.payments
+        : [];
+
+      transaction.update(billRef, {
+        paidAmount: newPaidAmount,
+        dueAmount: newDueAmount,
+        paymentStatus: newStatus,
+        payments: [
+          ...existingPayments,
+          {
+            amount: payment.amount,
+            method: payment.method,
+            date: Timestamp.now(),
+            recordedBy: payment.recordedBy,
+          },
+        ],
+        updatedAt: serverTimestamp(),
+      });
+
+      return { clinicId: data.clinicId as string, newPaidAmount, newStatus };
+    });
+
+    const { auditLogService } = await import("./auditLogService");
+
+    auditLogService
+      .logEvent("account_bill_payment_recorded", result.clinicId, {
+        billId,
+        amount: payment.amount,
+        method: payment.method,
+        newPaidAmount: result.newPaidAmount,
+        newStatus: result.newStatus,
+      })
+      .catch(console.error);
   },
 
   /**
@@ -69,6 +154,18 @@ export const accountService = {
       updatedAt: serverTimestamp(),
     });
     await batch.commit();
+
+    const { auditLogService } = await import("./auditLogService");
+
+    auditLogService
+      .logEvent("account_bill_corrected", corrected.clinicId, {
+        originalBillId: original.id,
+        originalBillNumber: original.billNumber,
+        newBillId: newRef.id,
+        newBillNumber: corrected.billNumber,
+        reason: correction.reason,
+      })
+      .catch(console.error);
 
     return newRef.id;
   },
@@ -140,6 +237,15 @@ export const accountService = {
       updatedAt: serverTimestamp(),
     });
 
+    const { auditLogService } = await import("./auditLogService");
+
+    auditLogService
+      .logEvent("vendor_created", vendor.clinicId, {
+        vendorId: docRef.id,
+        name: vendor.name,
+      })
+      .catch(console.error);
+
     return docRef.id;
   },
 
@@ -171,9 +277,21 @@ export const accountService = {
     return vendors.sort((a, b) => a.name.localeCompare(b.name));
   },
 
-  async updateVendor(id: string, vendor: Partial<Vendor>): Promise<void> {
+  async updateVendor(
+    id: string,
+    vendor: Partial<Vendor>,
+    clinicId?: string,
+  ): Promise<void> {
     const docRef = doc(db, VENDORS_COLLECTION, id);
 
     await updateDoc(docRef, { ...vendor, updatedAt: serverTimestamp() });
+
+    if (clinicId) {
+      const { auditLogService } = await import("./auditLogService");
+
+      auditLogService
+        .logEvent("vendor_updated", clinicId, { vendorId: id, changes: vendor })
+        .catch(console.error);
+    }
   },
 };

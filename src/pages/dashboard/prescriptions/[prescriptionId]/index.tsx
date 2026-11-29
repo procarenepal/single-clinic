@@ -32,6 +32,7 @@ import {
 } from "@/utils/printBranding";
 import { printHtmlViaIframe } from "@/utils/printHtmlViaIframe";
 import { parseLocalDate } from "@/utils/localDate";
+import { escapeHtml } from "@/utils/escapeHtml";
 
 interface PrescriptionWithDetails extends Prescription {
   patientName?: string;
@@ -88,6 +89,7 @@ export default function PrescriptionDetailPage() {
         }
         if (
           effectiveBranchId != null &&
+          prescriptionData.branchId != null &&
           prescriptionData.branchId !== effectiveBranchId
         ) {
           setError("You don't have access to this prescription.");
@@ -210,11 +212,11 @@ export default function PrescriptionDetailPage() {
           ?.map(
             (item) =>
               `<tr>
-          <td style="font-weight: 500; color: #1e293b;">${item.medicineName}</td>
-          <td class="text-center">${item.dosage}</td>
-          <td class="text-center">${item.frequency}</td>
-          <td class="text-center">${item.duration}</td>
-          <td class="text-center">${item.time}</td>
+          <td style="font-weight: 500; color: #1e293b;">${escapeHtml(item.medicineName)}</td>
+          <td class="text-center">${escapeHtml(item.dosage)}</td>
+          <td class="text-center">${escapeHtml(item.frequency)}</td>
+          <td class="text-center">${escapeHtml(item.duration)}</td>
+          <td class="text-center">${escapeHtml(item.time)}</td>
         </tr>`,
           )
           .join("") || "";
@@ -222,7 +224,7 @@ export default function PrescriptionDetailPage() {
       const printContent = `<!DOCTYPE html>
 <html>
 <head>
-  <title>Prescription - ${prescription.prescriptionNo}</title>
+  <title>Prescription - ${escapeHtml(prescription.prescriptionNo)}</title>
   <style>
     @page { size: A4; margin: 0; }
     * { box-sizing: border-box; }
@@ -377,7 +379,7 @@ export default function PrescriptionDetailPage() {
       <div class="prescription-header-row">
         <div class="meta-item">
           <span class="meta-label">Prescription No.</span>
-          <span class="meta-value">#${prescription.prescriptionNo}</span>
+          <span class="meta-value">#${escapeHtml(prescription.prescriptionNo)}</span>
         </div>
         <div class="meta-item" style="text-align: right;">
           <span class="meta-label">Date Issued</span>
@@ -388,36 +390,36 @@ export default function PrescriptionDetailPage() {
       <div class="patient-doctor-grid">
         <div class="info-section">
           <h3>Patient Detail</h3>
-          <div class="info-item"><span class="info-label">Name:</span><span class="info-value">${prescription.patientName}</span></div>
+          <div class="info-item"><span class="info-label">Name:</span><span class="info-value">${escapeHtml(prescription.patientName)}</span></div>
           ${
             prescription.patientAge || prescription.patientGender
               ? `
-            <div class="info-item"><span class="info-label">Age/Gen:</span><span class="info-value">${[prescription.patientAge, prescription.patientGender].filter(Boolean).join(" / ")}</span></div>
+            <div class="info-item"><span class="info-label">Age/Gen:</span><span class="info-value">${escapeHtml([prescription.patientAge, prescription.patientGender].filter(Boolean).join(" / "))}</span></div>
           `
               : ""
           }
           ${
             prescription.patientPhone
               ? `
-            <div class="info-item"><span class="info-label">Contact:</span><span class="info-value">${prescription.patientPhone}</span></div>
+            <div class="info-item"><span class="info-label">Contact:</span><span class="info-value">${escapeHtml(prescription.patientPhone)}</span></div>
           `
               : ""
           }
         </div>
         <div class="info-section">
           <h3>Physician Detail</h3>
-          <div class="info-item"><span class="info-label">Physician:</span><span class="info-value">${prescription.doctorName}</span></div>
+          <div class="info-item"><span class="info-label">Physician:</span><span class="info-value">${escapeHtml(prescription.doctorName)}</span></div>
           ${
             prescription.doctorSpeciality
               ? `
-            <div class="info-item"><span class="info-label">Speciality:</span><span class="info-value">${prescription.doctorSpeciality}</span></div>
+            <div class="info-item"><span class="info-label">Speciality:</span><span class="info-value">${escapeHtml(prescription.doctorSpeciality)}</span></div>
           `
               : ""
           }
           ${
             prescription.appointmentInfo && prescription.appointmentTypeName
               ? `
-            <div class="info-item"><span class="info-label">Visit Type:</span><span class="info-value">${prescription.appointmentTypeName}</span></div>
+            <div class="info-item"><span class="info-label">Visit Type:</span><span class="info-value">${escapeHtml(prescription.appointmentTypeName)}</span></div>
           `
               : ""
           }
@@ -428,11 +430,11 @@ export default function PrescriptionDetailPage() {
         let dossierHtml = "";
         const assignedLabs = (prescription as any).pathologyTests;
         const hasAssignedLabs = assignedLabs && assignedLabs.length > 0;
-        let finalInvestigation = prescription.investigation || "";
+        let finalInvestigation = escapeHtml(prescription.investigation || "");
 
         if (hasAssignedLabs) {
           const labText = assignedLabs
-            .map((l: any) => `- ${l.testName}`)
+            .map((l: any) => `- ${escapeHtml(l.testName)}`)
             .join("\n");
 
           finalInvestigation = finalInvestigation
@@ -452,14 +454,14 @@ export default function PrescriptionDetailPage() {
             dossierHtml += `
               <div class="dossier-box">
                 <div class="dossier-title">HISTORY :-</div>
-                <div class="dossier-content">${prescription.history}</div>
+                <div class="dossier-content">${escapeHtml(prescription.history)}</div>
               </div>`;
           }
           if (prescription.examination) {
             dossierHtml += `
               <div class="dossier-box">
                 <div class="dossier-title">EXAMINATION</div>
-                <div class="dossier-content">${prescription.examination}</div>
+                <div class="dossier-content">${escapeHtml(prescription.examination)}</div>
               </div>`;
           }
           if (finalInvestigation) {
@@ -473,7 +475,7 @@ export default function PrescriptionDetailPage() {
             dossierHtml += `
               <div class="dossier-box">
                 <div class="dossier-title">DIAGNOSIS:</div>
-                <div class="dossier-content">${prescription.diagnosis}</div>
+                <div class="dossier-content">${escapeHtml(prescription.diagnosis)}</div>
               </div>`;
           }
           dossierHtml += `</div>`;
@@ -500,7 +502,7 @@ export default function PrescriptionDetailPage() {
           ? `
         <div class="dossier-box full-width" style="margin-bottom: 20px; width: 100%;">
           <div class="dossier-title">TREATMENT PLAN</div>
-          <div class="dossier-content">${prescription.treatmentPlan}</div>
+          <div class="dossier-content">${escapeHtml(prescription.treatmentPlan)}</div>
         </div>`
           : ""
       }
@@ -510,7 +512,7 @@ export default function PrescriptionDetailPage() {
           ? `
         <div class="notes-section">
           <h3>Extra Administrative Notes & Instructions</h3>
-          <div class="notes-content">${prescription.notes}</div>
+          <div class="notes-content">${escapeHtml(prescription.notes)}</div>
         </div>`
           : ""
       }
@@ -1004,17 +1006,6 @@ export default function PrescriptionDetailPage() {
               </div>
             </div>
 
-            <div className="px-5 py-4 bg-surface-2/30 border-t border-border-base flex flex-col gap-2">
-              <p className="text-[10px] text-text-muted text-center font-semibold uppercase tracking-wider">
-                Verification
-              </p>
-              <div className="flex justify-center">
-                <div className="h-1.5 w-1.5 rounded-full bg-health-500 animate-pulse mr-2" />
-                <span className="text-[11px] font-medium text-text-muted">
-                  Digital Signature Verified
-                </span>
-              </div>
-            </div>
           </div>
         </div>
       </div>

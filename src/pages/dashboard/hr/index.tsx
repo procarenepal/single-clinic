@@ -1091,10 +1091,12 @@ export default function HRPage() {
     }
   };
 
-  const getPreviouslyPaid = (months: string[]) => {
-    if (!selectedStaff || !bills) return 0;
+  const getPreviouslyPaid = (months: string[], billsOverride?: AccountBill[]) => {
+    const sourceBills = billsOverride ?? bills;
 
-    return bills
+    if (!selectedStaff || !sourceBills) return 0;
+
+    return sourceBills
       .filter(
         (b) => b.category === "salary" && isStaffSalaryBill(b, selectedStaff),
       )
@@ -1276,10 +1278,21 @@ export default function HRPage() {
       return;
     }
 
+    // The button's isLoading is tied to this flag specifically to block a
+    // rapid double-click — the only other guard below reads a `bills` array
+    // that's only refreshed by loadData() *after* a bill is created, so two
+    // clicks fired before that refresh would otherwise both pass it and both
+    // create a paid salary bill.
+    if (saving) return;
+    setSaving(true);
     try {
+      const freshBills = await accountService.getBillsByClinic(clinicId!);
       const baseExpected =
         (selectedStaff.salary || 0) * (payrollForm.selectedMonths.length || 1);
-      const previouslyPaid = getPreviouslyPaid(payrollForm.selectedMonths);
+      const previouslyPaid = getPreviouslyPaid(
+        payrollForm.selectedMonths,
+        freshBills,
+      );
 
       if (
         payrollForm.paymentType === "regular" &&
@@ -1363,19 +1376,43 @@ export default function HRPage() {
       // full, clawbacks recovered only as far as this payout covered them
       // (a signed negative amount records a recovery — see
       // commissionPaymentCore). Anything carried forward stays pending.
+      //
+      // The bill above is already committed by this point — if settlement
+      // fails here (e.g. a commission row was paid/cancelled concurrently
+      // since staffCommissions was loaded), there's no automatic rollback.
+      // Surface that explicitly rather than a generic "failed to disburse"
+      // that would make the admin think nothing happened and retry, which
+      // would create a second paid bill for the same months.
       if (netting && netting.settlements.length > 0) {
-        await Promise.all(
-          netting.settlements.map((settlement) =>
-            staffCommissionService.payCommission(
-              settlement.id,
-              settlement.amount,
-              payrollForm.paymentMethod,
-              undefined,
-              `Included in salary payment ${payrollForm.selectedMonths.join(", ")}`,
-              userData?.id || "system",
+        try {
+          await Promise.all(
+            netting.settlements.map((settlement) =>
+              staffCommissionService.payCommission(
+                settlement.id,
+                settlement.amount,
+                payrollForm.paymentMethod,
+                undefined,
+                `Included in salary payment ${payrollForm.selectedMonths.join(", ")}`,
+                userData?.id || "system",
+              ),
             ),
-          ),
-        );
+          );
+        } catch (settlementError) {
+          console.error(
+            "Salary bill was created but commission settlement failed:",
+            settlementError,
+          );
+          addToast({
+            title: "Salary Paid, Commission Settlement Failed",
+            description: `The salary bill (${bill.billNumber}) was already recorded as paid, but settling the included commission failed — do NOT retry this payment. Check the staff member's commission tab and settle it manually.`,
+            color: "warning",
+          });
+          setIsPayModalOpen(false);
+          loadData();
+          if (selectedStaff) loadStaffCommissions(selectedStaff.id);
+
+          return;
+        }
       }
 
       addToast({
@@ -1393,6 +1430,8 @@ export default function HRPage() {
         description: "Failed to disburse salary",
         color: "danger",
       });
+    } finally {
+      setSaving(false);
     }
   };
 

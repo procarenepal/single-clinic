@@ -468,7 +468,13 @@ export default function BedManagementPage() {
 
           await bedService.updateAllotment(allotmentForm.id, otherFields);
         } else {
-          await bedService.updateAllotment(allotmentForm.id, allotmentData);
+          // Not a fresh discharge — may still be a bed reassignment or a
+          // reactivation (discharge date cleared), both of which need the
+          // linked bed's occupied/available status kept in sync atomically.
+          await bedService.updateActiveAllotment(
+            allotmentForm.id,
+            allotmentData,
+          );
         }
         addToast({
           title: "Success",

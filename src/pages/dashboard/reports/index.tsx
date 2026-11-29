@@ -32,6 +32,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { addToast } from "@/components/ui/toast";
 import { useAuthContext } from "@/context/AuthContext";
 import { formatLocalDate, parseLocalDate } from "@/utils/localDate";
+import { useUrlState } from "@/hooks/useUrlState";
 
 // Services
 import { appointmentService } from "@/services/appointmentService";
@@ -226,23 +227,40 @@ export default function ReportsPage() {
     patientPackages: [],
     treatmentPackages: [],
   });
-  const [selectedTab, setSelectedTab] = useState("overview");
+  const [selectedTab, setSelectedTab] = useUrlState("tab", "overview");
   // Per-tab loading flags for the deferred datasets above, plus the set of
   // tabs whose deferred data has been (or is being) fetched so re-selecting
   // a tab never refetches it.
   const [tabLoading, setTabLoading] = useState<Record<string, boolean>>({});
   const loadedTabsRef = useRef<Set<string>>(new Set());
   const isMountedRef = useRef(true);
-  const [dateRange, setDateRange] = useState({
-    start: formatLocalDate(
-      new Date(new Date().getFullYear(), new Date().getMonth(), 1),
-    ),
-    end: formatLocalDate(),
-  });
-  const [selectedDoctor, setSelectedDoctor] = useState("all");
-  const [selectedAppointmentType, setSelectedAppointmentType] = useState("all");
+  const defaultRangeStart = formatLocalDate(
+    new Date(new Date().getFullYear(), new Date().getMonth(), 1),
+  );
+  const defaultRangeEnd = formatLocalDate();
+  const [rangeStart, setRangeStart] = useUrlState("start", defaultRangeStart);
+  const [rangeEnd, setRangeEnd] = useUrlState("end", defaultRangeEnd);
+  const dateRange = { start: rangeStart, end: rangeEnd };
+  const setDateRange = (
+    updater: (prev: { start: string; end: string }) => {
+      start: string;
+      end: string;
+    },
+  ) => {
+    const next = updater(dateRange);
+
+    if (next.start !== dateRange.start) setRangeStart(next.start);
+    if (next.end !== dateRange.end) setRangeEnd(next.end);
+  };
+  const [selectedDoctor, setSelectedDoctor] = useUrlState("doctorId", "all");
+  const [selectedAppointmentType, setSelectedAppointmentType] = useUrlState(
+    "typeId",
+    "all",
+  );
   const [isGenerating, setIsGenerating] = useState(false);
-  const [allDates, setAllDates] = useState(true);
+  const [allDatesStr, setAllDatesStr] = useUrlState("allDates", "1");
+  const allDates = allDatesStr !== "0";
+  const setAllDates = (v: boolean) => setAllDatesStr(v ? "1" : "0");
   const [showAllDoctorsAnalysis, setShowAllDoctorsAnalysis] = useState(false);
   const [showAllCategories, setShowAllCategories] = useState(false);
 
@@ -474,7 +492,7 @@ export default function ReportsPage() {
     tab in deferredTabLoaders && tabLoading[tab] !== false;
 
   // Filter appointments by date range, doctor, and appointment type
-  const getFilteredAppointments = () => {
+  const filteredAppointments = useMemo(() => {
     return reportData.appointments.filter((appointment) => {
       const appointmentDate = new Date(appointment.appointmentDate);
       const startDate = parseLocalDate(dateRange.start);
@@ -497,10 +515,18 @@ export default function ReportsPage() {
 
       return isInDateRange && matchesDoctor && matchesAppointmentType;
     });
-  };
+  }, [
+    reportData.appointments,
+    dateRange.start,
+    dateRange.end,
+    allDates,
+    selectedDoctor,
+    selectedAppointmentType,
+  ]);
+  const getFilteredAppointments = () => filteredAppointments;
 
   // Filter patients by date range (createdAt), selected doctor, and selected appointment type
-  const getFilteredPatients = () => {
+  const filteredPatients = useMemo(() => {
     const startDate = parseLocalDate(dateRange.start);
 
     startDate.setHours(0, 0, 0, 0);
@@ -575,7 +601,16 @@ export default function ReportsPage() {
 
       return dateOk && doctorOk && appointmentTypeOk;
     });
-  };
+  }, [
+    reportData.patients,
+    reportData.appointments,
+    dateRange.start,
+    dateRange.end,
+    allDates,
+    selectedDoctor,
+    selectedAppointmentType,
+  ]);
+  const getFilteredPatients = () => filteredPatients;
 
   const visitsByPatientId = useMemo(() => {
     const counts: Record<string, number> = {};

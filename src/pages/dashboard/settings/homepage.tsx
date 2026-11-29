@@ -448,7 +448,8 @@ function Section({
 // ───────────────────────────── the page ──────────────────────────────────────
 
 export default function HomepageSettingsPage() {
-  const { clinicId } = useAuthContext();
+  const { clinicId, isClinicAdmin, isLoading: isAuthLoading } =
+    useAuthContext();
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [dirty, setDirty] = useState(false);
@@ -532,6 +533,26 @@ export default function HomepageSettingsPage() {
     setContent(structuredClone(DEFAULT_CONTENT));
     setDirty(true);
   };
+
+  // This route (settings/homepage) has no RbacProtectedRoute wrapper and
+  // editing it writes real, public-facing content — mirrors the same
+  // inline gate clinic.tsx and the RBAC management page already use for
+  // the same "Core Settings Routes" category, rather than wrapping in
+  // RbacProtectedRoute (which fails closed on any page not yet in the RBAC
+  // catalog, which would lock out admins too). Checked after every hook
+  // above, never before.
+  if (!isAuthLoading && (!isClinicAdmin() || !clinicId)) {
+    return (
+      <div className="flex flex-col items-center justify-center py-20 text-center gap-3">
+        <IoWarningOutline className="text-text-muted" size={48} />
+        <h2 className="text-xl font-semibold">Access Denied</h2>
+        <p className="text-text-muted max-w-md">
+          You need clinic administrator privileges to view or change the
+          public homepage content.
+        </p>
+      </div>
+    );
+  }
 
   if (loading) {
     return (

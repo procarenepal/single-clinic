@@ -921,9 +921,14 @@ export default function PrintLayoutPage() {
                                   }
                                   variant="flat"
                                   onClick={() => {
+                                    // "" (not undefined) so it actually
+                                    // persists on save — savePrintLayoutConfig
+                                    // strips undefined fields before a
+                                    // merge:true write, which used to leave
+                                    // the old logoUrl in Firestore untouched.
                                     setLayoutConfig((prev) => ({
                                       ...prev,
-                                      logoUrl: undefined,
+                                      logoUrl: "",
                                     }));
                                     addToast({
                                       title: "Logo removed",
@@ -1145,10 +1150,15 @@ export default function PrintLayoutPage() {
 
                         setLayoutConfig((prev) => ({
                           ...prev,
+                          // 20 (the same fallback the input displays), not
+                          // undefined — savePrintLayoutConfig strips
+                          // undefined fields before saving, which would
+                          // leave a previously-set value stuck in Firestore
+                          // even though the field now shows blank/default.
                           contentTopMarginWithoutLetterheadMm: Number.isNaN(
                             value,
                           )
-                            ? undefined
+                            ? 20
                             : Math.max(value, 0),
                         }));
                       }}

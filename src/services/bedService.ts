@@ -706,6 +706,95 @@ export const bedService = {
   },
 
   /**
+   * Update an allotment that may change which bed it occupies, or flip it
+   * back to "active" (e.g. an admin clearing a discharge date to correct a
+   * mistake) — both need to be synced with the `beds` collection
+   * atomically, or a bed can end up double-booked (new bed never marked
+   * occupied) or permanently stranded "occupied" with no active allotment
+   * left pointing at it (old bed never freed). Does NOT handle the
+   * active → discharged transition — that stays `dischargeAllotment`'s job.
+   */
+  async updateActiveAllotment(
+    id: string,
+    allotmentData: Partial<
+      Omit<BedAllotment, "id" | "createdAt" | "updatedAt">
+    >,
+  ): Promise<void> {
+    try {
+      const allotmentRef = doc(db, BED_ALLOTMENTS_COLLECTION, id);
+      const now = Timestamp.now();
+
+      await runTransaction(db, async (transaction) => {
+        const allotmentSnap = await transaction.get(allotmentRef);
+
+        if (!allotmentSnap.exists()) {
+          throw new Error("Bed allotment not found");
+        }
+
+        const current = allotmentSnap.data() as BedAllotment;
+        const nextBedId = allotmentData.bedId ?? current.bedId;
+        const nextStatus = allotmentData.status ?? current.status;
+        const bedIsChanging = nextBedId !== current.bedId;
+        const isReactivating =
+          current.status !== "active" && nextStatus === "active";
+
+        if (bedIsChanging || isReactivating) {
+          const newBedRef = doc(db, BEDS_COLLECTION, nextBedId);
+          const newBedSnap = await transaction.get(newBedRef);
+
+          if (!newBedSnap.exists()) {
+            throw new Error("Selected bed not found.");
+          }
+          if (newBedSnap.data().status === "occupied") {
+            throw new Error(
+              "Selected bed is already occupied. Please choose a different bed.",
+            );
+          }
+        }
+
+        // Free the old bed if this allotment was actively holding it and
+        // it's either moving to a different bed or no longer active.
+        if (
+          current.status === "active" &&
+          (bedIsChanging || nextStatus !== "active")
+        ) {
+          transaction.update(doc(db, BEDS_COLLECTION, current.bedId), {
+            status: "available",
+            updatedAt: now,
+          });
+        }
+
+        // Occupy the (possibly new) bed if the allotment is active as of
+        // this update and either the bed changed or it's being reactivated.
+        if (nextStatus === "active" && (bedIsChanging || isReactivating)) {
+          transaction.update(doc(db, BEDS_COLLECTION, nextBedId), {
+            status: "occupied",
+            updatedAt: now,
+          });
+        }
+
+        const data: any = { ...allotmentData, updatedAt: now };
+
+        if (allotmentData.allotmentDate) {
+          data.allotmentDate = Timestamp.fromDate(allotmentData.allotmentDate);
+        }
+        if (allotmentData.dischargeDate !== undefined) {
+          data.dischargeDate = allotmentData.dischargeDate
+            ? Timestamp.fromDate(allotmentData.dischargeDate)
+            : null;
+        }
+
+        transaction.update(allotmentRef, removeUndefinedFields(data));
+      });
+
+      console.log("Bed allotment updated successfully");
+    } catch (error) {
+      console.error("Error updating active bed allotment:", error);
+      throw error;
+    }
+  },
+
+  /**
    * Discharge a bed allotment (updates bed status to 'available')
    */
   async dischargeAllotment(id: string, dischargeDate: Date): Promise<void> {

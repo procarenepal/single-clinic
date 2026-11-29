@@ -934,6 +934,16 @@ export default function NewPrescriptionPage() {
 
       return;
     }
+    if (!dosage || !duration || !time || !intervalValue) {
+      addToast({
+        title: "Error",
+        description:
+          "Please fill in dosage, frequency, duration and time before adding this medicine.",
+        color: "warning",
+      });
+
+      return;
+    }
     if (items.some((i) => i.medicineId === medicineId)) {
       addToast({
         title: "Error",

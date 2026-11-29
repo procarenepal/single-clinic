@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { Link as RouterLink } from "react-router-dom";
 import {
   IoPeopleOutline,
@@ -10,6 +10,9 @@ import {
   IoLinkOutline,
   IoLockClosedOutline,
 } from "react-icons/io5";
+
+import { useAuthContext } from "@/context/AuthContext";
+import { rbacService } from "@/services/rbacService";
 
 interface SettingsSection {
   id: string;
@@ -130,18 +133,50 @@ const settingsSections: SettingsSection[] = [
   },
 ];
 
-const categoryLabels: Record<string, string> = {
-  general: "System Settings",
-};
-
 export default function SettingsPage() {
-  const [selectedCategory, setSelectedCategory] = useState<string>("all");
+  const { clinicId, userData, currentUser } = useAuthContext();
+  const isClinicAdmin = userData?.role === "clinic-admin";
+  const [accessiblePaths, setAccessiblePaths] = useState<Set<string> | null>(
+    null,
+  );
 
-  const filteredSections =
-    selectedCategory === "all"
-      ? settingsSections
+  // Mirrors the sidebar's own RBAC filtering (navigationService), which
+  // this hub page previously ignored entirely — every card was shown to
+  // every role regardless of what their RBAC-assigned pages actually were,
+  // including sub-pages (e.g. Homepage Management) that have no RBAC gate
+  // of their own and otherwise rely entirely on this hub not linking to
+  // them for roles that shouldn't see them.
+  useEffect(() => {
+    if (isClinicAdmin || !clinicId || !currentUser?.uid) return;
+    let cancelled = false;
+
+    rbacService
+      .getAccessiblePagesForUser(currentUser.uid, clinicId)
+      .then((pages) => {
+        if (!cancelled) setAccessiblePaths(new Set(pages.map((p) => p.path)));
+      })
+      .catch((err) => {
+        console.error("Error loading accessible settings pages:", err);
+        if (!cancelled) setAccessiblePaths(new Set());
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [isClinicAdmin, clinicId, currentUser?.uid]);
+
+  // While the RBAC fetch is in flight, show nothing rather than
+  // everything — a brief flash of every admin card (Clinic Info, Staff
+  // Management, ...) to a role that shouldn't see most of them is exactly
+  // the leak this filter exists to close.
+  const visibleSections = isClinicAdmin
+    ? settingsSections
+    : accessiblePaths === null
+      ? []
       : settingsSections.filter(
-          (section) => section.category === selectedCategory,
+          (section) =>
+            section.href === "/dashboard/profile" ||
+            accessiblePaths.has(section.href),
         );
 
   return (
@@ -160,7 +195,7 @@ export default function SettingsPage() {
       {/* Settings Sections */}
       <div className="space-y-6">
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
-          {settingsSections.map((section) => (
+          {visibleSections.map((section) => (
             <RouterLink
               key={section.id}
               className="clarity-card p-3 block group border border-[rgb(var(--color-border))] hover:bg-[rgb(var(--color-surface-2))] hover:border-[rgb(var(--color-primary-hover))] transition-colors duration-200 rounded-[var(--card-radius)]"

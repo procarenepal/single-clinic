@@ -29,6 +29,7 @@ import {
 } from "@/utils/printBranding";
 import { printHtmlViaIframe } from "@/utils/printHtmlViaIframe";
 import { formatLocalDate, parseLocalDate } from "@/utils/localDate";
+import { escapeHtml } from "@/utils/escapeHtml";
 import { clinicService } from "@/services/clinicService";
 import { PrintLayoutConfig } from "@/types/printLayout";
 import { title } from "@/components/primitives";
@@ -264,12 +265,29 @@ export default function PrescriptionsPage() {
     
     const fetchPrescriptions = async () => {
       if (!clinicId) return;
+
+      // Fail closed: a role that isn't clinic-admin and doesn't resolve to
+      // a doctor/expert record (e.g. HR, front-desk staff granted this page
+      // via RBAC) has no clear entitlement to every patient's clinical
+      // records. This used to fall through silently and show everyone's
+      // prescriptions by default whenever the lookup found no match.
+      if (!isClinicAdmin && isDoctorResolved && !currentDoctorId) {
+        setPrescriptions([]);
+        setError(
+          "Your account isn't linked to a doctor or expert profile, so no prescriptions can be shown.",
+        );
+        setLoading(false);
+
+        return;
+      }
+
       try {
         setLoading(true);
         setError(null);
         const prescriptionsData =
           await prescriptionService.getPrescriptionsByClinic(
             clinicId,
+            userData?.branchId ?? undefined,
           );
 
         let extendedPrescriptions = await Promise.all(
@@ -336,7 +354,7 @@ export default function PrescriptionsPage() {
     };
 
     fetchPrescriptions();
-  }, [clinicId, currentDoctorId, isClinicAdmin, isDoctorResolved]);
+  }, [clinicId, currentDoctorId, isClinicAdmin, isDoctorResolved, userData]);
 
   const formatDate = (date: Date | string): string => {
     if (!date) return "N/A";
@@ -509,7 +527,7 @@ export default function PrescriptionsPage() {
               <div class="meta"><p>Generated on: ${new Date().toLocaleString()}</p><p>Total Prescriptions: ${filteredPrescriptions.length}</p></div>
               <table>
                 <thead><tr><th>No.</th><th>Patient</th><th>Doctor</th><th>Date</th><th>Status</th><th>Items</th></tr></thead>
-                <tbody>${filteredPrescriptions.map((p) => `<tr><td>${p.prescriptionNo}</td><td>${p.patientName}</td><td>${p.doctorName}</td><td>${formatDate(p.prescriptionDate)}</td><td>${p.status}</td><td>${p.itemsCount}</td></tr>`).join("")}</tbody>
+                <tbody>${filteredPrescriptions.map((p) => `<tr><td>${escapeHtml(p.prescriptionNo)}</td><td>${escapeHtml(p.patientName)}</td><td>${escapeHtml(p.doctorName)}</td><td>${escapeHtml(formatDate(p.prescriptionDate))}</td><td>${escapeHtml(p.status)}</td><td>${escapeHtml(p.itemsCount)}</td></tr>`).join("")}</tbody>
               </table>
             </div>
             ${footerHTML}

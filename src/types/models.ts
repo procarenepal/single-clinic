@@ -2408,7 +2408,12 @@ export interface AuditLog {
   | "appointment_deleted"
   | "bed_allotment_created"
   | "bed_allotment_discharged"
-  | "bed_allotment_deleted";
+  | "bed_allotment_deleted"
+  | "account_bill_created"
+  | "account_bill_corrected"
+  | "account_bill_payment_recorded"
+  | "vendor_created"
+  | "vendor_updated";
   performedBy: string; // User ID who performed the action
   performedByEmail?: string; // User email for display
   performedByName?: string; // User name for display

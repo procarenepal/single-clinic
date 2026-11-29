@@ -232,6 +232,7 @@ export default function EditPrescriptionPage() {
   const navigate = useNavigate();
   const { prescriptionId } = useParams<{ prescriptionId: string }>();
   const { clinicId, userData, currentUser } = useAuthContext();
+  const effectiveBranchId = userData?.branchId ?? undefined;
 
   const [patients, setPatients] = useState<Patient[]>([]);
   const [doctors, setDoctors] = useState<Doctor[]>([]);
@@ -516,6 +517,24 @@ export default function EditPrescriptionPage() {
           return;
         }
 
+        // Mirrors the read-only detail page's check — without this, anyone
+        // who can reach this URL (direct link, guessed/stale id) could load
+        // and SAVE CHANGES to a prescription belonging to another branch,
+        // even though viewing the same record on the detail page is
+        // correctly refused.
+        if (
+          effectiveBranchId != null &&
+          (prescriptionData as any).branchId != null &&
+          (prescriptionData as any).branchId !== effectiveBranchId
+        ) {
+          setAccessError(
+            "You don't have access to this prescription. It may belong to another branch.",
+          );
+          setInitialLoading(false);
+
+          return;
+        }
+
         const prescriptionItems =
           await prescriptionService.getPrescriptionItems(prescriptionId);
 
@@ -554,7 +573,7 @@ export default function EditPrescriptionPage() {
     };
 
     loadPrescriptionData();
-  }, [prescriptionId, clinicId, navigate]);
+  }, [prescriptionId, clinicId, navigate, effectiveBranchId]);
 
   useEffect(() => {
     const loadData = async () => {

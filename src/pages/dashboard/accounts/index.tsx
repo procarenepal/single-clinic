@@ -405,40 +405,28 @@ export default function AccountsPage() {
 
   const handleRecordPayment = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedBill || !paymentAmount || parseFloat(paymentAmount) <= 0)
-      return;
-
-    const amount = parseFloat(paymentAmount);
-
-    if (amount > selectedBill.dueAmount) {
+    if (!selectedBill || !paymentAmount || parseFloat(paymentAmount) <= 0) {
       addToast({
         title: "Invalid Amount",
-        description: "Payment cannot exceed due amount",
+        description: "Enter a payment amount greater than zero.",
         color: "warning",
       });
 
       return;
     }
 
+    const amount = parseFloat(paymentAmount);
+
     setSaving(true);
     try {
-      const newPaidAmount = selectedBill.paidAmount + amount;
-      const newDueAmount = selectedBill.dueAmount - amount;
-      const newStatus = newDueAmount <= 0 ? "paid" : "partial";
-
-      await accountService.updateBill(selectedBill.id, {
-        paidAmount: newPaidAmount,
-        dueAmount: newDueAmount,
-        paymentStatus: newStatus,
-        payments: [
-          ...(selectedBill.payments || []),
-          {
-            amount,
-            method: paymentMethod,
-            date: new Date(),
-            recordedBy: userData?.id || "",
-          },
-        ],
+      // recordPayment re-reads the bill inside a transaction instead of
+      // trusting this possibly-stale `selectedBill` copy, so two staff
+      // paying the same bill around the same time can't silently clobber
+      // each other's payment.
+      await accountService.recordPayment(selectedBill.id, {
+        amount,
+        method: paymentMethod,
+        recordedBy: userData?.id || "",
       });
 
       addToast({
@@ -455,7 +443,8 @@ export default function AccountsPage() {
       console.error("Error recording payment:", error);
       addToast({
         title: "Error",
-        description: "Failed to record payment",
+        description:
+          error instanceof Error ? error.message : "Failed to record payment",
         color: "danger",
       });
     } finally {
@@ -532,9 +521,11 @@ export default function AccountsPage() {
 
   const toggleVendorActive = async (vendor: Vendor) => {
     try {
-      await accountService.updateVendor(vendor.id, {
-        isActive: !vendor.isActive,
-      });
+      await accountService.updateVendor(
+        vendor.id,
+        { isActive: !vendor.isActive },
+        vendor.clinicId,
+      );
       setVendors((prev) =>
         prev.map((v) =>
           v.id === vendor.id ? { ...v, isActive: !v.isActive } : v,
@@ -564,9 +555,11 @@ export default function AccountsPage() {
     setSaving(true);
     try {
       if (editingVendor) {
-        await accountService.updateVendor(editingVendor.id, {
-          ...vendorForm,
-        });
+        await accountService.updateVendor(
+          editingVendor.id,
+          { ...vendorForm },
+          editingVendor.clinicId,
+        );
         setVendors((prev) =>
           prev.map((v) =>
             v.id === editingVendor.id
