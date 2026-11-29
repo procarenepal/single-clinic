@@ -38,7 +38,6 @@ import {
   IoTrashOutline,
   IoShieldCheckmarkOutline,
   IoPencilOutline,
-  IoKeyOutline,
 } from "react-icons/io5";
 import { Link } from "@heroui/link";
 import { addToast } from "@/components/ui/toast";
@@ -76,10 +75,12 @@ export default function StaffManagementPage() {
   const [isCreating, setIsCreating] = useState(false);
   const [selectedUser, setSelectedUser] = useState<User | null>(null);
 
-  // Form states
+  // Form states. No password field — createUser generates and discards
+  // one internally and always emails a reset link, matching staff.tsx
+  // (this file previously had the admin type a real, immediately-valid
+  // password here, the exact hole that fix closed everywhere else).
   const [createForm, setCreateForm] = useState({
     email: "",
-    password: "",
     displayName: "",
     role: "",
   });
@@ -89,9 +90,16 @@ export default function StaffManagementPage() {
     newRole: "",
   });
 
-  // Available basic roles for staff creation
+  // Available basic roles for staff creation. Clinic Admin is only ever
+  // offered to a caller who is ALREADY a clinic admin — isBranchAdmin
+  // alone doesn't establish that: it's false for any non-admin caller
+  // (staff/hr/etc) too, which previously let a non-admin role reach this
+  // same "create a Clinic Admin" option that only a branch-scoped admin
+  // was meant to be excluded from.
   const availableRoles = [
-    ...(isBranchAdmin ? [] : [{ key: "clinic-admin", label: "Clinic Admin" }]),
+    ...(userData?.role === "clinic-admin" && !isBranchAdmin
+      ? [{ key: "clinic-admin", label: "Clinic Admin" }]
+      : []),
     { key: "staff", label: "Staff Member" },
   ];
 
@@ -152,12 +160,7 @@ export default function StaffManagementPage() {
   const handleCreateStaff = async () => {
     if (!clinicId || !currentUser) return;
 
-    if (
-      !createForm.email ||
-      !createForm.password ||
-      !createForm.displayName ||
-      !createForm.role
-    ) {
+    if (!createForm.email || !createForm.displayName || !createForm.role) {
       addToast({
         title: "Error",
         description: "Please fill in all required fields",
@@ -166,11 +169,10 @@ export default function StaffManagementPage() {
 
       return;
     }
-
-    if (createForm.password.length < 6) {
+    if (createForm.role === "clinic-admin" && userData?.role !== "clinic-admin") {
       addToast({
-        title: "Error",
-        description: "Password must be at least 6 characters long",
+        title: "Not allowed",
+        description: "Only a clinic admin can create another Clinic Admin.",
         color: "danger",
       });
 
@@ -179,7 +181,7 @@ export default function StaffManagementPage() {
 
     setIsCreating(true);
     try {
-      await userService.createUser(createForm.email, createForm.password, {
+      await userService.createUser(createForm.email, undefined, {
         displayName: createForm.displayName,
         role: createForm.role as any,
         clinicId: clinicId,
@@ -195,7 +197,7 @@ export default function StaffManagementPage() {
       });
 
       // Reset form and reload data
-      setCreateForm({ email: "", password: "", displayName: "", role: "" });
+      setCreateForm({ email: "", displayName: "", role: "" });
       onCreateClose();
       await loadData();
     } catch (error) {
@@ -213,6 +215,27 @@ export default function StaffManagementPage() {
   // Handle role update
   const handleUpdateRole = async () => {
     if (!roleUpdateForm.userId || !roleUpdateForm.newRole) return;
+    if (roleUpdateForm.userId === currentUser?.uid) {
+      addToast({
+        title: "Not allowed",
+        description: "You cannot change your own role.",
+        color: "danger",
+      });
+
+      return;
+    }
+    if (
+      roleUpdateForm.newRole === "clinic-admin" &&
+      userData?.role !== "clinic-admin"
+    ) {
+      addToast({
+        title: "Not allowed",
+        description: "Only a clinic admin can grant the Clinic Admin role.",
+        color: "danger",
+      });
+
+      return;
+    }
 
     try {
       await userService.updateUserRole(
@@ -243,6 +266,15 @@ export default function StaffManagementPage() {
   // Handle user deactivation
   const handleDeactivateUser = async () => {
     if (!selectedUser) return;
+    if (selectedUser.id === currentUser?.uid) {
+      addToast({
+        title: "Not allowed",
+        description: "You cannot deactivate your own account.",
+        color: "danger",
+      });
+
+      return;
+    }
 
     try {
       await userService.deactivateUser(selectedUser.id);
@@ -445,11 +477,18 @@ export default function StaffManagementPage() {
                                 <IoEllipsisVerticalOutline />
                               </Button>
                             </DropdownTrigger>
-                            <DropdownMenu>
+                            <DropdownMenu
+                              disabledKeys={
+                                member.id === currentUser?.uid
+                                  ? ["edit-role", "deactivate"]
+                                  : []
+                              }
+                            >
                               <DropdownItem
                                 key="edit-role"
                                 startContent={<IoPencilOutline />}
                                 onPress={() => {
+                                  if (member.id === currentUser?.uid) return;
                                   setRoleUpdateForm({
                                     userId: member.id,
                                     newRole: member.role,
@@ -465,6 +504,7 @@ export default function StaffManagementPage() {
                                 color="danger"
                                 startContent={<IoTrashOutline />}
                                 onPress={() => {
+                                  if (member.id === currentUser?.uid) return;
                                   setSelectedUser(member);
                                   onDeleteOpen();
                                 }}
@@ -520,21 +560,6 @@ export default function StaffManagementPage() {
                 }
               />
 
-              <Input
-                isRequired
-                label="Password"
-                placeholder="Enter password (min 6 characters)"
-                startContent={<IoKeyOutline className="text-default-400" />}
-                type="password"
-                value={createForm.password}
-                onChange={(e) =>
-                  setCreateForm((prev) => ({
-                    ...prev,
-                    password: e.target.value,
-                  }))
-                }
-              />
-
               <Select
                 isRequired
                 label="Role"
@@ -553,8 +578,8 @@ export default function StaffManagementPage() {
 
               <div className="bg-blue-50 border border-blue-200 rounded-lg p-4">
                 <p className="text-sm text-blue-800">
-                  The staff member will be able to log in immediately with these
-                  credentials. They can change their password after logging in.
+                  No password is set here — the staff member will be emailed a
+                  link to set their own.
                 </p>
               </div>
             </div>

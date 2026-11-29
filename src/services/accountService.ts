@@ -183,11 +183,23 @@ export const accountService = {
 
   async getBillsByClinic(
     clinicId: string,
+    category?: AccountBill["category"],
   ): Promise<AccountBill[]> {
-    const q = query(
-      collection(db, BILLS_COLLECTION),
-      where("clinicId", "==", clinicId),
-    );
+    // account_bills is shared across appointments/pharmacy/pathology/
+    // HR/vendor bills — a caller that only ever cares about one category
+    // (e.g. HR only ever needs "salary") can filter server-side instead
+    // of pulling the clinic's entire cross-module bill history just to
+    // throw most of it away client-side.
+    const q = category
+      ? query(
+          collection(db, BILLS_COLLECTION),
+          where("clinicId", "==", clinicId),
+          where("category", "==", category),
+        )
+      : query(
+          collection(db, BILLS_COLLECTION),
+          where("clinicId", "==", clinicId),
+        );
 
     const querySnapshot = await getDocs(q);
     const bills = querySnapshot.docs.map((doc) => {

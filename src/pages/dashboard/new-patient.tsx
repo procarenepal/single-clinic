@@ -45,6 +45,7 @@ import { auditLogService } from "@/services/auditLogService";
 import { expertCommissionService } from "@/services/expertCommissionService";
 import { doctorCommissionService } from "@/services/doctorCommissionService";
 import { hrService } from "@/services/hrService";
+import { enquiryService } from "@/services/enquiryService";
 import { staffCommissionService } from "@/services/staffCommissionService";
 import { resolveTypePrice } from "@/services/core/visitChargeCore";
 
@@ -1543,6 +1544,25 @@ const NewPatientPage: React.FC = () => {
       // call here used to text every new walk-in with a mobile number
       // twice.
 
+      // If this registration came from an enquiry's "Register Patient"
+      // button, tie the two records together and flip the enquiry to
+      // converted — previously this was a bare navigate() with no link
+      // back and no status handoff, so the same lead could be "converted"
+      // repeatedly with no trace of which patient record it became.
+      const enquiryId = searchParams.get("enquiryId");
+
+      if (enquiryId) {
+        enquiryService
+          .updateEnquiry(
+            enquiryId,
+            { status: "converted", convertedPatientId: patientId },
+            clinicId || undefined,
+          )
+          .catch((err) =>
+            console.error("Failed to mark enquiry as converted:", err),
+          );
+      }
+
       const doctorName =
         doctors.find((d) => d.id === profile.doctor)?.name || "";
 
@@ -1628,6 +1648,23 @@ const NewPatientPage: React.FC = () => {
 
       // createPatient() already sends the welcome SMS itself — see the
       // identical note in savePatientOnly above.
+
+      // See the identical enquiry-conversion handoff in savePatientOnly
+      // above — this is the other of the two patient-creation paths this
+      // page has.
+      const enquiryId = searchParams.get("enquiryId");
+
+      if (enquiryId) {
+        enquiryService
+          .updateEnquiry(
+            enquiryId,
+            { status: "converted", convertedPatientId: patientId },
+            clinicId || undefined,
+          )
+          .catch((err) =>
+            console.error("Failed to mark enquiry as converted:", err),
+          );
+      }
 
       // Handle Referral Commissions (Polymorphic Multiple Referrals)
       if (appt.appointmentType) {

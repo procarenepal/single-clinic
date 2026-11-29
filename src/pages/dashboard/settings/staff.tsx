@@ -126,8 +126,14 @@ export default function StaffManagementPage() {
   // values the rest of the app already understands (RBAC, dashboards) — the
   // gap this page used to have wasn't that those roles didn't exist, it's
   // that there was no way to create one here at all.
+  // Clinic Admin is only offered to a caller who's already a clinic
+  // admin — without this, ANY role granted access to this page could
+  // create a brand-new clinic-wide admin account from "Add Staff
+  // Member," with no ceiling tied to their own privilege level.
   const availableRoles = [
-    { key: "clinic-admin", label: "Clinic Admin" },
+    ...(userData?.role === "clinic-admin"
+      ? [{ key: "clinic-admin", label: "Clinic Admin" }]
+      : []),
     { key: "staff", label: "Staff Member" },
     { key: "doctor", label: "Doctor" },
     { key: "expert", label: "Expert" },
@@ -189,6 +195,17 @@ export default function StaffManagementPage() {
       addToast({
         title: "Error",
         description: "Please fill in all required fields",
+        color: "danger",
+      });
+
+      return;
+    }
+    // Defense in depth behind availableRoles already not offering this
+    // option to a non-admin caller.
+    if (createForm.role === "clinic-admin" && userData?.role !== "clinic-admin") {
+      addToast({
+        title: "Not allowed",
+        description: "Only a clinic admin can create another Clinic Admin.",
         color: "danger",
       });
 
@@ -396,6 +413,31 @@ export default function StaffManagementPage() {
   // Handle role update
   const handleUpdateRole = async () => {
     if (!roleUpdateForm.userId || !roleUpdateForm.newRole) return;
+    // Defense in depth behind the UI-level guards above (hidden for
+    // self, and clinic-admin not offered unless the caller already is
+    // one) — never trust that the menu that triggered this was the only
+    // path here.
+    if (roleUpdateForm.userId === currentUser?.uid) {
+      addToast({
+        title: "Not allowed",
+        description: "You cannot change your own role.",
+        color: "danger",
+      });
+
+      return;
+    }
+    if (
+      roleUpdateForm.newRole === "clinic-admin" &&
+      userData?.role !== "clinic-admin"
+    ) {
+      addToast({
+        title: "Not allowed",
+        description: "Only a clinic admin can grant the Clinic Admin role.",
+        color: "danger",
+      });
+
+      return;
+    }
 
     try {
       await userService.updateUserRole(
@@ -426,6 +468,15 @@ export default function StaffManagementPage() {
   // Handle user deactivation
   const handleDeactivateUser = async () => {
     if (!selectedUser) return;
+    if (selectedUser.id === currentUser?.uid) {
+      addToast({
+        title: "Not allowed",
+        description: "You cannot deactivate your own account.",
+        color: "danger",
+      });
+
+      return;
+    }
 
     try {
       await userService.deactivateUser(selectedUser.id);
@@ -741,9 +792,13 @@ export default function StaffManagementPage() {
                                 of their clinical role with no clinical-
                                 profile reconciliation.
                               */}
+                              {/* Never shown for the signed-in user's own
+                                  row — otherwise a user could grant
+                                  themselves a higher role (self-promotion)
+                                  via their own Edit Role action. */}
                               {!CLINICAL_ROLES.includes(
                                 member.role as UserRole,
-                              ) ? (
+                              ) && member.id !== currentUser?.uid ? (
                                 <DropdownItem
                                   key="edit-role"
                                   startContent={<IoPencilOutline />}
@@ -758,7 +813,12 @@ export default function StaffManagementPage() {
                                   Edit Role
                                 </DropdownItem>
                               ) : null}
-                              {member.isActive ? (
+                              {/* Never shown for the signed-in user's own
+                                  row — deactivation revokes Auth access
+                                  immediately (setAuthAccountDisabled), so
+                                  self-deactivation would lock the admin
+                                  out of their own account mid-session. */}
+                              {member.isActive && member.id !== currentUser?.uid ? (
                                 <DropdownItem
                                   key="deactivate"
                                   className="text-danger"
@@ -771,7 +831,7 @@ export default function StaffManagementPage() {
                                 >
                                   Deactivate
                                 </DropdownItem>
-                              ) : (
+                              ) : member.isActive ? null : (
                                 <DropdownItem
                                   key="activate"
                                   className="text-success"

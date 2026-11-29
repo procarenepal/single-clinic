@@ -17,6 +17,7 @@ import {
   IoCreateOutline,
   IoCloseOutline,
   IoPersonAddOutline,
+  IoEyeOutline,
 } from "react-icons/io5";
 
 import { useAuthContext } from "@/context/AuthContext";
@@ -726,22 +727,37 @@ export default function EnquiriesPage() {
                             >
                               <IoTrashOutline className="w-4 h-4" />
                             </Button>
-                            <Button
-                              className="h-8 min-w-0 px-2"
-                              variant="light"
-                              title="Register Patient"
-                              onClick={() =>
-                                navigate(
-                                  `/dashboard/patients/new?name=${encodeURIComponent(
-                                    enquiry.fullName || "",
-                                  )}&mobile=${encodeURIComponent(
-                                    enquiry.phone || "",
-                                  )}`,
-                                )
-                              }
-                            >
-                              <IoPersonAddOutline className="w-4 h-4 text-success" />
-                            </Button>
+                            {enquiry.convertedPatientId ? (
+                              <Button
+                                className="h-8 min-w-0 px-2"
+                                title="Already registered — view patient"
+                                variant="light"
+                                onClick={() =>
+                                  navigate(
+                                    `/dashboard/patients/${enquiry.convertedPatientId}`,
+                                  )
+                                }
+                              >
+                                <IoEyeOutline className="w-4 h-4 text-success" />
+                              </Button>
+                            ) : (
+                              <Button
+                                className="h-8 min-w-0 px-2"
+                                title="Register Patient"
+                                variant="light"
+                                onClick={() =>
+                                  navigate(
+                                    `/dashboard/patients/new?name=${encodeURIComponent(
+                                      enquiry.fullName || "",
+                                    )}&mobile=${encodeURIComponent(
+                                      enquiry.phone || "",
+                                    )}&enquiryId=${encodeURIComponent(enquiry.id)}`,
+                                  )
+                                }
+                              >
+                                <IoPersonAddOutline className="w-4 h-4 text-success" />
+                              </Button>
+                            )}
                           </div>
                           <div className="flex items-center gap-2">
                             <select

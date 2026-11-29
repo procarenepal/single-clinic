@@ -1560,6 +1560,11 @@ export interface Enquiry {
   createdBy: string;
   assignedTo?: string;
   isDeleted?: boolean;
+  /** Set once "Register Patient" successfully creates a patient from this
+   * enquiry — ties the two records together and lets the UI distinguish
+   * "already converted" from "never converted" instead of relying on
+   * status alone (which staff could otherwise forget to flip). */
+  convertedPatientId?: string;
   createdAt: Date;
   updatedAt: Date;
 }

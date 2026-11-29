@@ -492,8 +492,19 @@ export default function FollowupModal({
                       onInputChange={(val) => handleChange("patientName", val)}
                       onSelectionChange={async (key) => {
                         if (!key) {
+                          // Deliberately NOT clearing patientName here —
+                          // @react-stately/combobox's commitCustomValue
+                          // fires this same onSelectionChange(null) when
+                          // a user edits an already-selected patient's
+                          // name (e.g. fixing a typo) and then blurs,
+                          // without picking a new item from the dropdown.
+                          // onInputChange already keeps patientName in
+                          // sync with whatever's actually in the box —
+                          // wiping it here discarded that edit (and could
+                          // fall through to saving as an unlinked
+                          // walk-in record) every time this fired for
+                          // that reason instead of an explicit clear.
                           handleChange("patientId", "");
-                          handleChange("patientName", "");
                           setPatientHistory(null);
 
                           return;

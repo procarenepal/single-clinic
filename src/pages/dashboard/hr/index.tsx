@@ -690,19 +690,26 @@ export default function HRPage() {
   const loadData = async () => {
     setLoading(true);
     try {
-      const fiveYearsAgo = new Date();
+      // 2 years, not 5 — still comfortably covers any realistic
+      // "look up an old attendance record" or payroll-correction need,
+      // while mounting this page no longer means downloading years more
+      // of per-day attendance than that.
+      const twoYearsAgo = new Date();
 
-      fiveYearsAgo.setFullYear(fiveYearsAgo.getFullYear() - 5);
+      twoYearsAgo.setFullYear(twoYearsAgo.getFullYear() - 2);
 
       const [staffData, attendanceData, billsData, typesData] =
         await Promise.all([
           hrService.getStaffByClinic(clinicId!),
           hrService.getAttendanceByRange(
             clinicId!,
-            startOfDay(fiveYearsAgo),
+            startOfDay(twoYearsAgo),
             new Date(),
           ),
-          accountService.getBillsByClinic(clinicId!),
+          // "salary" only — account_bills is shared with
+          // appointments/pharmacy/pathology/vendor bills, none of which
+          // HR has any use for.
+          accountService.getBillsByClinic(clinicId!, "salary"),
           leaveTypeService.getLeaveTypes(clinicId!),
         ]);
 
@@ -1329,7 +1336,10 @@ export default function HRPage() {
     if (saving) return;
     setSaving(true);
     try {
-      const freshBills = await accountService.getBillsByClinic(clinicId!);
+      const freshBills = await accountService.getBillsByClinic(
+        clinicId!,
+        "salary",
+      );
       const baseExpected =
         (selectedStaff.salary || 0) * (payrollForm.selectedMonths.length || 1);
       const previouslyPaid = getPreviouslyPaid(
