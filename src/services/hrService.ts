@@ -85,6 +85,17 @@ export const hrService = {
 
     if (clinicId) {
       cacheService.invalidateClinicList(STAFF_CACHE_ENTITY, clinicId);
+
+      const { auditLogService } = await import("./auditLogService");
+
+      auditLogService
+        .logEvent("staff_created", clinicId, {
+          staffId: docRef.id,
+          name: staff.name,
+          role: staff.role,
+          salary: staff.salary,
+        })
+        .catch((err) => console.error("Failed to log staff creation:", err));
     }
 
     return docRef.id;
@@ -105,6 +116,22 @@ export const hrService = {
 
     if (clinicId) {
       cacheService.invalidateClinicList(STAFF_CACHE_ENTITY, clinicId);
+
+      // Covers exactly the sensitive-action list the audit flagged as
+      // unlogged: who edited a staff member's salary, role, or status
+      // (incl. setting it to "resigned"), and when — previously nothing
+      // recorded this anywhere.
+      const { auditLogService } = await import("./auditLogService");
+
+      auditLogService
+        .logEvent("staff_updated", clinicId, {
+          staffId: id,
+          changes: Object.keys(staff),
+          role: staff.role,
+          status: staff.status,
+          salary: staff.salary,
+        })
+        .catch((err) => console.error("Failed to log staff update:", err));
     }
   },
 

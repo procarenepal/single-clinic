@@ -9,7 +9,7 @@
  * switches. Saved as the `frontOffice` block on the clinic's billing
  * settings; defaults apply wherever a field is unset.
  */
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   IoArrowBackOutline,
   IoAddOutline,
@@ -112,6 +112,15 @@ export default function FrontOfficeSettingsPage() {
   );
   const [newRoom, setNewRoom] = useState("");
   const [newRoomExclusive, setNewRoomExclusive] = useState(true);
+  // What settleV2/intakeV2 were when this page loaded — flipping either
+  // takes effect for every front-desk click clinic-wide the instant Save
+  // is clicked (a long-lived page like front-office-desk picks it up
+  // live), with no staged rollout and no way to test with one user
+  // first. Used to warn before committing a change here, not to block it.
+  const loadedRolloutFlagsRef = useRef<{
+    settleV2: boolean;
+    intakeV2: boolean;
+  } | null>(null);
 
   useEffect(() => {
     if (!clinicId) return;
@@ -132,6 +141,10 @@ export default function FrontOfficeSettingsPage() {
             ? stored
             : { ...stored, rooms: DEFAULT_ROOMS },
         );
+        loadedRolloutFlagsRef.current = {
+          settleV2: stored.settleV2,
+          intakeV2: stored.intakeV2,
+        };
       } catch (error) {
         console.error("Error loading front office settings:", error);
         addToast({
@@ -187,11 +200,22 @@ export default function FrontOfficeSettingsPage() {
     setNewRoom("");
   };
 
-  const removeRoom = (id: string) =>
+  const removeRoom = (id: string) => {
+    // Rooms are referenced by id from doctor/expert defaultRoomId — deleting
+    // one here leaves any doctor/expert pointed at it with a dangling,
+    // now-meaningless id, with no warning anywhere else in the app.
+    if (
+      !window.confirm(
+        "Remove this room? Any doctor or expert whose default room is set to this one will keep a reference to a room that no longer exists.",
+      )
+    )
+      return;
+
     setForm((prev) => ({
       ...prev,
       rooms: prev.rooms.filter((r) => r.id !== id),
     }));
+  };
 
   const handleSave = async () => {
     if (!clinicId) return;
@@ -205,6 +229,21 @@ export default function FrontOfficeSettingsPage() {
 
       return;
     }
+
+    const loadedFlags = loadedRolloutFlagsRef.current;
+    const rolloutFlagsChanged =
+      !!loadedFlags &&
+      (loadedFlags.settleV2 !== form.settleV2 ||
+        loadedFlags.intakeV2 !== form.intakeV2);
+
+    if (rolloutFlagsChanged) {
+      const confirmed = window.confirm(
+        "You're changing a Rollout Preview toggle (New settle sheet / New intake sheet). This takes effect for every front-desk click clinic-wide the instant you save — including mid-shift. Continue?",
+      );
+
+      if (!confirmed) return;
+    }
+
     try {
       setSaving(true);
       await appointmentBillingService.updateFrontOfficeSettings(
@@ -212,6 +251,10 @@ export default function FrontOfficeSettingsPage() {
         form,
         currentUser?.uid || "system",
       );
+      loadedRolloutFlagsRef.current = {
+        settleV2: form.settleV2,
+        intakeV2: form.intakeV2,
+      };
       addToast({
         title: "Saved",
         description: "Front office settings updated.",

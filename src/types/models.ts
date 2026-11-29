@@ -2416,7 +2416,12 @@ export interface AuditLog {
   | "account_bill_corrected"
   | "account_bill_payment_recorded"
   | "vendor_created"
-  | "vendor_updated";
+  | "vendor_updated"
+  | "staff_created"
+  | "staff_updated"
+  | "leave_approved"
+  | "leave_rejected"
+  | "leave_cancelled";
   performedBy: string; // User ID who performed the action
   performedByEmail?: string; // User email for display
   performedByName?: string; // User name for display

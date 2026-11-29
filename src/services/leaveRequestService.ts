@@ -222,6 +222,18 @@ export const leaveRequestService = {
         updatedAt: serverTimestamp(),
       });
     });
+
+    const { auditLogService } = await import("./auditLogService");
+
+    auditLogService
+      .logEvent("leave_approved", leave.clinicId, {
+        leaveId,
+        staffId: leave.staffId,
+        staffName: leave.staffName,
+        totalDays: leave.totalDays,
+        reviewedBy: reviewerId,
+      })
+      .catch((err) => console.error("Failed to log leave approval:", err));
   },
 
   /**
@@ -339,6 +351,17 @@ export const leaveRequestService = {
         updatedAt: serverTimestamp(),
       });
     });
+
+    const { auditLogService } = await import("./auditLogService");
+
+    auditLogService
+      .logEvent("leave_rejected", leave.clinicId, {
+        leaveId,
+        staffId: leave.staffId,
+        staffName: leave.staffName,
+        reviewedBy: reviewerId,
+      })
+      .catch((err) => console.error("Failed to log leave rejection:", err));
   },
 
   async cancelLeave(leaveId: string): Promise<void> {
@@ -400,6 +423,16 @@ export const leaveRequestService = {
         updatedAt: serverTimestamp(),
       });
     });
+
+    const { auditLogService } = await import("./auditLogService");
+
+    auditLogService
+      .logEvent("leave_cancelled", leave.clinicId, {
+        leaveId,
+        staffId: leave.staffId,
+        staffName: leave.staffName,
+      })
+      .catch((err) => console.error("Failed to log leave cancellation:", err));
   },
 
   // ─── Leave Balances ────────────────────────────────────────────────────────

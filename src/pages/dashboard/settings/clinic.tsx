@@ -222,6 +222,17 @@ export default function ClinicSettingsPage() {
   });
   const [logoPreview, setLogoPreview] = useState<string | null>(null);
   const [isUploadingLogo, setIsUploadingLogo] = useState(false);
+  // undefined = no pending logo change (whatever's already saved stays as
+  // is); "" = pending removal; a URL = a pending new upload. Previously
+  // a new logo (or its removal) was written to Firestore and broadcast
+  // clinic-wide the INSTANT it was picked/confirmed, bypassing the whole
+  // edit-session lifecycle — Cancel had nothing to revert because the
+  // change had already permanently happened before the user ever decided
+  // whether to save or discard. Now it's staged here and only committed
+  // by handleSave, exactly like every other field on this form.
+  const [pendingLogoUrl, setPendingLogoUrl] = useState<string | undefined>(
+    undefined,
+  );
 
   // Debounced validation
   const debounceTimer = useState<NodeJS.Timeout | null>(null);
@@ -503,6 +514,15 @@ export default function ClinicSettingsPage() {
 
     // Validate form
     if (!validateForm()) {
+      // validateForm already computed an error for every invalid field,
+      // but each field's inline error only renders once touchedFields has
+      // it — a field the user never clicked into (e.g. address, state,
+      // zipCode, country: all required, none in the Save button's own
+      // 4-field enabled-check) blocked the save with this one generic
+      // toast and NO visible indicator of which field was the problem.
+      setTouchedFields(
+        new Set(Object.keys(formData) as Array<keyof FormData>),
+      );
       addToast({
         title: "Validation Error",
         description: "Please fix the errors before saving",
@@ -518,9 +538,9 @@ export default function ClinicSettingsPage() {
         formData[key as keyof FormData] !==
         originalFormData[key as keyof FormData],
     );
+    const hasPendingLogoChange = pendingLogoUrl !== undefined;
 
-    if (!hasChanges && !isUploadingLogo) {
-      // Only check data if no recent upload
+    if (!hasChanges && !hasPendingLogoChange) {
       addToast({
         title: "No Changes",
         description: "No changes detected to save",
@@ -551,6 +571,7 @@ export default function ClinicSettingsPage() {
         irdApiUrl: formData.irdApiUrl.trim(),
         irdApiUsername: formData.irdApiUsername.trim(),
         irdApiPassword: formData.irdApiPassword.trim(),
+        ...(hasPendingLogoChange ? { logo: pendingLogoUrl } : {}),
       };
 
       await retryOperation(() =>
@@ -561,19 +582,28 @@ export default function ClinicSettingsPage() {
       // that's the actual source IrdCbmsService reads from server-side now.
       // Best-effort: the Firestore save above is the primary record for this
       // form: don't block/fail the whole save if the Java backend is offline.
+      // Retried like the Firestore save above — this push matters just as
+      // much (arguably more, since it's what real IRD filing actually
+      // reads), so a single transient failure shouldn't be the difference
+      // between it syncing or not.
+      let irdSyncFailed = false;
+
       try {
         const { billingApi } = await import("@/services/api/billingApi");
 
-        await billingApi.saveClinicIrdConfig({
-          sellerPan: formData.panNumber.trim(),
-          irdEnvironment: formData.irdEnvironment,
-          irdApiUrl: formData.irdApiUrl.trim(),
-          irdApiUsername: formData.irdApiUsername.trim(),
-          irdApiPassword: formData.irdApiPassword.trim() || undefined,
-          enabled: formData.irdEnabled,
-        });
+        await retryOperation(() =>
+          billingApi.saveClinicIrdConfig({
+            sellerPan: formData.panNumber.trim(),
+            irdEnvironment: formData.irdEnvironment,
+            irdApiUrl: formData.irdApiUrl.trim(),
+            irdApiUsername: formData.irdApiUsername.trim(),
+            irdApiPassword: formData.irdApiPassword.trim() || undefined,
+            enabled: formData.irdEnabled,
+          }),
+        );
       } catch (syncErr) {
         console.warn("Failed to sync IRD config to Java backend:", syncErr);
+        irdSyncFailed = true;
         addToast({
           title: "IRD config partially saved",
           description:
@@ -601,12 +631,18 @@ export default function ClinicSettingsPage() {
       );
 
       setOriginalFormData(formData);
+      setPendingLogoUrl(undefined);
 
-      addToast({
-        title: "Success",
-        description: "Clinic information updated successfully",
-        color: "success",
-      });
+      // Don't follow the IRD-sync warning toast above with a contradicting
+      // unconditional "Success" — the admin would see two toasts implying
+      // opposite things, with the misleading one landing last.
+      if (!irdSyncFailed) {
+        addToast({
+          title: "Success",
+          description: "Clinic information updated successfully",
+          color: "success",
+        });
+      }
 
       // Notify other components (Header) to refresh branding
       window.dispatchEvent(new CustomEvent("clinic-branding-updated"));
@@ -634,7 +670,7 @@ export default function ClinicSettingsPage() {
     originalFormData,
     validateForm,
     onClose,
-    isUploadingLogo,
+    pendingLogoUrl,
   ]);
 
   // Handle Logo Upload
@@ -645,24 +681,19 @@ export default function ClinicSettingsPage() {
 
     setIsUploadingLogo(true);
     try {
-      // 1. Upload to Firebase
+      // Upload to Firebase Storage and preview it, but don't write it to
+      // the clinic doc or broadcast it yet — that happens on Save, so
+      // Cancel can still discard it.
       const result = await uploadFileToFirebase(file, "clinic-logos");
 
-      // 2. Update Clinic Record in Firestore
-      await clinicService.updateClinic(clinicId, { logo: result.url });
-
-      // 3. Update Local State
+      setPendingLogoUrl(result.url);
       setLogoPreview(result.url);
-      setClinic((prev) => (prev ? { ...prev, logo: result.url } : null));
 
       addToast({
-        title: "Logo updated",
-        description: "Your clinic logo has been refreshed.",
+        title: "Logo ready",
+        description: "Click Save to apply your new clinic logo.",
         color: "success",
       });
-
-      // Notify other components (Header) to refresh branding immediately
-      window.dispatchEvent(new CustomEvent("clinic-branding-updated"));
     } catch (error) {
       console.error("Logo upload failed:", error);
       addToast({
@@ -676,49 +707,32 @@ export default function ClinicSettingsPage() {
   };
 
   // Handle Logo Removal
-  const handleRemoveLogo = async () => {
+  const handleRemoveLogo = () => {
     if (
       !clinicId ||
       !window.confirm("Are you sure you want to remove the clinic logo?")
     )
       return;
 
-    setLoadingStates((prev) => ({ ...prev, saving: true }));
-    try {
-      // 1. Update Clinic Record in Firestore (set logo to empty)
-      await clinicService.updateClinic(clinicId, { logo: "" });
-
-      // 2. Update Local State
-      setLogoPreview(null);
-      setClinic((prev) => (prev ? { ...prev, logo: "" } : null));
-
-      addToast({
-        title: "Logo removed",
-        description: "Your clinic branding has been reset to default.",
-        color: "success",
-      });
-
-      // Notify header
-      window.dispatchEvent(new CustomEvent("clinic-branding-updated"));
-    } catch (error) {
-      console.error("Logo removal failed:", error);
-      addToast({
-        title: "Error",
-        description: "Could not remove the logo. Please try again.",
-        color: "danger",
-      });
-    } finally {
-      setLoadingStates((prev) => ({ ...prev, saving: false }));
-    }
+    // Staged, not committed — matches handleLogoUpload; actually clearing
+    // the clinic's logo happens on Save, so Cancel can still back out.
+    setPendingLogoUrl("");
+    setLogoPreview(null);
+    addToast({
+      title: "Logo marked for removal",
+      description: "Click Save to apply.",
+      color: "warning",
+    });
   };
 
   // Handle modal close with unsaved changes warning
   const handleModalClose = useCallback(() => {
-    const hasUnsavedChanges = Object.keys(formData).some(
-      (key) =>
-        formData[key as keyof FormData] !==
-        originalFormData[key as keyof FormData],
-    );
+    const hasUnsavedChanges =
+      Object.keys(formData).some(
+        (key) =>
+          formData[key as keyof FormData] !==
+          originalFormData[key as keyof FormData],
+      ) || pendingLogoUrl !== undefined;
 
     if (hasUnsavedChanges) {
       if (
@@ -726,16 +740,19 @@ export default function ClinicSettingsPage() {
           "You have unsaved changes. Are you sure you want to close?",
         )
       ) {
-        // Reset form data
+        // Reset form data, including any staged (not yet saved) logo
+        // upload/removal — back to whatever's actually committed.
         setFormData(originalFormData);
         setValidationErrors({});
         setTouchedFields(new Set());
+        setPendingLogoUrl(undefined);
+        setLogoPreview(clinic?.logo || null);
         onClose();
       }
     } else {
       onClose();
     }
-  }, [formData, originalFormData, onClose]);
+  }, [formData, originalFormData, onClose, pendingLogoUrl, clinic]);
 
   // Memoized clinic type name lookup
   const getClinicTypeName = useMemo(() => {
