@@ -12,7 +12,7 @@ import {
   assertFails,
 } from "@firebase/rules-unit-testing";
 import {
-  doc, getDoc, setDoc, updateDoc, deleteDoc, writeBatch, increment, Timestamp,
+  doc, getDoc, setDoc, updateDoc, deleteDoc, writeBatch, increment, Timestamp, runTransaction,
 } from "firebase/firestore";
 
 const env = await initializeTestEnvironment({
@@ -622,6 +622,84 @@ await t("publicClinicProfile: an unauthenticated caller cannot write it", () =>
   assertFails(setDoc(doc(unauth(), "publicClinicProfile", "default"), publicProfile())));
 await t("publicClinicProfile: staff of a DIFFERENT clinic cannot write this one", () =>
   assertFails(setDoc(doc(as(OTHER), "publicClinicProfile", "default"), publicProfile())));
+
+// ── appointmentSlotLocks ─────────────────────────────────────────────────────
+// createAppointment's conflict-check transaction reads this doc for EVERY
+// new booking, and for a brand-new clinician+date+exact-time combo (the
+// normal case — this is exactly what's happening on every single walk-in
+// check-in) the lock does NOT exist yet. If the read rule throws instead of
+// cleanly denying/allowing for a nonexistent document, this transaction —
+// and therefore the whole check-in — fails even for an otherwise fully
+// authorized write.
+await t("slotLocks: reading a lock that does not exist yet does not throw (staff)", () =>
+  assertSucceeds(getDoc(doc(as(STAFF), "appointmentSlotLocks", "default_d_2026-12-01_09_00"))));
+await t("slotLocks: reading a lock that does not exist yet does not throw (clinic-admin)", () =>
+  assertSucceeds(getDoc(doc(as(ADMIN), "appointmentSlotLocks", "default_d_2026-12-01_09_00"))));
+await t("slotLocks: staff can create one for their own clinic", () =>
+  assertSucceeds(setDoc(doc(as(STAFF), "appointmentSlotLocks", "default_d_2026-12-01_09_00"), {
+    clinicId: "default", appointmentId: "a1",
+  })));
+await t("slotLocks: cannot create one for another clinic", () =>
+  assertFails(setDoc(doc(as(STAFF), "appointmentSlotLocks", "other_d_2026-12-01_09_00"), {
+    clinicId: "other", appointmentId: "a1",
+  })));
+await t("slotLocks: a member of another clinic cannot read one of this clinic's existing locks", async () => {
+  await env.withSecurityRulesDisabled((c) =>
+    setDoc(doc(c.firestore(), "appointmentSlotLocks", "default_d_2026-12-01_09_00"), { clinicId: "default", appointmentId: "a1" }));
+  await assertFails(getDoc(doc(as(OTHER), "appointmentSlotLocks", "default_d_2026-12-01_09_00")));
+});
+await t("slotLocks: existing lock can be read and re-claimed by the owning clinic", async () => {
+  await env.withSecurityRulesDisabled((c) =>
+    setDoc(doc(c.firestore(), "appointmentSlotLocks", "default_d_2026-12-01_09_00"), { clinicId: "default", appointmentId: "a1" }));
+  await assertSucceeds(getDoc(doc(as(STAFF), "appointmentSlotLocks", "default_d_2026-12-01_09_00")));
+  await assertSucceeds(updateDoc(doc(as(STAFF), "appointmentSlotLocks", "default_d_2026-12-01_09_00"), { appointmentId: "a2" }));
+});
+
+// ── Full createAppointment transaction, exactly as appointmentService.ts
+//    does it (read lock -> set appointment -> set lock, one transaction) —
+//    and the full Quick Intake sequence (create appt, then write a
+//    visit-level discount), run as the ACTUAL clinic-admin account to
+//    rule in/out each step individually for that specific role.
+async function createAppointmentLikeTheApp(db, apptId, lockId, apptData) {
+  return runTransaction(db, async (tx) => {
+    const lockRef = doc(db, "appointmentSlotLocks", lockId);
+    const apptRef = doc(db, "appointments", apptId);
+    const lockSnap = await tx.get(lockRef);
+
+    if (lockSnap.exists()) {
+      const lockedApptSnap = await tx.get(doc(db, "appointments", lockSnap.data().appointmentId));
+      const status = lockedApptSnap.exists() ? lockedApptSnap.data().status : undefined;
+
+      if (lockedApptSnap.exists() && status !== "cancelled" && status !== "no-show") {
+        throw new Error("slot taken");
+      }
+    }
+    tx.set(apptRef, apptData);
+    tx.set(lockRef, { appointmentId: apptId, clinicId: apptData.clinicId, clinicianId: "d", clinicianField: "doctorId", updatedAt: now() });
+  });
+}
+const newAppt = (over) => ({
+  clinicId: "default", patientId: "p1", doctorId: "d", appointmentTypeId: "t1",
+  status: "confirmed", createdBy: ADMIN, createdAt: now(), updatedAt: now(), ...over,
+});
+await t("full flow: clinic-admin creates an appointment via the real slot-lock transaction", () =>
+  assertSucceeds(createAppointmentLikeTheApp(as(ADMIN), "newAppt1", "default_d_2026-12-02_09_00", newAppt())));
+await t("full flow: clinic-admin creates appt via transaction THEN writes a visit discount on it", async () => {
+  await assertSucceeds(createAppointmentLikeTheApp(as(ADMIN), "newAppt2", "default_d_2026-12-02_10_00", newAppt()));
+  await assertSucceeds(updateDoc(doc(as(ADMIN), "appointments", "newAppt2"), {
+    pendingVisitDiscountType: "percent", pendingVisitDiscountValue: 12, pendingVisitDiscountReason: null,
+    pendingVisitDiscountHistory: [{ type: "percent", value: 12, by: ADMIN, at: now() }],
+  }));
+});
+await t("full flow: SAME as above but createdBy accidentally blank (currentUser race) — does admin still pass?", () =>
+  assertSucceeds(createAppointmentLikeTheApp(as(ADMIN), "newAppt3", "default_d_2026-12-02_11_00", newAppt({ createdBy: "" }))));
+await t("appointmentBillingSettings missing entirely for this clinic — does the discount write still resolve for admin?", async () => {
+  await env.withSecurityRulesDisabled((c) => deleteDoc(doc(c.firestore(), "appointmentBillingSettings", "default")));
+  await assertSucceeds(createAppointmentLikeTheApp(as(ADMIN), "newAppt4", "default_d_2026-12-02_12_00", newAppt()));
+  await assertSucceeds(updateDoc(doc(as(ADMIN), "appointments", "newAppt4"), {
+    pendingVisitDiscountType: "percent", pendingVisitDiscountValue: 12,
+  }));
+});
 
 await env.cleanup();
 const failed = results.filter((r) => r[0] === "FAIL");

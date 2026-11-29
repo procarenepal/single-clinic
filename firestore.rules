@@ -445,10 +445,16 @@ match /supplier_payments/{paymentId} {
   // matching ledger credit was silently rejected.
   function canManageSupplierLedger(clinicId) {
     let settingsPath = /databases/$(database)/documents/pharmacySettings/$(clinicId);
-    return get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'clinic-admin' ||
+    let userPath = /databases/$(database)/documents/users/$(request.auth.uid);
+    // exists() guard on userPath added — get() on a path that doesn't
+    // resolve throws inside rule evaluation (denying the whole rule, not
+    // just this clause), the same missing-guard bug found and fixed in
+    // visitDiscountChangeIsAuthorized on /appointments.
+    return (exists(userPath) && get(userPath).data.role == 'clinic-admin') ||
       (exists(settingsPath) &&
        'manageSupplierLedgerRoles' in get(settingsPath).data &&
-       get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role in get(settingsPath).data.manageSupplierLedgerRoles);
+       exists(userPath) &&
+       get(userPath).data.role in get(settingsPath).data.manageSupplierLedgerRoles);
   }
 
   allow read: if isAuthenticated() &&
@@ -849,10 +855,16 @@ match /supplier_ledger_entries/{docId} {
   // settings doc or field is missing.
   function canManageSupplierLedger(clinicId) {
     let settingsPath = /databases/$(database)/documents/pharmacySettings/$(clinicId);
-    return get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'clinic-admin' ||
+    let userPath = /databases/$(database)/documents/users/$(request.auth.uid);
+    // exists() guard on userPath added — get() on a path that doesn't
+    // resolve throws inside rule evaluation (denying the whole rule, not
+    // just this clause), the same missing-guard bug found and fixed in
+    // visitDiscountChangeIsAuthorized on /appointments.
+    return (exists(userPath) && get(userPath).data.role == 'clinic-admin') ||
       (exists(settingsPath) &&
        'manageSupplierLedgerRoles' in get(settingsPath).data &&
-       get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role in get(settingsPath).data.manageSupplierLedgerRoles);
+       exists(userPath) &&
+       get(userPath).data.role in get(settingsPath).data.manageSupplierLedgerRoles);
   }
 
   allow read: if isAuthenticated() &&
@@ -1637,9 +1649,16 @@ match /appointments/{appointmentId} {
                'pendingVisitDiscountReason', 'pendingVisitDiscountHistory']);
   }
   function visitDiscountChangeIsAuthorized(clinicId) {
+    // exists() guard added: every other admin/role check in this file
+    // (isSuperAdmin, isClinicAdminForClinic, etc.) checks exists() before
+    // get() — this was the one exception. get() on a path that doesn't
+    // resolve THROWS inside rule evaluation, and that failure denies the
+    // whole rule rather than just this clause evaluating false — a
+    // confirmed real failure mode for a discount write, not hypothetical.
     return visitDiscountFieldsUntouched()
         || isSuperAdmin()
-        || get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role in visitDiscountRoles(clinicId);
+        || (exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+            get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role in visitDiscountRoles(clinicId));
   }
 
   // Allow clinic users to update their own clinic's appointments
@@ -1693,9 +1712,20 @@ match /appointmentSlotLocks/{lockId} {
            get(/databases/$(database)/documents/users/$(request.auth.uid)).data.clinicId == clinicId;
   }
 
+  // `|| resource == null` is required, not cosmetic — createAppointment's
+  // slot-lock transaction reads this doc for EVERY new booking, and a lock
+  // almost never already exists yet (a given clinician+date+exact-time
+  // combo is normally brand new). Without this fallback, accessing
+  // resource.data on a nonexistent document throws during rule
+  // evaluation, which denies the whole read — breaking the transaction
+  // (and therefore the entire check-in, patient/appointment/discount/SMS
+  // notwithstanding) for the single most common case: the first booking
+  // into any given slot. Matches the same established pattern already
+  // used on /appointments' own read rule.
   allow read: if isAuthenticated() &&
-              (isSuperAdmin() ||
-               (resource.data.clinicId != null && belongsToClinic(resource.data.clinicId)));
+              ((isSuperAdmin() ||
+                (resource.data.clinicId != null && belongsToClinic(resource.data.clinicId))) ||
+               resource == null);
 
   allow create: if isAuthenticated() &&
                 (isSuperAdmin() ||
@@ -2634,10 +2664,15 @@ match /stockTransactions/{transactionId} {
   // back to clinic-admin-only below — fails closed, never open.
   function canWriteOffStock(clinicId) {
     let settingsPath = /databases/$(database)/documents/pharmacySettings/$(clinicId);
-    return get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'clinic-admin' ||
+    let userPath = /databases/$(database)/documents/users/$(request.auth.uid);
+    // exists() guard on userPath added — same missing-guard bug found and
+    // fixed in visitDiscountChangeIsAuthorized on /appointments and
+    // canManageSupplierLedger above.
+    return (exists(userPath) && get(userPath).data.role == 'clinic-admin') ||
       (exists(settingsPath) &&
        'writeOffStockRoles' in get(settingsPath).data &&
-       get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role in get(settingsPath).data.writeOffStockRoles);
+       exists(userPath) &&
+       get(userPath).data.role in get(settingsPath).data.writeOffStockRoles);
   }
 
   // Allow clinic users to read their own clinic's stock transactions
