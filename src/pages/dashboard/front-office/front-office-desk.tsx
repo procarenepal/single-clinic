@@ -5266,10 +5266,25 @@ export default function FrontOfficeDesk() {
         });
       }
 
-      // Fetch fresh patient list so local names resolve immediately
-      const updatedPatients = await patientService.getPatients(clinicId);
+      // Fetch fresh patient list so local names resolve immediately. This
+      // is a best-effort convenience refresh — by this point the patient,
+      // appointment, billing and check-in SMS have ALL already succeeded.
+      // Previously a failure here (ungaurded) was indistinguishable from
+      // the whole check-in failing: it threw into the outer catch, which
+      // reported "Registration Failed" and left the modal open/form
+      // un-reset despite the real work already being done — a staff
+      // member seeing that error had every reason to retry, which would
+      // have created a duplicate patient, appointment and bill.
+      try {
+        const updatedPatients = await patientService.getPatients(clinicId);
 
-      setPatients(updatedPatients);
+        setPatients(updatedPatients);
+      } catch (refreshErr) {
+        console.error(
+          "Error refreshing patient list after check-in:",
+          refreshErr,
+        );
+      }
 
       // Reset and close
       setIsQuickIntakeOpen(false);
