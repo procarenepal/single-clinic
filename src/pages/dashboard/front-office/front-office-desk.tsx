@@ -5051,28 +5051,51 @@ export default function FrontOfficeDesk() {
             reason,
           );
 
-          await appointmentService.updateAppointment(newApptId, {
-            pendingVisitDiscountType: quickIntakeForm.discountType,
-            pendingVisitDiscountValue: quickIntakeForm.discountValue,
-            pendingVisitDiscountReason: reason || null,
-            ...(entry ? { pendingVisitDiscountHistory: [entry] } : {}),
-          } as any);
+          // The appointment itself already exists at this point — same
+          // reasoning as appendCheckInLines below: a failure writing the
+          // discount (e.g. a Firestore rules rejection — pendingVisitDiscount*
+          // writes are gated by the clinic's configured discountRoles) must
+          // not be reported as the WHOLE check-in failing. Previously this
+          // was unguarded: it threw straight into the outer catch, which
+          // left a real success looking like "Registration Failed" (modal
+          // stuck open, form not reset) — and worse than just confusing,
+          // the patient would have been quoted a discount that silently
+          // never got applied, so Settle would charge them full price.
           try {
-            await auditLogService.logDiscountTaxChange({
-              performedBy: currentUser?.uid || "system",
-              performedByName: userData?.displayName,
-              clinicId: clinicId || "standalone",
-              branchId: branchId || clinicId || "standalone",
-              billingId: newApptId,
-              source: "intake",
-              after: {
-                discountType: quickIntakeForm.discountType,
-                discountValue: quickIntakeForm.discountValue,
-                reason,
-              },
+            await appointmentService.updateAppointment(newApptId, {
+              pendingVisitDiscountType: quickIntakeForm.discountType,
+              pendingVisitDiscountValue: quickIntakeForm.discountValue,
+              pendingVisitDiscountReason: reason || null,
+              ...(entry ? { pendingVisitDiscountHistory: [entry] } : {}),
+            } as any);
+            try {
+              await auditLogService.logDiscountTaxChange({
+                performedBy: currentUser?.uid || "system",
+                performedByName: userData?.displayName,
+                clinicId: clinicId || "standalone",
+                branchId: branchId || clinicId || "standalone",
+                billingId: newApptId,
+                source: "intake",
+                after: {
+                  discountType: quickIntakeForm.discountType,
+                  discountValue: quickIntakeForm.discountValue,
+                  reason,
+                },
+              });
+            } catch (auditErr) {
+              console.error("Error logging intake discount audit event:", auditErr);
+            }
+          } catch (discountErr: any) {
+            console.error(
+              "Error applying intake discount:",
+              discountErr,
+            );
+            addToast({
+              title: "Patient checked in, but discount NOT applied",
+              description: `${discountErr?.message || "The discount could not be recorded on the visit."} The patient was quoted a discount — apply it from the queue before Settle, or confirm the full price with them.`,
+              color: "danger",
+              duration: 15000,
             });
-          } catch (auditErr) {
-            console.error("Error logging intake discount audit event:", auditErr);
           }
         }
 
@@ -5113,7 +5136,25 @@ export default function FrontOfficeDesk() {
             "",
           );
 
-          await patientPackageService.startSession(patientPkgId, newApptId);
+          // Same reasoning as the discount write above and
+          // appendCheckInLines below — the appointment already exists, so
+          // a failure here (e.g. the package has no sessions left, or a
+          // permissions rejection) must surface as a specific, actionable
+          // warning instead of masquerading as the whole check-in failing.
+          try {
+            await patientPackageService.startSession(patientPkgId, newApptId);
+          } catch (sessionErr: any) {
+            console.error(
+              "Error marking package session as started:",
+              sessionErr,
+            );
+            addToast({
+              title: "Patient checked in, but session not deducted",
+              description: `${sessionErr?.message || "Could not mark a session as used on this package."} Check the patient's package balance before Settle.`,
+              color: "danger",
+              duration: 15000,
+            });
+          }
         }
 
         // Every clinician row's service goes on this one visit through the
