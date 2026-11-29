@@ -240,6 +240,41 @@ export default function EditPrescriptionPage() {
   const { prescriptionId } = useParams<{ prescriptionId: string }>();
   const { clinicId, userData, currentUser } = useAuthContext();
   const effectiveBranchId = userData?.branchId ?? undefined;
+  const isClinicAdmin = userData?.role === "clinic-admin";
+
+  // Resolve the signed-in user to a doctor/expert record, mirroring the
+  // list page's (index.tsx) ownership scoping — without this, any
+  // authenticated non-admin role that can reach this route could load and
+  // SAVE CHANGES to a prescription belonging to a different doctor.
+  const [currentDoctorId, setCurrentDoctorId] = useState<string | null>(null);
+  const [isDoctorResolved, setIsDoctorResolved] = useState(false);
+
+  useEffect(() => {
+    if (!clinicId) return;
+    (async () => {
+      try {
+        const userEmail = currentUser?.email || userData?.email;
+
+        if (!isClinicAdmin && userEmail) {
+          try {
+            const [matchingDoctor, matchingExpert] = await Promise.all([
+              doctorService.getDoctorByEmail(userEmail, clinicId),
+              expertService.getExpertByEmail(userEmail, clinicId),
+            ]);
+            const matchingProvider = matchingDoctor || matchingExpert;
+
+            if (matchingProvider) {
+              setCurrentDoctorId(matchingProvider.id);
+            }
+          } catch (error) {
+            console.error("Error checking provider linkage:", error);
+          }
+        }
+      } finally {
+        setIsDoctorResolved(true);
+      }
+    })();
+  }, [clinicId, isClinicAdmin, userData, currentUser]);
 
   const [patients, setPatients] = useState<Patient[]>([]);
   const [doctors, setDoctors] = useState<Doctor[]>([]);
@@ -508,6 +543,13 @@ export default function EditPrescriptionPage() {
   useEffect(() => {
     const loadPrescriptionData = async () => {
       if (!prescriptionId || !clinicId) return;
+
+      // Non-admins must wait for doctor/expert resolution to finish before
+      // we can decide ownership — deciding on a still-unresolved (null)
+      // currentDoctorId would fail closed prematurely on every reload.
+      // The effect re-runs once isDoctorResolved flips true below.
+      if (!isClinicAdmin && !isDoctorResolved) return;
+
       try {
         setInitialLoading(true);
         setAccessError(null);
@@ -537,6 +579,24 @@ export default function EditPrescriptionPage() {
         ) {
           setAccessError(
             "You don't have access to this prescription. It may belong to another branch.",
+          );
+          setInitialLoading(false);
+
+          return;
+        }
+
+        // Doctor/expert ownership check — mirrors the list page's fail-closed
+        // scoping. A clinic-admin passes through unconditionally. Any other
+        // role must resolve to a doctor/expert record AND that record must
+        // match this prescription's doctorId; a non-admin with no resolved
+        // provider (e.g. HR/front-desk staff who can reach this URL via a
+        // role-gated route) is denied rather than allowed through by default.
+        if (
+          !isClinicAdmin &&
+          (!currentDoctorId || currentDoctorId !== prescriptionData.doctorId)
+        ) {
+          setAccessError(
+            "You don't have access to this prescription — it belongs to a different doctor.",
           );
           setInitialLoading(false);
 
@@ -581,7 +641,15 @@ export default function EditPrescriptionPage() {
     };
 
     loadPrescriptionData();
-  }, [prescriptionId, clinicId, navigate, effectiveBranchId]);
+  }, [
+    prescriptionId,
+    clinicId,
+    navigate,
+    effectiveBranchId,
+    isClinicAdmin,
+    isDoctorResolved,
+    currentDoctorId,
+  ]);
 
   useEffect(() => {
     const loadData = async () => {
@@ -863,8 +931,7 @@ export default function EditPrescriptionPage() {
           </div>
         </div>
         <div className="bg-surface border border-border-base rounded-[10px] p-8 text-center text-text-main/80">
-          You don&apos;t have access to this prescription. It may belong to
-          another branch.
+          {accessError}
         </div>
       </div>
     );
