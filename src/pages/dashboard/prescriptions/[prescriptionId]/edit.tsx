@@ -30,6 +30,7 @@ import { appointmentService } from "@/services/appointmentService";
 import { appointmentTypeService } from "@/services/appointmentTypeService";
 import { prescriptionService } from "@/services/prescriptionService";
 import { PatientNoteEntriesService } from "@/services/patientNoteEntriesService";
+import { suggestedDispenseQuantity } from "@/services/core/prescriptionDoseCore";
 
 // ── Types ───────────────────────────────────────────────────────────────────
 import { Patient, Doctor, Appointment } from "@/types/models";
@@ -48,6 +49,12 @@ interface PrescriptionItemForm {
   duration: string;
   time: string;
   interval: string;
+  // Explicitly tracked rather than inferred from id string length (the
+  // prior heuristic — "id.length > 13 means it's a real Firestore id" —
+  // broke the moment a template-applied item's id, a crypto.randomUUID()
+  // (36 chars), got misread as real and sent to a batch.update() against
+  // a document that never existed, failing the whole save every time.
+  isNew?: boolean;
 }
 
 // ── Custom UI Helpers ────────────────────────────────────────────────────────
@@ -455,6 +462,7 @@ export default function EditPrescriptionPage() {
       duration: it.duration,
       time: it.time,
       interval: it.frequency,
+      isNew: true,
     }));
 
     setItems(mappedItems);
@@ -724,6 +732,7 @@ export default function EditPrescriptionPage() {
         duration,
         time,
         interval: intervalValue,
+        isNew: true,
       },
     ]);
 
@@ -772,21 +781,26 @@ export default function EditPrescriptionPage() {
     try {
       setSaving(true);
       const prescriptionItems = items.map((item) => ({
-        id: item.id.length > 13 ? item.id : undefined, // Check if it's our temp ID or Firestore ID
+        id: item.isNew ? undefined : item.id,
         medicineId: item.medicineId,
         medicineName: item.medicineName,
         dosage: item.dosage,
         frequency: item.interval,
         duration: item.duration,
         time: item.time,
-        instructions: "",
-        quantity: 1,
+        instructions:
+          notes ||
+          `Take ${item.dosage} ${item.interval} ${item.time} for ${item.duration}`,
+        // The quantity the course actually requires, not a flat 1
+        // regardless of frequency/duration — matches new.tsx's create
+        // path, which this edit path previously diverged from.
+        quantity:
+          suggestedDispenseQuantity({
+            frequency: item.interval,
+            duration: item.duration,
+          }) || 1,
       }));
 
-      console.log(
-        "[handleUpdate] Starting update for prescription:",
-        prescriptionId,
-      );
       await prescriptionService.updatePrescription(prescriptionId, {
         diagnosis,
         notes,
@@ -795,12 +809,10 @@ export default function EditPrescriptionPage() {
         investigation,
         treatmentPlan,
       });
-      console.log("[handleUpdate] Prescription doc updated");
       await prescriptionService.updatePrescriptionItems(
         prescriptionId,
         prescriptionItems,
       );
-      console.log("[handleUpdate] Prescription items updated");
 
       addToast({
         title: "Success",

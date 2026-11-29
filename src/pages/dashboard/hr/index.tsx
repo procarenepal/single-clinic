@@ -250,6 +250,16 @@ export default function HRPage() {
     assignments: [] as StaffLeaveAssignment[],
   });
 
+  // The email this staff member had when the Edit modal was opened — used
+  // to find their linked doctor/expert record for syncing. staffForm.email
+  // itself can change mid-edit (that's the whole point of this field
+  // existing), so looking the clinical record up by the LIVE form value
+  // means correcting an email typo as part of the same edit makes the
+  // lookup find nothing, silently no-op the sync, and leave the doctor/
+  // expert record permanently unreachable by this path afterward.
+  const [editingStaffOriginalEmail, setEditingStaffOriginalEmail] =
+    useState("");
+
   const [globalLeaveTypes, setGlobalLeaveTypes] = useState<LeaveType[]>([]);
 
   useEffect(() => {
@@ -314,6 +324,7 @@ export default function HRPage() {
       createAccount: false,
       assignments,
     });
+    setEditingStaffOriginalEmail(staff.email);
     setIsStaffModalOpen(true);
   };
 
@@ -928,10 +939,17 @@ export default function HRPage() {
       if (staffForm.id) {
         await hrService.updateStaff(staffForm.id, staffData);
 
-        // Sync updates to doctor/expert if applicable
+        // Sync updates to doctor/expert if applicable. Looked up by the
+        // email this edit STARTED with, not the live (possibly
+        // just-corrected) form value — otherwise fixing an email typo as
+        // part of the same edit makes the lookup find nothing and the
+        // sync silently no-ops. The new email is written back below so
+        // the link survives into the next edit too.
+        const lookupEmail = editingStaffOriginalEmail || staffForm.email;
+
         if (staffForm.role === "Doctor") {
           const docMatch = await doctorService.getDoctorByEmail(
-            staffForm.email,
+            lookupEmail,
             clinicId!,
           );
 
@@ -940,12 +958,13 @@ export default function HRPage() {
               name: staffForm.name,
               defaultCommission: parseFloat(staffForm.defaultCommission) || 0,
               phone: staffForm.phone,
+              email: staffForm.email.toLowerCase(),
             });
           }
         } else if (staffForm.role === "Expert") {
           const expertsList = await expertService.getExpertsByClinic(clinicId!);
           const expMatch = expertsList.find(
-            (e) => e.email?.toLowerCase() === staffForm.email.toLowerCase(),
+            (e) => e.email?.toLowerCase() === lookupEmail.toLowerCase(),
           );
 
           if (expMatch) {
@@ -953,6 +972,7 @@ export default function HRPage() {
               name: staffForm.name,
               defaultCommission: parseFloat(staffForm.defaultCommission) || 0,
               phone: staffForm.phone,
+              email: staffForm.email.toLowerCase(),
             });
           }
         }
@@ -1049,8 +1069,31 @@ export default function HRPage() {
             currentYear,
           );
 
+          // Merge the admin's edited isActive/assignedDays onto the FRESH
+          // balance's usedDays, rather than overwriting the whole
+          // assignments array with the snapshot captured when the Edit
+          // modal opened. staffForm.assignments never changes usedDays
+          // (it's not editable here) — overwriting wholesale with a
+          // stale snapshot silently erased any leave consumption a
+          // concurrent approval recorded while this modal was open.
+          const mergedAssignments = globalLeaveTypes.map((type) => {
+            const fresh = balance.assignments.find(
+              (a) => a.leaveTypeId === type.id,
+            );
+            const edited = staffForm.assignments.find(
+              (a) => a.leaveTypeId === type.id,
+            );
+
+            return {
+              leaveTypeId: type.id,
+              assignedDays: edited?.assignedDays ?? fresh?.assignedDays ?? 0,
+              isActive: edited?.isActive ?? fresh?.isActive ?? false,
+              usedDays: fresh?.usedDays ?? 0,
+            };
+          });
+
           await leaveRequestService.updateBalance(balance.id, {
-            assignments: staffForm.assignments,
+            assignments: mergedAssignments,
           });
         }
       } catch (err) {

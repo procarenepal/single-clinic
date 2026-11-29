@@ -224,6 +224,48 @@ export const leaveRequestService = {
     });
   },
 
+  /**
+   * Reverses approveLeave's balance decrement for one leave request, given
+   * the assignments array/unpaidUsed already loaded fresh inside the
+   * caller's transaction. Mutates `assignments` in place and returns the
+   * updated unpaidUsed. Assumes no OTHER approval has touched this same
+   * assignment's usedDays since this leave was approved (true for the
+   * realistic case this exists for — correcting a leave that was just
+   * mistakenly approved — not a guarantee under arbitrary interleaving).
+   */
+  _reverseApprovalBalanceEffect(
+    freshLeave: LeaveRequest,
+    assignments: any[],
+    unpaidUsed: number,
+  ): number {
+    if (!freshLeave.isPaid) {
+      return Math.max(0, unpaidUsed - freshLeave.totalDays);
+    }
+
+    const assignmentIdx = assignments.findIndex(
+      (a: any) => a.leaveTypeId === freshLeave.leaveType,
+    );
+
+    if (assignmentIdx < 0) {
+      return Math.max(0, unpaidUsed - freshLeave.totalDays);
+    }
+
+    const assignment = assignments[assignmentIdx];
+    const preApprovalUsedDays = Math.max(
+      0,
+      assignment.usedDays - freshLeave.totalDays,
+    );
+    const daysRemovedFromAssignment = assignment.usedDays - preApprovalUsedDays;
+    const daysRemovedFromUnpaidOverflow =
+      freshLeave.totalDays - daysRemovedFromAssignment;
+
+    assignments[assignmentIdx].usedDays = preApprovalUsedDays;
+
+    return daysRemovedFromUnpaidOverflow > 0
+      ? Math.max(0, unpaidUsed - daysRemovedFromUnpaidOverflow)
+      : unpaidUsed;
+  },
+
   async rejectLeave(
     leaveId: string,
     reviewerId: string,
@@ -231,23 +273,132 @@ export const leaveRequestService = {
     reviewNotes: string,
   ): Promise<void> {
     const leaveRef = doc(db, LEAVES_COLLECTION, leaveId);
+    const leaveSnap = await getDoc(leaveRef);
 
-    await updateDoc(leaveRef, {
-      status: "rejected",
-      reviewedBy: reviewerId,
-      reviewerName,
-      reviewNotes,
-      reviewedAt: Timestamp.fromDate(new Date()),
-      updatedAt: serverTimestamp(),
+    if (!leaveSnap.exists()) throw new Error("Leave request not found");
+
+    const leave = mapLeaveRequest(leaveId, leaveSnap.data());
+    const balanceQuerySnap = await getDocs(
+      query(
+        collection(db, BALANCES_COLLECTION),
+        where("staffId", "==", leave.staffId),
+        where("clinicId", "==", leave.clinicId),
+        where("year", "==", new Date(leave.startDate).getFullYear()),
+      ),
+    );
+    const balanceRef = balanceQuerySnap.empty
+      ? null
+      : doc(db, BALANCES_COLLECTION, balanceQuerySnap.docs[0].id);
+
+    await runTransaction(db, async (transaction) => {
+      const freshLeaveSnap = await transaction.get(leaveRef);
+
+      if (!freshLeaveSnap.exists()) throw new Error("Leave request not found");
+
+      const freshLeave = mapLeaveRequest(leaveId, freshLeaveSnap.data());
+
+      // Idempotency guard, matching approveLeave's — and if the request
+      // was already approved (balance decremented), reverse that
+      // decrement before flipping it to rejected, instead of leaving the
+      // record internally inconsistent (status says it never happened;
+      // the balance says it did).
+      if (freshLeave.status === "rejected" || freshLeave.status === "cancelled") {
+        throw new Error(
+          `This leave request is already "${freshLeave.status}".`,
+        );
+      }
+
+      const wasApproved = freshLeave.status === "approved";
+
+      transaction.update(leaveRef, {
+        status: "rejected",
+        reviewedBy: reviewerId,
+        reviewerName,
+        reviewNotes,
+        reviewedAt: Timestamp.fromDate(new Date()),
+        updatedAt: serverTimestamp(),
+      });
+
+      if (!wasApproved || !balanceRef) return;
+
+      const freshBalanceSnap = await transaction.get(balanceRef);
+
+      if (!freshBalanceSnap.exists()) return;
+
+      const balanceData = freshBalanceSnap.data();
+      const assignments = balanceData.assignments || [];
+      const unpaidUsed = this._reverseApprovalBalanceEffect(
+        freshLeave,
+        assignments,
+        balanceData.unpaidUsed || 0,
+      );
+
+      transaction.update(balanceRef, {
+        assignments,
+        unpaidUsed,
+        updatedAt: serverTimestamp(),
+      });
     });
   },
 
   async cancelLeave(leaveId: string): Promise<void> {
     const leaveRef = doc(db, LEAVES_COLLECTION, leaveId);
+    const leaveSnap = await getDoc(leaveRef);
 
-    await updateDoc(leaveRef, {
-      status: "cancelled",
-      updatedAt: serverTimestamp(),
+    if (!leaveSnap.exists()) throw new Error("Leave request not found");
+
+    const leave = mapLeaveRequest(leaveId, leaveSnap.data());
+    const balanceQuerySnap = await getDocs(
+      query(
+        collection(db, BALANCES_COLLECTION),
+        where("staffId", "==", leave.staffId),
+        where("clinicId", "==", leave.clinicId),
+        where("year", "==", new Date(leave.startDate).getFullYear()),
+      ),
+    );
+    const balanceRef = balanceQuerySnap.empty
+      ? null
+      : doc(db, BALANCES_COLLECTION, balanceQuerySnap.docs[0].id);
+
+    await runTransaction(db, async (transaction) => {
+      const freshLeaveSnap = await transaction.get(leaveRef);
+
+      if (!freshLeaveSnap.exists()) throw new Error("Leave request not found");
+
+      const freshLeave = mapLeaveRequest(leaveId, freshLeaveSnap.data());
+
+      if (freshLeave.status === "rejected" || freshLeave.status === "cancelled") {
+        throw new Error(
+          `This leave request is already "${freshLeave.status}".`,
+        );
+      }
+
+      const wasApproved = freshLeave.status === "approved";
+
+      transaction.update(leaveRef, {
+        status: "cancelled",
+        updatedAt: serverTimestamp(),
+      });
+
+      if (!wasApproved || !balanceRef) return;
+
+      const freshBalanceSnap = await transaction.get(balanceRef);
+
+      if (!freshBalanceSnap.exists()) return;
+
+      const balanceData = freshBalanceSnap.data();
+      const assignments = balanceData.assignments || [];
+      const unpaidUsed = this._reverseApprovalBalanceEffect(
+        freshLeave,
+        assignments,
+        balanceData.unpaidUsed || 0,
+      );
+
+      transaction.update(balanceRef, {
+        assignments,
+        unpaidUsed,
+        updatedAt: serverTimestamp(),
+      });
     });
   },
 

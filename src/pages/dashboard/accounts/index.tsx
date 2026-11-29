@@ -360,6 +360,13 @@ export default function AccountsPage() {
           correctingBill,
           {
             ...billData,
+            // Carry the original's itemized payment history forward — a
+            // correction fixes the bill's DETAILS (amount, vendor, date,
+            // ...), not how/when it was actually paid. Without this, the
+            // Bill Details modal's "Payment history" section would show
+            // "No later payments recorded" for a bill that had several
+            // dated, method-tagged installments before the correction.
+            payments: correctingBill.payments || [],
             clinicId: correctingBill.clinicId,
             branchId: correctingBill.branchId ?? "",
             createdBy: userData?.id || "",
