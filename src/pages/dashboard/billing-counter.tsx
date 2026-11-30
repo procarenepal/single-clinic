@@ -48,7 +48,10 @@ import {
 } from "@/services/unifiedBillingService";
 import { patientService } from "@/services/patientService";
 import { billingDoctorType } from "@/services/core/billingLifecycleCore";
-import { selectDispensableBatches } from "@/services/core/stockFefoCore";
+import {
+  selectDispensableBatches,
+  toMillis,
+} from "@/services/core/stockFefoCore";
 import { doctorService } from "@/services/doctorService";
 import { expertService } from "@/services/expertService";
 import { appointmentTypeService } from "@/services/appointmentTypeService";
@@ -172,16 +175,16 @@ export default function BillingCounterPage() {
   const [pickId, setPickId] = useState("");
 
   /**
-   * The sale price of the batch a medicine would be dispensed from right now.
+   * The batch a medicine would be dispensed from right now.
    *
-   * Uses selectDispensableBatches so the batch picked here is the same one
-   * the dispensing transaction will draw down — earliest expiry first,
-   * expired stock excluded — rather than a second, subtly different notion
-   * of "the current batch". Returns null when there is no usable stock, so
+   * Uses selectDispensableBatches so this is the same batch, chosen the same
+   * way, that the dispensing transaction will draw down — earliest expiry
+   * first, expired stock excluded — rather than a second, subtly different
+   * notion of "the current batch". Null when there is no usable stock, so
    * the caller can fall back to the catalogue price.
    */
-  const medicineBatchPrice = useCallback(
-    (medicineId: string): number | null => {
+  const medicineFefoBatch = useCallback(
+    (medicineId: string): MedicineStock | null => {
       const batches = medicineStock
         .filter((s) => s.medicineId === medicineId && (s.currentStock || 0) > 0)
         .map((s) => ({ id: s.id, data: s as any }));
@@ -190,13 +193,50 @@ export default function BillingCounterPage() {
 
       const [first] = selectDispensableBatches(batches as any);
 
-      if (!first) return null;
-
-      const price = (first.data as MedicineStock).salePrice;
-
-      return typeof price === "number" ? price : null;
+      return first ? (first.data as MedicineStock) : null;
     },
     [medicineStock],
+  );
+
+  /**
+   * Which batch the price came from, for the picker to show alongside it.
+   *
+   * Dispensing is earliest-expiry-first, so the price offered is often not
+   * the newest batch's — staff reported this as the counter showing a
+   * "wrong" price, because nothing on screen connected the figure to the
+   * batch it belongs to. Naming the batch and its expiry makes the rule
+   * legible at the one moment it matters.
+   */
+  const medicineBatchNote = useCallback(
+    (medicineId: string): string => {
+      const batch = medicineFefoBatch(medicineId);
+
+      if (!batch) return "";
+
+      const parts = [batch.batchNumber ? `batch ${batch.batchNumber}` : null];
+
+      if (batch.expiryDate) {
+        // Firestore Timestamp, Date or string all occur here — toMillis is
+        // the one place that already knows that, and is what the FEFO sort
+        // itself uses, so the date shown is the date ordered on.
+        const ms = toMillis(batch.expiryDate as any, NaN);
+        const d = new Date(ms);
+
+        if (!isNaN(d.getTime())) {
+          parts.push(
+            `exp ${d.toLocaleDateString(undefined, {
+              month: "short",
+              year: "numeric",
+            })}`,
+          );
+        }
+      }
+
+      const text = parts.filter(Boolean).join(", ");
+
+      return text ? ` (${text})` : "";
+    },
+    [medicineFefoBatch],
   );
 
   useEffect(() => {
@@ -223,7 +263,7 @@ export default function BillingCounterPage() {
             .getBillingSettings(clinicId)
             .catch(() => null),
           // Needed to price a medicine from the batch it will actually be
-          // dispensed from — see medicineBatchPrice below.
+          // dispensed from — see medicineFefoBatch below.
           medicineService.getStockByClinic(clinicId).catch(() => []),
         ]);
 
@@ -387,14 +427,16 @@ export default function BillingCounterPage() {
       // correctly while the patient was still charged the old catalogue
       // price. Falls back to the catalogue when a medicine has no stock
       // record, which is also what the picker showed before.
-      price: medicineBatchPrice(m.id) ?? m.price ?? 0,
+      price: medicineFefoBatch(m.id)?.salePrice ?? m.price ?? 0,
+      // Which batch that price belongs to, shown next to it in the picker.
+      note: medicineBatchNote(m.id),
       // Medicines carry their own VAT configuration in the catalogue, unlike
       // services and tests which are exempt here unless staff say otherwise.
       taxable: Boolean(m.isVatApplied),
       taxRate: m.vatPercentage || undefined,
       hsCode: m.hsCode || undefined,
     }));
-  }, [pickKind, apptTypes, labTests, medicines]);
+  }, [pickKind, apptTypes, labTests, medicines, medicineFefoBatch, medicineBatchNote]);
 
   // A line can be performed by either a doctor or a non-doctor expert
   // (aesthetician, therapist, etc.) — AppointmentBillingItem already carries
@@ -1166,6 +1208,15 @@ export default function BillingCounterPage() {
                       textValue={`${c.name} — NPR ${money(c.price)}`}
                     >
                       {`${c.name} — NPR ${money(c.price)}`}
+                      {/* Medicine only: names the batch the price came from.
+                          Dispensing is earliest-expiry-first, so this is
+                          often not the newest batch, and without saying so
+                          the figure looks wrong against the stock list. */}
+                      {"note" in c && (c as { note?: string }).note ? (
+                        <span className="text-[11px] text-default-500">
+                          {(c as { note?: string }).note}
+                        </span>
+                      ) : null}
                     </AutocompleteItem>
                   ))}
                 </Autocomplete>
