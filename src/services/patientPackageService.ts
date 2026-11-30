@@ -847,17 +847,34 @@ export const patientPackageService = {
 
       const data = docSnap.data() as PatientPackage;
       const alreadyRefundedSessions = data.refundedSessions || 0;
+      // A ticket that startSession has reserved for a visit is spoken for:
+      // the appointment exists and the patient may already be in the chair,
+      // but usedSessions is not incremented until consumeSession runs. Count
+      // those as unavailable, or refunding "everything unused" takes the
+      // session out from under a booked visit — which then cannot be
+      // recorded at all, because consuming it would breach the
+      // used <= total - refunded ceiling. Cancelling the visit calls
+      // releaseSession and puts the ticket back, which is the way to free
+      // one up deliberately.
+      const inProgressSessions = (data.sessions || []).filter(
+        (t) => t.status === "in-progress",
+      ).length;
       // Sessions already handed back are no longer the patient's, so they
       // are not "unused" any more either.
       const unusedSessions = Math.max(
         (data.totalSessions || 0) -
           (data.usedSessions || 0) -
-          alreadyRefundedSessions,
+          alreadyRefundedSessions -
+          inProgressSessions,
         0,
       );
 
       if (unusedSessions <= 0) {
-        throw new Error("No unused sessions remain on this package to refund.");
+        throw new Error(
+          inProgressSessions > 0
+            ? `No refundable sessions remain — ${inProgressSessions} session(s) are reserved for a booked visit. Cancel that visit first to free them up.`
+            : "No unused sessions remain on this package to refund.",
+        );
       }
       if (data.status === "refunded") {
         throw new Error("This package has already been refunded.");

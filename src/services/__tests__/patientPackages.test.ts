@@ -1642,3 +1642,102 @@ describe("refundUnusedSessions — partial refunds leave the package open", () =
     ).rejects.toThrow(/cannot exceed/i);
   });
 });
+
+describe("refundUnusedSessions — a booked session is not refundable", () => {
+  it("excludes an in-progress ticket from what can be refunded", async () => {
+    // 5 sessions: 1 used, 1 reserved for a booked visit -> only 3 refundable.
+    getDocMock.mockResolvedValueOnce({
+      exists: () => true,
+      data: () =>
+        makePackage({
+          totalSessions: 5,
+          usedSessions: 1,
+          perSessionValue: 100,
+          sessions: [
+            { sessionNumber: 1, status: "completed" },
+            { sessionNumber: 2, status: "in-progress", appointmentId: "appt_9" },
+            { sessionNumber: 3, status: "pending" },
+            { sessionNumber: 4, status: "pending" },
+            { sessionNumber: 5, status: "pending" },
+          ],
+        }),
+    });
+
+    await expect(
+      patientPackageService.refundUnusedSessions(
+        "pkg_1",
+        400,
+        "refund the lot",
+        "staff_1",
+        "cash",
+        4,
+      ),
+    ).rejects.toThrow(/between 1 and 3/i);
+  });
+
+  it("says to cancel the visit when the booking is the only thing left", async () => {
+    getDocMock.mockResolvedValueOnce({
+      exists: () => true,
+      data: () =>
+        makePackage({
+          totalSessions: 2,
+          usedSessions: 1,
+          perSessionValue: 100,
+          sessions: [
+            { sessionNumber: 1, status: "completed" },
+            { sessionNumber: 2, status: "in-progress", appointmentId: "appt_9" },
+          ],
+        }),
+    });
+
+    await expect(
+      patientPackageService.refundUnusedSessions(
+        "pkg_1",
+        100,
+        "r",
+        "staff_1",
+        "cash",
+      ),
+    ).rejects.toThrow(/Cancel that visit first/i);
+  });
+
+  it("still allows refunding everything genuinely free beside a booking", async () => {
+    getDocMock.mockResolvedValueOnce({
+      exists: () => true,
+      data: () =>
+        makePackage({
+          totalSessions: 5,
+          usedSessions: 1,
+          perSessionValue: 100,
+          sessions: [
+            { sessionNumber: 1, status: "completed" },
+            { sessionNumber: 2, status: "in-progress", appointmentId: "appt_9" },
+            { sessionNumber: 3, status: "pending" },
+            { sessionNumber: 4, status: "pending" },
+            { sessionNumber: 5, status: "pending" },
+          ],
+        }),
+    });
+    getDocMock.mockResolvedValueOnce({
+      exists: () => true,
+      data: () =>
+        makePackage({ totalSessions: 5, usedSessions: 1, perSessionValue: 100 }),
+    });
+
+    await patientPackageService.refundUnusedSessions(
+      "pkg_1",
+      300,
+      "all free ones",
+      "staff_1",
+      "cash",
+      3,
+    );
+
+    const pkgUpdate = updateDocMock.mock.calls[1][1];
+
+    expect(pkgUpdate.refundedSessions).toBe(3);
+    // 1 used + 3 refunded = 4 of 5; the booked one is still outstanding, so
+    // the package must stay open for it to be consumed.
+    expect(pkgUpdate.status).toBe("active");
+  });
+});

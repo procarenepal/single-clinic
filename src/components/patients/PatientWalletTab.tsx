@@ -44,6 +44,23 @@ import {
 import { formatLocalDate, parseLocalDate } from "@/utils/localDate";
 import ScheduleNextVisitModal from "@/components/packages/ScheduleNextVisitModal";
 
+/**
+ * How many sessions of a package can actually be refunded right now.
+ *
+ * Mirrors refundUnusedSessions exactly: already-used and already-refunded
+ * sessions are gone, and a ticket reserved for a booked visit
+ * ("in-progress") is spoken for until that visit is cancelled. Suggest a
+ * number the server would reject and staff hit an error they cannot act on.
+ */
+const refundableSessions = (pkg: PatientPackage): number =>
+  Math.max(
+    (pkg.totalSessions || 0) -
+      (pkg.usedSessions || 0) -
+      (pkg.refundedSessions || 0) -
+      (pkg.sessions || []).filter((t) => t.status === "in-progress").length,
+    0,
+  );
+
 export default function PatientWalletTab({ patient }: { patient: Patient }) {
   const { clinicId, currentUser } = useAuthContext();
   const [transactions, setTransactions] = useState<WalletTransaction[]>([]);
@@ -412,10 +429,7 @@ export default function PatientWalletTab({ patient }: { patient: Patient }) {
       const walletCreditAmount = pkgSnap.exists()
         ? pkgSnap.data().walletCreditAmount || 0
         : 0;
-      const unusedSessions = Math.max(
-        pkg.totalSessions - pkg.usedSessions - (pkg.refundedSessions || 0),
-        0,
-      );
+      const unusedSessions = refundableSessions(pkg);
 
       setRefundSessions(String(unusedSessions));
       // Must match refundUnusedSessions's own cap EXACTLY, including which
@@ -459,12 +473,7 @@ export default function PatientWalletTab({ patient }: { patient: Patient }) {
 
       return;
     }
-    const unusedNow = Math.max(
-      (refundPkg.totalSessions || 0) -
-        (refundPkg.usedSessions || 0) -
-        (refundPkg.refundedSessions || 0),
-      0,
-    );
+    const unusedNow = refundableSessions(refundPkg);
     const sessionsNum = parseInt(refundSessions, 10);
 
     if (!Number.isInteger(sessionsNum) || sessionsNum < 1 || sessionsNum > unusedNow) {
@@ -1292,12 +1301,7 @@ export default function PatientWalletTab({ patient }: { patient: Patient }) {
                 <input
                   required
                   className="w-full px-3 py-2 text-[13px] border border-border-base rounded focus:outline-none focus:border-primary"
-                  max={Math.max(
-                    (refundPkg.totalSessions || 0) -
-                      (refundPkg.usedSessions || 0) -
-                      (refundPkg.refundedSessions || 0),
-                    0,
-                  )}
+                  max={refundableSessions(refundPkg)}
                   min="1"
                   step="1"
                   type="number"
