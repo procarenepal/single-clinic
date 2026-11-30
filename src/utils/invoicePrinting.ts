@@ -152,6 +152,57 @@ const formatDate = (date: Date | string) => {
   });
 };
 
+/**
+ * The batch(es) a dispensed medicine line actually came out of, for the
+ * subtext line under the item name.
+ *
+ * Printed because a patient returning an item, and the clinic answering a
+ * recall, both need to know which lot left the shelf — and the invoice is
+ * the only copy that leaves the building. It goes in the subtext rather
+ * than a new column so the IRD-mandated columns (S.N. / Item / HS Code /
+ * Qty / Price / Amount) are untouched, and so it survives the 58mm thermal
+ * layout, which already drops the Price column to fit.
+ *
+ * FEFO can split one line across several batches, so each is named with the
+ * quantity taken from it; a single batch prints without the quantity, which
+ * would just repeat the Qty column.
+ *
+ * expiryDate arrives as a Firestore Timestamp, a Date or a string depending
+ * on the read path — all three are handled rather than assumed.
+ */
+export const batchSubtext = (
+  allocations:
+    | Array<{ batchNumber?: string; quantity?: number; expiryDate?: any }>
+    | undefined,
+): string | undefined => {
+  const named = (allocations || []).filter((a) => a && a.batchNumber);
+
+  if (!named.length) return undefined;
+
+  const expiryOf = (raw: any): string => {
+    if (!raw) return "";
+    const d =
+      typeof raw?.toDate === "function"
+        ? raw.toDate()
+        : raw instanceof Date
+          ? raw
+          : parseLocalDate(raw);
+
+    if (isNaN(d.getTime())) return "";
+
+    return d.toLocaleDateString("en-US", { month: "short", year: "numeric" });
+  };
+
+  return named
+    .map((a) => {
+      const qty = named.length > 1 && a.quantity ? ` x${a.quantity}` : "";
+      const exp = expiryOf(a.expiryDate);
+
+      return `Batch: ${a.batchNumber}${qty}${exp ? ` (Exp: ${exp})` : ""}`;
+    })
+    .join(" | ");
+};
+
 // IRD's invoice date fields are expected in both AD and BS (Nepali calendar).
 const formatDateWithBS = (date: Date | string) => {
   const d = typeof date === "string" ? parseLocalDate(date) : date;
@@ -774,7 +825,10 @@ export const generateAppointmentInvoiceHTML = (
       name: i.appointmentTypeName,
       // Which clinician a line is assigned to is internal routing/
       // commission bookkeeping, not something a patient needs to see on
-      // their printed copy.
+      // their printed copy. The batch it was dispensed from is the
+      // opposite: only the printed copy leaves the building, and it is
+      // what a return or a recall is traced by.
+      subtext: batchSubtext((i as any).batchAllocations),
       quantity: i.quantity,
       price: i.price,
       amount: i.amount,

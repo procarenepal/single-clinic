@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { generateInvoiceHTML, generateAppointmentInvoiceHTML } from "../../../src/utils/invoicePrinting";
+import { generateInvoiceHTML, generateAppointmentInvoiceHTML, batchSubtext } from "../../../src/utils/invoicePrinting";
 import { PrintLayoutConfig } from "../../../src/types/printLayout";
 
 describe("Invoice Printing Utility Footer/Quote Tests", () => {
@@ -207,5 +207,100 @@ describe("Invoice Printing Utility Footer/Quote Tests", () => {
       // empty rather than vanish.
       expect(render(panInvoice({}))).toContain("PAN");
     });
+  });
+});
+
+describe("batchSubtext — batch/expiry printed on a dispensed medicine line", () => {
+  it("names the batch and its expiry", () => {
+    expect(
+      batchSubtext([
+        { batchNumber: "B1", quantity: 2, expiryDate: "2027-06-30" },
+      ]),
+    ).toBe("Batch: B1 (Exp: Jun 2027)");
+  });
+
+  it("omits the quantity for a single batch, since the Qty column says it", () => {
+    expect(batchSubtext([{ batchNumber: "B1", quantity: 5 }])).toBe("Batch: B1");
+  });
+
+  it("names every batch with its quantity when FEFO splits the line", () => {
+    const out = batchSubtext([
+      { batchNumber: "OLD", quantity: 2, expiryDate: "2027-06-30" },
+      { batchNumber: "NEW", quantity: 1, expiryDate: "2028-06-30" },
+    ]);
+
+    expect(out).toBe("Batch: OLD x2 (Exp: Jun 2027) | Batch: NEW x1 (Exp: Jun 2028)");
+  });
+
+  it("accepts a Firestore Timestamp or a Date, not just a string", () => {
+    const asDate = new Date("2029-06-30T00:00:00");
+    const asTimestamp = { toDate: () => asDate };
+
+    expect(batchSubtext([{ batchNumber: "T", expiryDate: asTimestamp }])).toBe(
+      "Batch: T (Exp: Jun 2029)",
+    );
+    expect(batchSubtext([{ batchNumber: "D", expiryDate: asDate }])).toBe(
+      "Batch: D (Exp: Jun 2029)",
+    );
+  });
+
+  it("prints the batch alone when the expiry is absent or unparseable", () => {
+    expect(batchSubtext([{ batchNumber: "B1", expiryDate: null }])).toBe("Batch: B1");
+    expect(batchSubtext([{ batchNumber: "B1", expiryDate: "not-a-date" }])).toBe("Batch: B1");
+  });
+
+  it("stays undefined for a service line, which has no batches at all", () => {
+    expect(batchSubtext(undefined)).toBeUndefined();
+    expect(batchSubtext([])).toBeUndefined();
+    expect(batchSubtext([{ quantity: 1 }])).toBeUndefined();
+  });
+});
+
+describe("batch/expiry reaches the rendered appointment invoice", () => {
+  const clinic = { name: "Test Clinic", address: "Kathmandu", phone: "1", email: "a@b.c" };
+
+  const render = (items: any[]) =>
+    generateAppointmentInvoiceHTML(
+      {
+        invoiceNumber: "INV-900",
+        invoiceDate: new Date("2026-11-30T00:00:00").toISOString(),
+        patientName: "Niraj Kumar Mandal",
+        items,
+        subtotal: 440,
+        discountAmount: 0,
+        totalAmount: 440,
+        paidAmount: 440,
+        balanceAmount: 0,
+      } as any,
+      clinic,
+      null,
+      { name: "Niraj Kumar Mandal" },
+      "A4",
+    );
+
+  it("prints the batch and expiry on a dispensed medicine line", () => {
+    const html = render([
+      {
+        appointmentTypeName: "A TOP 20% CREAM 15gm",
+        lineKind: "medicine",
+        quantity: 1,
+        price: 440,
+        amount: 440,
+        batchAllocations: [
+          { stockDocId: "s1", quantity: 1, batchNumber: "GFH-10036", expiryDate: "2028-06-30" },
+        ],
+      },
+    ]);
+
+    expect(html).toContain("Batch: GFH-10036");
+    expect(html).toContain("Exp: Jun 2028");
+  });
+
+  it("adds nothing to a service line, which has no batches", () => {
+    const html = render([
+      { appointmentTypeName: "Doctor Consultation", quantity: 1, price: 700, amount: 700 },
+    ]);
+
+    expect(html).not.toContain("Batch:");
   });
 });
