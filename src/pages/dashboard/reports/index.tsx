@@ -11,6 +11,7 @@ import {
   IoDownloadOutline,
   IoFilterOutline,
   IoMedkitOutline,
+  IoCashOutline,
   IoMedkitSharp,
   IoStorefrontOutline,
   IoLayersOutline,
@@ -554,6 +555,25 @@ export default function ReportsPage() {
 
     return out;
   }, [reportData.billings, reportData.appointments]);
+
+  /**
+   * What the currently filtered appointments were billed, in total.
+   *
+   * Shared by the Overview card and the Appointments tab's summary line so
+   * the two can never disagree — the Overview is where people look first
+   * and it previously showed counts only, with no money anywhere on it.
+   */
+  const appointmentBillingTotals = useMemo(() => {
+    const invoiced = filteredAppointments
+      .map((a) => invoiceByAppointmentId.get(a.id))
+      .filter(Boolean) as (typeof reportData.billings)[number][];
+
+    return {
+      invoicedCount: invoiced.length,
+      billed: invoiced.reduce((sum, b) => sum + (b.totalAmount || 0), 0),
+      due: invoiced.reduce((sum, b) => sum + (b.balanceAmount || 0), 0),
+    };
+  }, [filteredAppointments, invoiceByAppointmentId]);
 
   // Filter patients by date range (createdAt), selected doctor, and selected appointment type
   const filteredPatients = useMemo(() => {
@@ -1454,13 +1474,26 @@ export default function ReportsPage() {
             }
           >
             <div className="px-4 py-3">
-              <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 mb-4">
+              <div className="grid grid-cols-2 lg:grid-cols-5 gap-3 mb-4">
                 <div className="clarity-stat text-center">
                   <IoCalendarOutline className="text-teal-700 text-stat-sm mx-auto mb-1" />
                   <p className="clarity-stat-value text-teal-700">
                     {stats.totalAppointments}
                   </p>
                   <p className="clarity-stat-label">Total Appointments</p>
+                </div>
+                {/* The Overview answered "how many" four times over and
+                    "how much" not at all, so a filtered view like "Doctor
+                    Consultation this month" could not be costed without
+                    leaving this tab. */}
+                <div className="clarity-stat text-center">
+                  <IoCashOutline className="text-teal-700 text-stat-sm mx-auto mb-1" />
+                  <p className="clarity-stat-value text-teal-700">
+                    {formatCurrency(appointmentBillingTotals.billed)}
+                  </p>
+                  <p className="clarity-stat-label">
+                    Billed ({appointmentBillingTotals.invoicedCount} invoiced)
+                  </p>
                 </div>
                 <div className="clarity-stat text-center">
                   <IoPeopleOutline className="text-health-600 text-stat-sm mx-auto mb-1" />
@@ -1720,18 +1753,11 @@ export default function ReportsPage() {
                     // What this filtered set was actually billed — the
                     // figure the per-row amounts add up to, so a filter
                     // like "Doctor Consultation this month" answers "how
-                    // much" without exporting and summing by hand.
-                    const invoiced = getFilteredAppointments()
-                      .map((a) => invoiceByAppointmentId.get(a.id))
-                      .filter(Boolean) as (typeof reportData.billings)[number][];
-                    const billed = invoiced.reduce(
-                      (sum, b) => sum + (b.totalAmount || 0),
-                      0,
-                    );
-                    const due = invoiced.reduce(
-                      (sum, b) => sum + (b.balanceAmount || 0),
-                      0,
-                    );
+                    // much" without exporting and summing by hand. Same
+                    // computation the Overview card shows.
+                    const { billed, due, invoicedCount } =
+                      appointmentBillingTotals;
+                    const invoiced = { length: invoicedCount };
 
                     return (
                       <>
