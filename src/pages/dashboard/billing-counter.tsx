@@ -1052,21 +1052,29 @@ export default function BillingCounterPage() {
                 />
               </>
             ) : (
-              <Select
+              /* A plain Select meant scrolling the clinic's whole patient
+                 list to reach one person, with no way to type a name. The
+                 service and medicine pickers on this same screen have always
+                 been searchable, so this was the odd one out, and it only
+                 gets worse as the list grows. Including the mobile in
+                 textValue makes it searchable too, which is how the desk
+                 tells apart two patients sharing a name. */
+              <Autocomplete
                 isRequired
                 label="Patient"
-                placeholder="Select a patient"
-                selectedKeys={patientId ? [patientId] : []}
-                onSelectionChange={(k) =>
-                  setPatientId(String(Array.from(k)[0] ?? ""))
-                }
+                placeholder="Search by name or mobile..."
+                selectedKey={patientId || null}
+                onSelectionChange={(k) => setPatientId(k ? String(k) : "")}
               >
                 {patients.map((p) => (
-                  <SelectItem
+                  <AutocompleteItem
                     key={p.id}
-                  >{`${p.name}${p.mobile ? ` — ${p.mobile}` : ""}`}</SelectItem>
+                    textValue={`${p.name}${p.mobile ? ` — ${p.mobile}` : ""}`}
+                  >
+                    {`${p.name}${p.mobile ? ` — ${p.mobile}` : ""}`}
+                  </AutocompleteItem>
                 ))}
-              </Select>
+              </Autocomplete>
             )}
             <Input
               label="Customer PAN (optional)"
