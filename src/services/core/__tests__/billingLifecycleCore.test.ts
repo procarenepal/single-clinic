@@ -8,6 +8,7 @@ import {
   buildCreditNoteSkeleton,
   computeItemizedCreditNoteTotals,
   buildItemizedCreditNoteSkeleton,
+  invoiceStageLabel,
 } from "../billingLifecycleCore";
 import { calculateTaxBreakdown, calculateMixedTaxBreakdown } from "../../../utils/taxEngine";
 
@@ -778,5 +779,31 @@ describe("buildItemizedCreditNoteSkeleton", () => {
     ) as any;
 
     expect(cn.refundedAmount).toBeUndefined();
+  });
+});
+
+describe("invoiceStageLabel", () => {
+  it("calls an IRD-filed invoice issued, not a draft", () => {
+    // The live case: 243 of 243 invoices sit on status "draft" forever
+    // because nothing in the normal flow advances it, and the clinic read
+    // that as the invoice not being real.
+    expect(invoiceStageLabel({ status: "draft", irdSynced: true })).toBe("Issued");
+  });
+
+  it("reserves Draft for an invoice that genuinely has not reached IRD", () => {
+    expect(invoiceStageLabel({ status: "draft", irdSynced: false })).toBe(
+      "Draft (not yet filed)",
+    );
+  });
+
+  it("keeps finalized and cancelled distinct, and ahead of IRD state", () => {
+    expect(invoiceStageLabel({ status: "finalized", irdSynced: true })).toBe("Finalized");
+    expect(invoiceStageLabel({ status: "cancelled", irdSynced: true })).toBe("Cancelled");
+    expect(invoiceStageLabel({ status: "cancelled", irdSynced: false })).toBe("Cancelled");
+  });
+
+  it("treats a record with no status at all by its IRD state", () => {
+    expect(invoiceStageLabel({})).toBe("Draft (not yet filed)");
+    expect(invoiceStageLabel({ irdSynced: true })).toBe("Issued");
   });
 });

@@ -2990,14 +2990,21 @@ export default function ReportsPage() {
                     <Divider className="my-3" />
                     <h4 className="clarity-section-header">Document Status</h4>
                     <div className="grid grid-cols-2 md:grid-cols-3 gap-3">
+                      {/* Counting raw status === "draft" labelled almost
+                          every invoice a draft, since nothing in the normal
+                          flow advances that field. What is actually worth
+                          surfacing is the one that has NOT reached IRD. */}
                       <div className="text-center">
                         <p className="clarity-stat-value text-mountain-600">
                           {
-                            filteredBillings.filter((b) => b.status === "draft")
-                              .length
+                            filteredBillings.filter(
+                              (b) =>
+                                b.status !== "cancelled" &&
+                                b.irdSynced !== true,
+                            ).length
                           }
                         </p>
-                        <p className="clarity-stat-label">Draft</p>
+                        <p className="clarity-stat-label">Not Yet Filed</p>
                       </div>
                       <div className="text-center">
                         <p className="clarity-stat-value text-teal-700">

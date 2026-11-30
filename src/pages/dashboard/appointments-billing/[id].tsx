@@ -37,6 +37,7 @@ import { ItemizedCreditNoteModal } from "@/components/billing/ItemizedCreditNote
 import { appointmentBillingService } from "@/services/appointmentBillingService";
 import { calculateMixedTaxBreakdown } from "@/utils/taxEngine";
 import type { ItemSelectionEntry } from "@/services/core/billingLifecycleCore";
+import { invoiceStageLabel } from "@/services/core/billingLifecycleCore";
 import { isCommissionOnlyLine } from "@/services/core/visitChargeCore";
 import { billingApi } from "@/services/api/billingApi";
 import { appointmentService } from "@/services/appointmentService";
@@ -1541,15 +1542,9 @@ export default function InvoiceDetailPage() {
                       </p>
                     )}
                   </div>
-                  <p title="Invoice lifecycle stage — separate from Payment Status above. A 'draft' invoice can still be fully paid; it just means the invoice record hasn't been explicitly finalized.">
+                  <p title="Invoice lifecycle stage — separate from Payment Status above. 'Issued' means the invoice is filed with IRD; 'Finalized' means someone additionally locked it, which also gives up the ability to cancel it.">
                     <span className="font-medium">Invoice Stage:</span>{" "}
-                    {invoice.status === "draft"
-                      ? "Draft"
-                      : invoice.status === "finalized"
-                        ? "Finalized"
-                        : invoice.status === "cancelled"
-                          ? "Cancelled"
-                          : invoice.status}
+                    {invoiceStageLabel(invoice)}
                   </p>
                   {invoice.paymentMethod && (
                     <p>

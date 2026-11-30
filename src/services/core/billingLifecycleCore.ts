@@ -40,6 +40,31 @@ export function isRecordLocked(
   );
 }
 
+/**
+ * What to call a billing record's lifecycle stage on screen.
+ *
+ * `status` stays "draft" for the entire normal life of an invoice —
+ * `finalizeInvoice` is a deliberate, optional lock-down a user performs, and
+ * nothing in the ordinary flow advances the field (see irdCbmsService's note
+ * on the same point). Printing the raw value therefore labelled 243 of 243
+ * paid, IRD-filed invoices "Draft", which reads as "not a real invoice yet"
+ * to anyone looking at one — the clinic reported exactly that.
+ *
+ * "Draft" is reserved for what it actually describes: an invoice not yet
+ * filed with IRD. Once filed it is issued, whether or not someone later
+ * chose to finalize it.
+ */
+export function invoiceStageLabel(record: {
+  status?: string;
+  irdSynced?: boolean;
+}): string {
+  if (record.status === "cancelled") return "Cancelled";
+  if (record.status === "finalized") return "Finalized";
+  if (record.irdSynced) return "Issued";
+
+  return "Draft (not yet filed)";
+}
+
 export interface FinancialGuardConfig {
   /** Numeric field names whose change counts as "altering financials". */
   financialKeys: string[];
