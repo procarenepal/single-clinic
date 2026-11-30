@@ -305,6 +305,82 @@ export default function StockTab({
     setIsTransactionModalOpen(true);
   };
 
+  /**
+   * Confirm before an entry silently repriced the lot already on the shelf.
+   *
+   * Re-using a batch number — including leaving it blank, which becomes
+   * "DEFAULT" for every medicine — does not add a second lot. It merges the
+   * quantities into the existing batch and overwrites its price and expiry,
+   * so the earlier lot's figures are simply gone. The clinic entered stock
+   * at 2016 expiring 2029, then at 2017 expiring 2030, and ended with one
+   * batch priced 2017: the counter then charged 2017, which looked like the
+   * newest stock being dispensed first.
+   *
+   * A changed expiry is treated as strongly as a changed price — the same
+   * batch number with a different expiry is a different lot by definition.
+   */
+  const confirmBatchOverwrite = async (
+    medicineId: string,
+    batchNumber: string,
+    next: { salePrice?: number; costPrice?: number },
+    nextExpiry?: string,
+  ): Promise<boolean> => {
+    const existing = stockItems.find(
+      (item) =>
+        item.medicineId === medicineId &&
+        (item.batchNumber || "DEFAULT") === batchNumber,
+    );
+
+    if (!existing) return true;
+
+    const priceChanged =
+      typeof next.salePrice === "number" &&
+      typeof existing.salePrice === "number" &&
+      next.salePrice !== existing.salePrice;
+
+    // expiryDate arrives as a Firestore Timestamp, a Date or a string
+    // depending on the read path — the same three shapes openStockModal
+    // already normalises above. Handing a Timestamp straight to
+    // formatLocalDate throws (date.getFullYear is not a function).
+    const prevExpiry = (() => {
+      const raw = existing.expiryDate as any;
+
+      if (!raw) return "";
+
+      const d =
+        typeof raw.toDate === "function"
+          ? raw.toDate()
+          : raw instanceof Date
+            ? raw
+            : parseLocalDate(raw);
+
+      return isNaN(d.getTime()) ? "" : formatLocalDate(d);
+    })();
+    const expiryChanged = Boolean(
+      nextExpiry && prevExpiry && nextExpiry !== prevExpiry,
+    );
+
+    if (!priceChanged && !expiryChanged) return true;
+
+    const changes = [
+      priceChanged
+        ? `price NPR ${existing.salePrice} → NPR ${next.salePrice}`
+        : null,
+      expiryChanged ? `expiry ${prevExpiry} → ${nextExpiry}` : null,
+    ]
+      .filter(Boolean)
+      .join("\n  ");
+
+    return window.confirm(
+      `Batch "${batchNumber}" already holds ${existing.currentStock} unit(s).\n\n` +
+        `Continuing changes that existing batch:\n  ${changes}\n\n` +
+        `This does NOT create a second batch — the old figures are replaced ` +
+        `and the quantities merge.\n\n` +
+        `To keep both lots separate, with their own price and expiry, cancel ` +
+        `and enter a different batch number.`,
+    );
+  };
+
   const handleSaveStock = async () => {
     // reorderLevel is marked required (*) in the form below but was never
     // actually checked here — leaving it blank let `parseInt("")` (NaN)
@@ -382,6 +458,25 @@ export default function StockTab({
           description: "Stock settings updated",
         });
       } else {
+        // Leaving the batch number blank sends every entry to the same
+        // "DEFAULT" batch, so a second lot does not become a second batch —
+        // it overwrites the first lot's price and expiry and merges the
+        // quantities. The clinic hit exactly this: stock entered at 2016
+        // expiring 2029, then at 2017 expiring 2030, left one batch priced
+        // 2017, which read as the system dispensing newest-first.
+        if (
+          !(await confirmBatchOverwrite(
+            stockFormData.medicineId,
+            batchNumber,
+            settings,
+            stockFormData.expiryDate,
+          ))
+        ) {
+          setIsLoading(false);
+
+          return;
+        }
+
         // One transaction creates (or tops up) the batch and logs the
         // opening quantity, instead of a bare document with no ledger row.
         await medicineService.refillBatchStock({
@@ -483,30 +578,20 @@ export default function StockTab({
         // updates that one batch's price.
         const batchNumber = transactionFormData.batchNumber || "DEFAULT";
 
-        // Re-using a batch number does not add a second priced lot, it
-        // reprices the lot already on the shelf — the units bought at the
-        // old rate silently become the new rate, and the old price is gone.
-        // That is almost never what is meant when the price has changed, so
-        // say so plainly rather than leaving it to the field's hint.
-        const newSalePrice = transactionFormData.salePrice
-          ? parseFloat(transactionFormData.salePrice)
-          : undefined;
-        const existingBatch = stockItems.find(
-          (item) =>
-            item.medicineId === transactionFormData.medicineId &&
-            (item.batchNumber || "DEFAULT") === batchNumber,
-        );
-
+        // Same guard as the Add Stock Item path — one implementation, so
+        // the two entry points cannot drift apart on what counts as
+        // overwriting an existing lot.
         if (
-          existingBatch &&
-          typeof newSalePrice === "number" &&
-          typeof existingBatch.salePrice === "number" &&
-          newSalePrice !== existingBatch.salePrice &&
-          !window.confirm(
-            `Batch "${batchNumber}" already holds ${existingBatch.currentStock} unit(s) priced at NPR ${existingBatch.salePrice}.\n\n` +
-              `Continuing reprices those existing units to NPR ${newSalePrice} — the old price is not kept.\n\n` +
-              `To keep both prices, cancel and enter a different batch number for this lot.`,
-          )
+          !(await confirmBatchOverwrite(
+            transactionFormData.medicineId,
+            batchNumber,
+            {
+              salePrice: transactionFormData.salePrice
+                ? parseFloat(transactionFormData.salePrice)
+                : undefined,
+            },
+            transactionFormData.expiryDate,
+          ))
         ) {
           setIsLoading(false);
 
