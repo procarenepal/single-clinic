@@ -28,6 +28,33 @@ export interface SessionReceiptData {
   loggedBy?: string;
 }
 
+/**
+ * Which wallet rows are "a session was performed", and which ticket.
+ *
+ * Transaction History is where staff go to reprint a receipt after the
+ * fact, but a package-tagged deduction is not always a session: refunding
+ * unused sessions removes wallet credit through the same referenceType.
+ * consumeSession is the only writer of this exact note shape, so the
+ * ticket number it records is what separates the two — and it is also the
+ * session number the receipt needs.
+ *
+ * Returns null for anything that is not a session consumption, so callers
+ * can use it as the predicate as well as the parse.
+ */
+export const sessionTicketFromWalletNote = (
+  notes: string | undefined,
+): number | null => {
+  if (!notes) return null;
+
+  const m = /^Consumed 1 session of .+ \(Ticket #(\d+)\)$/.exec(notes.trim());
+
+  if (!m) return null;
+
+  const n = Number(m[1]);
+
+  return Number.isInteger(n) && n > 0 ? n : null;
+};
+
 const escapeHtml = (s: string) =>
   s.replace(/[&<>"']/g, (c) =>
     c === "&"

@@ -37,7 +37,10 @@ import {
 } from "@/components/billing/PaymentCapture";
 import { printHtmlViaIframe } from "@/utils/printHtmlViaIframe";
 import { generateNextVisitSlipHTML } from "@/utils/nextVisitSlipPrinting";
-import { generateSessionReceiptHTML } from "@/utils/sessionReceiptPrinting";
+import {
+  generateSessionReceiptHTML,
+  sessionTicketFromWalletNote,
+} from "@/utils/sessionReceiptPrinting";
 import { formatLocalDate, parseLocalDate } from "@/utils/localDate";
 import ScheduleNextVisitModal from "@/components/packages/ScheduleNextVisitModal";
 
@@ -266,6 +269,70 @@ export default function PatientWalletTab({ patient }: { patient: Patient }) {
     );
 
     printHtmlViaIframe(html);
+  };
+
+  /**
+   * Reprint the receipt for a session already in Transaction History.
+   *
+   * Distinct from handlePrintSessionReceipt above, which stamps "now"
+   * because it fires the moment the session is logged. A reprint has to
+   * carry the date the session was actually performed and the clinician
+   * who actually performed it — reading those off the package's own
+   * ticket — or the reissued copy quietly disagrees with the original.
+   */
+  const handleReprintSessionReceipt = async (t: WalletTransaction) => {
+    const ticket = sessionTicketFromWalletNote(t.notes);
+    const pkg = activePackages.find((p) => p.id === t.referenceId);
+
+    if (!ticket || !pkg) return;
+
+    const fromTicket = (pkg.sessions || []).find(
+      (s) => s.sessionNumber === ticket,
+    );
+    const fromHistory = (pkg.sessionHistory || [])[ticket - 1];
+
+    try {
+      const resolvedClinicId = clinicId || pkg.clinicId;
+      const [clinic, layoutConfig] = await Promise.all([
+        clinicService.getClinicById(resolvedClinicId),
+        clinicService.getPrintLayoutConfig(resolvedClinicId),
+      ]);
+
+      const html = generateSessionReceiptHTML(
+        {
+          receiptNo: pkg.id.slice(0, 8).toUpperCase(),
+          // The wallet row's own timestamp is the fallback: it is written
+          // in the same operation as the ticket, so it is the session's
+          // moment even when an older package has no consumedAt recorded.
+          date:
+            fromTicket?.consumedAt ||
+            fromHistory?.consumedAt ||
+            new Date(t.createdAt),
+          patient: {
+            name: patient.name,
+            regNumber: patient.regNumber,
+            mobile: patient.mobile,
+          },
+          packageName: pkg.packageName,
+          sessionNumber: ticket,
+          totalSessions: pkg.totalSessions,
+          performedBy:
+            fromTicket?.clinicianName || fromHistory?.clinicianName || "—",
+          loggedBy: currentUser?.displayName || undefined,
+        },
+        clinic,
+        layoutConfig,
+      );
+
+      printHtmlViaIframe(html);
+    } catch (err) {
+      console.error("Error reprinting session receipt:", err);
+      addToast({
+        title: "Could not print the receipt",
+        description: "The session record was found but the receipt could not be generated.",
+        color: "danger",
+      });
+    }
   };
 
   const handlePrintNextVisitSlip = async (pkg: PatientPackage) => {
@@ -959,6 +1026,24 @@ export default function PatientWalletTab({ patient }: { patient: Patient }) {
                             "{t.notes}"
                           </div>
                         )}
+                        {/* Reprinting a session receipt belongs here: this
+                            is the only per-session record staff can find
+                            after the fact — the package card above shows
+                            the package, not its individual visits. Hidden
+                            when the package can no longer be resolved (an
+                            expired one is filtered out of the list), since
+                            the receipt needs its name and session count. */}
+                        {sessionTicketFromWalletNote(t.notes) !== null &&
+                          activePackages.some((p) => p.id === t.referenceId) && (
+                            <button
+                              className="mt-1 inline-flex items-center gap-1 text-[11px] font-medium text-primary hover:underline"
+                              type="button"
+                              onClick={() => handleReprintSessionReceipt(t)}
+                            >
+                              <IoPrintOutline className="w-3 h-3" />
+                              Print receipt
+                            </button>
+                          )}
                       </td>
                     </tr>
                   ))}
