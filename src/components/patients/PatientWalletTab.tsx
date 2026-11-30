@@ -497,7 +497,7 @@ export default function PatientWalletTab({ patient }: { patient: Patient }) {
 
     try {
       setRefundSubmitting(true);
-      const { walletAdjustmentFailed } =
+      const { walletAdjustmentFailed, creditNoteFiled } =
         await patientPackageService.refundUnusedSessions(
           refundPkg.id,
           amountNum,
@@ -519,6 +519,19 @@ export default function PatientWalletTab({ patient }: { patient: Patient }) {
             : `${sessionsNum} session(s) refunded — NPR ${amountNum.toLocaleString()} returned (${methodLabel}), matching wallet credit removed.${sessionsNum < unusedNow ? ` ${unusedNow - sessionsNum} session(s) still usable.` : " Package closed."}`,
         color: "success",
       });
+
+      // The money has gone back either way. If IRD did not see the
+      // reversal, that is an accounting problem staff have to resolve
+      // outside the app — it must not be a line in a log nobody reads.
+      if (!creditNoteFiled) {
+        addToast({
+          title: "Refund done — but NOT filed with IRD",
+          description:
+            "This invoice already has a credit note, and only one is allowed per invoice. The refund is recorded, but the filed revenue has not been reduced. Tell your accountant to reverse this manually.",
+          color: "danger",
+          duration: 20000,
+        });
+      }
 
       // The full package value was credited to the wallet at purchase, so
       // the unused portion being refunded is already sitting in the

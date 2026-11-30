@@ -838,7 +838,7 @@ export const patientPackageService = {
      * them.
      */
     sessionsToRefund?: number,
-  ): Promise<{ walletAdjustmentFailed: boolean }> {
+  ): Promise<{ walletAdjustmentFailed: boolean; creditNoteFiled: boolean }> {
     try {
       const docRef = doc(db, PATIENT_PACKAGES_COLLECTION, id);
       const docSnap = await getDoc(docRef);
@@ -1023,6 +1023,11 @@ export const patientPackageService = {
 
       const method = refundMethod || "wallet";
       let walletAdjustmentFailed = false;
+      // Whether IRD actually saw this reversal. The system allows ONE credit
+      // note per invoice, so a second refund against the same package sale
+      // files nothing — the money goes back but the filed revenue does not
+      // move. That used to be a console warning nobody would ever read.
+      let creditNoteFiled = false;
 
       // The FULL package value was credited to the wallet upfront at sale
       // (SellPackageModal.addFunds credits walletCreditAmount in full;
@@ -1105,10 +1110,14 @@ export const patientPackageService = {
             "./appointmentBillingService"
           );
 
-          await appointmentBillingService.issuePartialCreditNote(
+          const creditNoteId = await appointmentBillingService.issuePartialCreditNote(
             (data as any).billingId,
             commissionReversalRatio,
-            `Refund for ${unusedSessions} unused session(s) of ${data.packageName}. Reason: ${reason}`,
+            // The sessions actually being refunded now — not every session
+            // that happens to be refundable, which is what this said before
+            // partial refunds existed and would have filed "5 unused
+            // session(s)" for a refund of 2.
+            `Refund for ${refundingSessions} session(s) of ${data.packageName}. Reason: ${reason}`,
             createdBy,
             {
               // The wallet was credited for the exact refund amount above
@@ -1118,6 +1127,8 @@ export const patientPackageService = {
               refundMethod: method,
             },
           );
+
+          creditNoteFiled = Boolean(creditNoteId);
         } catch (creditNoteError) {
           console.error(
             "Error issuing IRD credit note for refunded package:",
@@ -1163,7 +1174,7 @@ export const patientPackageService = {
         },
       });
 
-      return { walletAdjustmentFailed };
+      return { walletAdjustmentFailed, creditNoteFiled };
     } catch (error) {
       console.error("Error refunding unused sessions:", error);
       throw error;

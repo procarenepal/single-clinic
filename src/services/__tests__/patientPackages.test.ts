@@ -508,7 +508,7 @@ describe("refundUnusedSessions — happy path", () => {
       "staff_1",
     );
 
-    expect(result).toEqual({ walletAdjustmentFailed: false });
+    expect(result).toMatchObject({ walletAdjustmentFailed: false });
     expect(addDocMock).not.toHaveBeenCalled();
 
     // No wallet transaction at all for the default "wallet" method — only
@@ -562,7 +562,7 @@ describe("refundUnusedSessions — happy path", () => {
       "cash",
     );
 
-    expect(result).toEqual({ walletAdjustmentFailed: false });
+    expect(result).toMatchObject({ walletAdjustmentFailed: false });
 
     // Four transaction/updateDoc writes: the claim's refundClaimedAt, the
     // wallet ledger row (set), the balance decrement, then the package
@@ -612,7 +612,7 @@ describe("refundUnusedSessions — happy path", () => {
       "cash",
     );
 
-    expect(result).toEqual({ walletAdjustmentFailed: true });
+    expect(result).toMatchObject({ walletAdjustmentFailed: true });
 
     // Two updateDoc writes: the claim's refundClaimedAt, then the package
     // status update — the wallet deduction transaction itself threw
@@ -763,7 +763,7 @@ describe("refundUnusedSessions — commission/credit-note ratio (price vs wallet
         "test",
         "staff_1",
       ),
-    ).resolves.toEqual({ walletAdjustmentFailed: false });
+    ).resolves.toMatchObject({ walletAdjustmentFailed: false });
 
     // The credit note is still attempted even though commission reversal
     // threw — each is independently best-effort, not a chain.
@@ -1036,7 +1036,7 @@ describe("refundUnusedSessions — concurrency guard (bug fix)", () => {
       "staff_1",
     );
 
-    expect(result).toEqual({ walletAdjustmentFailed: false });
+    expect(result).toMatchObject({ walletAdjustmentFailed: false });
     expect(updateDocMock).toHaveBeenCalledTimes(2); // claim + final status
   });
 });
@@ -1364,7 +1364,7 @@ describe("refundUnusedSessions — cap is frozen at sale, not re-read from the c
       "staff_1",
     );
 
-    expect(result).toEqual({ walletAdjustmentFailed: false });
+    expect(result).toMatchObject({ walletAdjustmentFailed: false });
     expect(getDocMock).toHaveBeenCalledTimes(2);
   });
 
@@ -1404,7 +1404,7 @@ describe("refundUnusedSessions — cap is frozen at sale, not re-read from the c
       "staff_1",
     );
 
-    expect(result).toEqual({ walletAdjustmentFailed: false });
+    expect(result).toMatchObject({ walletAdjustmentFailed: false });
   });
 });
 
@@ -1739,5 +1739,58 @@ describe("refundUnusedSessions — a booked session is not refundable", () => {
     // 1 used + 3 refunded = 4 of 5; the booked one is still outstanding, so
     // the package must stay open for it to be consumed.
     expect(pkgUpdate.status).toBe("active");
+  });
+});
+
+describe("refundUnusedSessions — says whether IRD actually saw the reversal", () => {
+  const withBilling = (over = {}) =>
+    makePackage({ billingId: "bill_1", perSessionValue: 100, ...over });
+
+  it("reports creditNoteFiled when the credit note is issued", async () => {
+    issuePartialCreditNoteMock.mockResolvedValueOnce("cn_doc_id");
+    getDocMock.mockResolvedValueOnce({ exists: () => true, data: () => withBilling({ totalSessions: 5, usedSessions: 0 }) });
+    getDocMock.mockResolvedValueOnce({ exists: () => true, data: () => withBilling({ totalSessions: 5, usedSessions: 0 }) });
+
+    const result = await patientPackageService.refundUnusedSessions(
+      "pkg_1", 100, "r", "staff_1", "wallet", 1,
+    );
+
+    expect(result.creditNoteFiled).toBe(true);
+  });
+
+  it("reports creditNoteFiled FALSE when the invoice already has one", async () => {
+    // issuePartialCreditNote returns null rather than throwing when the
+    // invoice already carries a credit note — the silent case that let a
+    // second refund go unfiled with IRD.
+    issuePartialCreditNoteMock.mockResolvedValueOnce(null);
+    getDocMock.mockResolvedValueOnce({ exists: () => true, data: () => withBilling({ totalSessions: 5, usedSessions: 0, refundedSessions: 1, refundedAmount: 100 }) });
+    getDocMock.mockResolvedValueOnce({ exists: () => true, data: () => withBilling({ totalSessions: 5, usedSessions: 0, refundedSessions: 1, refundedAmount: 100 }) });
+
+    const result = await patientPackageService.refundUnusedSessions(
+      "pkg_1", 100, "second refund", "staff_1", "wallet", 1,
+    );
+
+    // The refund itself still completed — the money went back.
+    expect(result.creditNoteFiled).toBe(false);
+  });
+
+  it("names only the sessions actually being refunded in the credit note", async () => {
+    issuePartialCreditNoteMock.mockResolvedValueOnce("cn_doc_id");
+    getDocMock.mockResolvedValueOnce({ exists: () => true, data: () => withBilling({ totalSessions: 5, usedSessions: 0 }) });
+    getDocMock.mockResolvedValueOnce({ exists: () => true, data: () => withBilling({ totalSessions: 5, usedSessions: 0 }) });
+
+    await patientPackageService.refundUnusedSessions(
+      "pkg_1", 200, "partial", "staff_1", "wallet", 2,
+    );
+
+    // Said "5 unused session(s)" before — every refundable session, not the
+    // 2 being handed back.
+    expect(issuePartialCreditNoteMock).toHaveBeenCalledWith(
+      "bill_1",
+      expect.any(Number),
+      expect.stringContaining("2 session(s)"),
+      "staff_1",
+      expect.any(Object),
+    );
   });
 });
