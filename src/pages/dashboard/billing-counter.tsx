@@ -438,6 +438,56 @@ export default function BillingCounterPage() {
   };
 
   /**
+   * Pick the attending clinician, and adopt any service line that does not
+   * have one yet.
+   *
+   * A line resolves its commission once, when it is added, from whoever is
+   * selected at that moment. Add the service first and choose the clinician
+   * second — the natural order when the patient is standing there — and the
+   * line froze at the clinic-wide default (0 here), while the clinician
+   * landed only on the invoice header. recordPayment then grouped the money
+   * to the right doctor but read the line's 0%, so the whole invoice paid no
+   * commission at all and nothing on screen said so. Seen live on
+   * INV-2083.084-0246: NPR 10,000 of Botox, NPR 0 to the doctor.
+   *
+   * Only lines with no clinician are adopted. An invoice can legitimately
+   * split across people — a doctor's consultation beside an expert's
+   * procedure — so a line that already names someone is never reassigned.
+   */
+  const selectAttendingClinician = (nextDoctorId: string) => {
+    setDoctorId(nextDoctorId);
+
+    if (!nextDoctorId) return;
+
+    const clinician = clinicians.find((c) => c.id === nextDoctorId) || null;
+
+    setItems((prev) =>
+      prev.map((item) => {
+        if (item.doctorId) return item;
+        if (item.calculateCommission === false) return item;
+
+        const apptType = apptTypes.find((t) => t.id === item.appointmentTypeId);
+
+        if (!apptType) return item;
+
+        const { calculateCommission, commission } = resolveLineCommission(
+          apptType as any,
+          { defaultCommission: defaultCommissionFor(nextDoctorId) },
+        );
+
+        return {
+          ...item,
+          doctorId: nextDoctorId,
+          doctorName: clinician?.name,
+          performerKind: clinician?.kind,
+          calculateCommission,
+          commission,
+        };
+      }),
+    );
+  };
+
+  /**
    * What a given referrer's commission is calculated on.
    *
    * Two rules, both standard commission practice and both already applied by
@@ -976,10 +1026,10 @@ export default function BillingCounterPage() {
             />
             <Select
               label="Attending clinician"
-              placeholder="Optional — applied to new service lines"
+              placeholder="Optional — also fills any service line with no clinician"
               selectedKeys={doctorId ? [doctorId] : []}
               onSelectionChange={(k) =>
-                setDoctorId(String(Array.from(k)[0] ?? ""))
+                selectAttendingClinician(String(Array.from(k)[0] ?? ""))
               }
             >
               {clinicians.map((c) => (
