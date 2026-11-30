@@ -398,37 +398,50 @@ export const patientPackageService = {
       let deductedSessionCost = 0;
 
       if (data.packageId && totalSessions > 0) {
+        // Same frozen-at-sale figure the refund cap uses, for the same
+        // reason: perSessionValue is what this package was sold on, while
+        // the catalogue is what the package costs TODAY. Deducting from the
+        // catalogue meant repricing a package silently changed how much
+        // came out of the wallet for every patient still working through
+        // one they had already paid for.
+        //
+        // The fallback (packages sold before the field existed) rounds to
+        // 2dp rather than whole rupees — Math.round left 50,000 over 6
+        // sessions deducting 8,333 six times and stranding 2 rupees in the
+        // wallet that no session would ever claim.
         const pkgRef = doc(db, "treatmentPackages", data.packageId);
-        const pkgSnap = await getDoc(pkgRef);
+        const pkgSnap =
+          typeof data.perSessionValue === "number" ? null : await getDoc(pkgRef);
 
-        if (pkgSnap.exists()) {
-          const pkgData = pkgSnap.data();
-          const walletCreditAmount = pkgData.walletCreditAmount || 0;
+        if (typeof data.perSessionValue === "number" || pkgSnap?.exists()) {
+          const sessionCost =
+            typeof data.perSessionValue === "number"
+              ? data.perSessionValue
+              : Math.round(
+                  ((pkgSnap!.data()!.walletCreditAmount || 0) / totalSessions) *
+                    100,
+                ) / 100;
 
-          if (walletCreditAmount > 0) {
-            const sessionCost = Math.round(walletCreditAmount / totalSessions);
+          if (sessionCost > 0) {
+            const { walletService } = await import("./walletService");
 
-            if (sessionCost > 0) {
-              const { walletService } = await import("./walletService");
-
-              await walletService.deductFunds(
-                data.patientId,
-                data.clinicId,
-                sessionCost,
-                // `data` came from docSnap.data(), which never includes the
-                // document's own id — `id` (the function's own parameter)
-                // is the actual patientPackage id. Using data.id here always
-                // passed undefined, which Firestore rejects when writing the
-                // wallet transaction (Transaction.set() invalid data error).
-                id,
-                `Consumed 1 session of ${data.packageName} (Ticket #${currentUsed + 1})`,
-                // Must be the signed-in user, not the clinicianId — see the
-                // performedBy doc comment on this function's auditData param.
-                auditData?.performedBy || auditData?.clinicianId || "system",
-                "package",
-              );
-              deductedSessionCost = sessionCost;
-            }
+            await walletService.deductFunds(
+              data.patientId,
+              data.clinicId,
+              sessionCost,
+              // `data` came from docSnap.data(), which never includes the
+              // document's own id — `id` (the function's own parameter)
+              // is the actual patientPackage id. Using data.id here always
+              // passed undefined, which Firestore rejects when writing the
+              // wallet transaction (Transaction.set() invalid data error).
+              id,
+              `Consumed 1 session of ${data.packageName} (Ticket #${currentUsed + 1})`,
+              // Must be the signed-in user, not the clinicianId — see the
+              // performedBy doc comment on this function's auditData param.
+              auditData?.performedBy || auditData?.clinicianId || "system",
+              "package",
+            );
+            deductedSessionCost = sessionCost;
           }
         }
       }

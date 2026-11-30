@@ -1407,3 +1407,82 @@ describe("refundUnusedSessions — cap is frozen at sale, not re-read from the c
     expect(result).toEqual({ walletAdjustmentFailed: false });
   });
 });
+
+describe("consumeSession — the per-session deduction is frozen at sale too", () => {
+  it("deducts perSessionValue and never reads the catalogue", async () => {
+    // Deducting from the catalogue meant repricing a package changed how
+    // much came out of the wallet for patients still working through one
+    // they had already paid for.
+    const deductFundsSpy = vi.spyOn(walletService, "deductFunds");
+
+    getDocMock.mockResolvedValueOnce({
+      exists: () => true,
+      data: () =>
+        makePackage({ usedSessions: 0, totalSessions: 2, perSessionValue: 600 }),
+    });
+    // deductFunds' in-transaction patient read. If the catalogue were still
+    // being read, THIS mock would be consumed by it instead.
+    getDocMock.mockResolvedValueOnce({
+      exists: () => true,
+      data: () => ({ walletBalance: 5000 }),
+    });
+    getDocMock.mockResolvedValueOnce({
+      exists: () => true,
+      data: () =>
+        makePackage({ usedSessions: 0, totalSessions: 2, perSessionValue: 600 }),
+    });
+
+    await patientPackageService.consumeSession("pkg_1", {
+      appointmentId: "appt_1",
+      performedBy: "staff_1",
+    });
+
+    expect(deductFundsSpy).toHaveBeenCalledWith(
+      "pat_1",
+      "clinic_1",
+      600,
+      "pkg_1",
+      expect.any(String),
+      "staff_1",
+      "package",
+    );
+  });
+
+  it("keeps 2dp on the legacy catalogue fallback instead of whole rupees", async () => {
+    // 50,000 over 6 is 8333.33. Whole-rupee rounding deducted 8,333 six
+    // times and stranded 2 rupees no session would ever claim.
+    const deductFundsSpy = vi.spyOn(walletService, "deductFunds");
+
+    getDocMock.mockResolvedValueOnce({
+      exists: () => true,
+      data: () => makePackage({ usedSessions: 0, totalSessions: 6 }),
+    });
+    getDocMock.mockResolvedValueOnce({
+      exists: () => true,
+      data: () => ({ walletCreditAmount: 50000 }),
+    });
+    getDocMock.mockResolvedValueOnce({
+      exists: () => true,
+      data: () => ({ walletBalance: 60000 }),
+    });
+    getDocMock.mockResolvedValueOnce({
+      exists: () => true,
+      data: () => makePackage({ usedSessions: 0, totalSessions: 6 }),
+    });
+
+    await patientPackageService.consumeSession("pkg_1", {
+      appointmentId: "appt_1",
+      performedBy: "staff_1",
+    });
+
+    expect(deductFundsSpy).toHaveBeenCalledWith(
+      "pat_1",
+      "clinic_1",
+      8333.33,
+      "pkg_1",
+      expect.any(String),
+      "staff_1",
+      "package",
+    );
+  });
+});
