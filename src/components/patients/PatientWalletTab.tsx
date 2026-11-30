@@ -71,6 +71,9 @@ export default function PatientWalletTab({ patient }: { patient: Patient }) {
 
   const [refundPkg, setRefundPkg] = useState<PatientPackage | null>(null);
   const [refundAmount, setRefundAmount] = useState("");
+  // How many of the still-unused sessions are being given up. Separate from
+  // the amount so a partial refund leaves the rest of the package usable.
+  const [refundSessions, setRefundSessions] = useState("");
   const [refundReason, setRefundReason] = useState("");
   const [refundMethod, setRefundMethod] = useState("cash");
   const [refundSubmitting, setRefundSubmitting] = useState(false);
@@ -410,21 +413,28 @@ export default function PatientWalletTab({ patient }: { patient: Patient }) {
         ? pkgSnap.data().walletCreditAmount || 0
         : 0;
       const unusedSessions = Math.max(
-        pkg.totalSessions - pkg.usedSessions,
+        pkg.totalSessions - pkg.usedSessions - (pkg.refundedSessions || 0),
         0,
       );
-      // Must match refundUnusedSessions's own cap EXACTLY (same per-session
-      // rounding, then multiply) — rounding the per-session value first and
-      // then multiplying is NOT the same as multiplying first and rounding
-      // once at the end (e.g. walletCreditAmount 50000 over 6 sessions:
-      // round(50000/6)*3 = 8333*3 = 24999, but round(50000*3/6) = 25000).
-      // Suggesting the latter pre-filled a refund amount the very next
-      // submit would reject as exceeding the server-enforced cap.
+
+      setRefundSessions(String(unusedSessions));
+      // Must match refundUnusedSessions's own cap EXACTLY, including which
+      // per-session figure it uses: the sale-time perSessionValue when the
+      // package has one, the catalogue only as the legacy fallback. Suggest
+      // the other one and the very next submit is rejected for exceeding a
+      // cap the user never saw.
+      //
+      // Rounding order matters too — rounding per session and then
+      // multiplying is not the same as multiplying and rounding once
+      // (50,000 over 6: round(50000/6)*3 = 24,999, round(50000*3/6) =
+      // 25,000), so this mirrors the server's order as well as its inputs.
       const sessionCost =
-        pkg.totalSessions > 0
-          ? Math.round(walletCreditAmount / pkg.totalSessions)
-          : 0;
-      const suggested = sessionCost * unusedSessions;
+        typeof pkg.perSessionValue === "number"
+          ? pkg.perSessionValue
+          : pkg.totalSessions > 0
+            ? Math.round((walletCreditAmount / pkg.totalSessions) * 100) / 100
+            : 0;
+      const suggested = Math.round(sessionCost * unusedSessions * 100) / 100;
 
       setRefundAmount(String(suggested));
     } catch (error) {
@@ -449,6 +459,23 @@ export default function PatientWalletTab({ patient }: { patient: Patient }) {
 
       return;
     }
+    const unusedNow = Math.max(
+      (refundPkg.totalSessions || 0) -
+        (refundPkg.usedSessions || 0) -
+        (refundPkg.refundedSessions || 0),
+      0,
+    );
+    const sessionsNum = parseInt(refundSessions, 10);
+
+    if (!Number.isInteger(sessionsNum) || sessionsNum < 1 || sessionsNum > unusedNow) {
+      addToast({
+        title: "Invalid session count",
+        description: `Choose between 1 and ${unusedNow} session(s) to refund.`,
+        color: "warning",
+      });
+
+      return;
+    }
     if (!refundReason.trim()) {
       addToast({
         title: "Reason required",
@@ -468,6 +495,7 @@ export default function PatientWalletTab({ patient }: { patient: Patient }) {
           refundReason.trim(),
           currentUser.uid,
           refundMethod,
+          sessionsNum,
         );
 
       const methodLabel =
@@ -478,8 +506,8 @@ export default function PatientWalletTab({ patient }: { patient: Patient }) {
         title: "Refund Processed",
         description:
           refundMethod === "wallet"
-            ? `Package closed — NPR ${amountNum.toLocaleString()} stays as wallet credit (already there from the original purchase).`
-            : `NPR ${amountNum.toLocaleString()} refunded (${methodLabel}) — matching wallet credit removed.`,
+            ? `${sessionsNum} session(s) refunded — NPR ${amountNum.toLocaleString()} stays as wallet credit (already there from the original purchase).${sessionsNum < unusedNow ? ` ${unusedNow - sessionsNum} session(s) still usable.` : " Package closed."}`
+            : `${sessionsNum} session(s) refunded — NPR ${amountNum.toLocaleString()} returned (${methodLabel}), matching wallet credit removed.${sessionsNum < unusedNow ? ` ${unusedNow - sessionsNum} session(s) still usable.` : " Package closed."}`,
         color: "success",
       });
 
@@ -1257,6 +1285,30 @@ export default function PatientWalletTab({ patient }: { patient: Patient }) {
                 </span>{" "}
                 unused session(s) of {refundPkg.totalSessions}.
               </p>
+              <div>
+                <label className="text-[12px] font-medium text-text-muted mb-1 block">
+                  Sessions to refund
+                </label>
+                <input
+                  required
+                  className="w-full px-3 py-2 text-[13px] border border-border-base rounded focus:outline-none focus:border-primary"
+                  max={Math.max(
+                    (refundPkg.totalSessions || 0) -
+                      (refundPkg.usedSessions || 0) -
+                      (refundPkg.refundedSessions || 0),
+                    0,
+                  )}
+                  min="1"
+                  step="1"
+                  type="number"
+                  value={refundSessions}
+                  onChange={(e) => setRefundSessions(e.target.value)}
+                />
+                <p className="text-[11px] text-text-muted mt-1">
+                  Refund fewer than all of them and the rest stay usable — the
+                  package only closes once none are left.
+                </p>
+              </div>
               <div>
                 <label className="text-[12px] font-medium text-text-muted mb-1 block">
                   Refund Amount (NPR)

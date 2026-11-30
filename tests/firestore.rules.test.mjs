@@ -43,6 +43,8 @@ async function reset() {
       setDoc(doc(db, "patientPackages", "pkg1"), { clinicId: "default", patientId: "p1", packageId: "pk1", packageName: "X", branchId: "default", totalSessions: 5, usedSessions: 1, perSessionValue: 100, status: "active", createdBy: STAFF }),
       setDoc(doc(db, "patientPackages", "pkg_expired"), { clinicId: "default", patientId: "p1", packageId: "pk1", packageName: "X", branchId: "default", totalSessions: 5, usedSessions: 1, perSessionValue: 100, status: "expired", createdBy: STAFF }),
       setDoc(doc(db, "patientPackages", "pkg_completed"), { clinicId: "default", patientId: "p1", packageId: "pk1", packageName: "X", branchId: "default", totalSessions: 5, usedSessions: 5, perSessionValue: 100, status: "completed", createdBy: STAFF }),
+      setDoc(doc(db, "patientPackages", "pkg_partial"), { clinicId: "default", patientId: "p1", packageId: "pk1", packageName: "X", branchId: "default", totalSessions: 5, usedSessions: 1, perSessionValue: 100, status: "active", createdBy: STAFF }),
+      setDoc(doc(db, "patientPackages", "pkg_partial2"), { clinicId: "default", patientId: "p1", packageId: "pk1", packageName: "X", branchId: "default", totalSessions: 5, usedSessions: 1, perSessionValue: 100, status: "active", refundedSessions: 2, refundedAmount: 200, refundReason: "r", refundedAt: now(), createdBy: STAFF }),
       setDoc(doc(db, "patientPackages", "pkg_refunded"), { clinicId: "default", patientId: "p1", packageId: "pk1", packageName: "X", branchId: "default", totalSessions: 5, usedSessions: 1, perSessionValue: 100, status: "refunded", refundedAt: now(), refundedAmount: 400, refundReason: "r", refundedSessions: 4, createdBy: STAFF }),
       setDoc(doc(db, "appointmentBillingSettings", "default"), { clinicId: "default", frontOffice: { discountRoles: ["clinic-admin"] } }),
       // Commission records: one owing in full, one paid in full, one cancelled, and one per sibling collection.
@@ -259,8 +261,39 @@ await t("packages: refunded is terminal and its fields cannot be rewritten", asy
   await assertFails(updateDoc(doc(as(ADMIN), "patientPackages", "pkg_refunded"), { status: "active" }));
   await assertFails(updateDoc(doc(as(ADMIN), "patientPackages", "pkg_refunded"), { refundedAmount: 1 }));
 });
-await t("packages: refund fields cannot be set without the status moving to refunded", () =>
-  assertFails(updateDoc(doc(as(STAFF), "patientPackages", "pkg1"), { refundedAt: now(), refundedAmount: 400 })));
+// A partial refund deliberately leaves the package OPEN now: refunding 2 of
+// pkg1's 4 unused sessions must not close it, or the clinic can neither
+// refund the other 2 nor let the patient use them.
+await t("packages: a partial refund is allowed to leave the package active", () =>
+  assertSucceeds(updateDoc(doc(as(STAFF), "patientPackages", "pkg1"), {
+    refundedAt: now(), refundedAmount: 200, refundReason: "partial", refundedSessions: 2,
+  })));
+await t("packages: a second partial refund can add to the first", () =>
+  assertSucceeds(updateDoc(doc(as(STAFF), "patientPackages", "pkg1"), {
+    refundedAt: now(), refundedAmount: 300, refundReason: "more", refundedSessions: 3,
+  })));
+await t("packages: a refund can never be reduced or erased", async () => {
+  await assertFails(updateDoc(doc(as(ADMIN), "patientPackages", "pkg1"), { refundedSessions: 1 }));
+  await assertFails(updateDoc(doc(as(ADMIN), "patientPackages", "pkg1"), { refundedAmount: 10 }));
+});
+await t("packages: the figures cannot be bumped without saying when and why", async () => {
+  await assertFails(updateDoc(doc(as(STAFF), "patientPackages", "pkg1"), { refundedSessions: 4 }));
+  await assertFails(updateDoc(doc(as(STAFF), "patientPackages", "pkg1"), { refundedAmount: 9999 }));
+});
+await t("packages: cannot refund more sessions than remain unused", () =>
+  assertFails(updateDoc(doc(as(STAFF), "patientPackages", "pkg1"), {
+    refundedAt: now(), refundedAmount: 900, refundReason: "too many", refundedSessions: 9,
+  })));
+await t("packages: cannot be closed as refunded while sessions remain", () =>
+  assertFails(updateDoc(doc(as(STAFF), "patientPackages", "pkg_partial"), {
+    status: "refunded", refundedAt: now(), refundedAmount: 100, refundReason: "r", refundedSessions: 1,
+  })));
+await t("packages: closing as refunded is allowed once nothing is left", () =>
+  assertSucceeds(updateDoc(doc(as(STAFF), "patientPackages", "pkg_partial"), {
+    status: "refunded", refundedAt: now(), refundedAmount: 400, refundReason: "r", refundedSessions: 4,
+  })));
+await t("packages: a refunded session cannot then be consumed", () =>
+  assertFails(updateDoc(doc(as(STAFF), "patientPackages", "pkg_partial2"), { usedSessions: 4 })));
 
 
 // ── patients: delete ─────────────────────────────────────────────────────────

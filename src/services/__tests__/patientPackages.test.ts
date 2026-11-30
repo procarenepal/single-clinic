@@ -1486,3 +1486,159 @@ describe("consumeSession — the per-session deduction is frozen at sale too", (
     );
   });
 });
+
+describe("refundUnusedSessions — partial refunds leave the package open", () => {
+  it("refunds only the chosen sessions and keeps the package active", async () => {
+    // The reported bug: refunding 2 of 5 unused sessions closed the whole
+    // package, so the other 3 could be neither refunded nor used.
+    getDocMock.mockResolvedValueOnce({
+      exists: () => true,
+      data: () =>
+        makePackage({ totalSessions: 5, usedSessions: 0, perSessionValue: 100 }),
+    });
+    getDocMock.mockResolvedValueOnce({
+      exists: () => true,
+      data: () =>
+        makePackage({ totalSessions: 5, usedSessions: 0, perSessionValue: 100 }),
+    });
+
+    await patientPackageService.refundUnusedSessions(
+      "pkg_1",
+      200,
+      "partial",
+      "staff_1",
+      "wallet",
+      2,
+    );
+
+    const pkgUpdate = updateDocMock.mock.calls[1][1];
+
+    expect(pkgUpdate.refundedSessions).toBe(2);
+    expect(pkgUpdate.refundedAmount).toBe(200);
+    // Still active — 3 sessions remain to use or refund later.
+    expect(pkgUpdate.status).toBe("active");
+  });
+
+  it("accumulates a second refund onto the first", async () => {
+    getDocMock.mockResolvedValueOnce({
+      exists: () => true,
+      data: () =>
+        makePackage({
+          totalSessions: 5,
+          usedSessions: 0,
+          perSessionValue: 100,
+          refundedSessions: 2,
+          refundedAmount: 200,
+        }),
+    });
+    getDocMock.mockResolvedValueOnce({
+      exists: () => true,
+      data: () =>
+        makePackage({
+          totalSessions: 5,
+          usedSessions: 0,
+          perSessionValue: 100,
+          refundedSessions: 2,
+          refundedAmount: 200,
+        }),
+    });
+
+    await patientPackageService.refundUnusedSessions(
+      "pkg_1",
+      100,
+      "second",
+      "staff_1",
+      "wallet",
+      1,
+    );
+
+    const pkgUpdate = updateDocMock.mock.calls[1][1];
+
+    expect(pkgUpdate.refundedSessions).toBe(3);
+    expect(pkgUpdate.refundedAmount).toBe(300);
+    expect(pkgUpdate.status).toBe("active");
+  });
+
+  it("closes the package only when nothing unused is left", async () => {
+    getDocMock.mockResolvedValueOnce({
+      exists: () => true,
+      data: () =>
+        makePackage({
+          totalSessions: 5,
+          usedSessions: 1,
+          perSessionValue: 100,
+          refundedSessions: 3,
+          refundedAmount: 300,
+        }),
+    });
+    getDocMock.mockResolvedValueOnce({
+      exists: () => true,
+      data: () =>
+        makePackage({
+          totalSessions: 5,
+          usedSessions: 1,
+          perSessionValue: 100,
+          refundedSessions: 3,
+          refundedAmount: 300,
+        }),
+    });
+
+    await patientPackageService.refundUnusedSessions(
+      "pkg_1",
+      100,
+      "last one",
+      "staff_1",
+      "wallet",
+      1,
+    );
+
+    const pkgUpdate = updateDocMock.mock.calls[1][1];
+
+    expect(pkgUpdate.refundedSessions).toBe(4);
+    expect(pkgUpdate.status).toBe("refunded");
+  });
+
+  it("refuses more sessions than remain unused", async () => {
+    getDocMock.mockResolvedValueOnce({
+      exists: () => true,
+      data: () =>
+        makePackage({
+          totalSessions: 5,
+          usedSessions: 1,
+          perSessionValue: 100,
+          refundedSessions: 2,
+        }),
+    });
+
+    await expect(
+      patientPackageService.refundUnusedSessions(
+        "pkg_1",
+        500,
+        "too many",
+        "staff_1",
+        "wallet",
+        3,
+      ),
+    ).rejects.toThrow(/between 1 and 2/i);
+  });
+
+  it("caps the amount at the sessions being refunded, not all unused", async () => {
+    getDocMock.mockResolvedValueOnce({
+      exists: () => true,
+      data: () =>
+        makePackage({ totalSessions: 5, usedSessions: 0, perSessionValue: 100 }),
+    });
+
+    // 2 sessions * 100 = 200 is the ceiling, even though 5 are unused.
+    await expect(
+      patientPackageService.refundUnusedSessions(
+        "pkg_1",
+        201,
+        "over",
+        "staff_1",
+        "wallet",
+        2,
+      ),
+    ).rejects.toThrow(/cannot exceed/i);
+  });
+});

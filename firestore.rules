@@ -555,7 +555,14 @@ match /patientPackages/{docId} {
   function packageUsageIsSane() {
     let before = resource.data.get('usedSessions', 0);
     let after = request.resource.data.get('usedSessions', 0);
-    return after >= before && after <= request.resource.data.get('totalSessions', 0);
+    // Sessions already refunded are no longer the patient's to consume, so
+    // the ceiling is what was bought MINUS what was handed back — not the
+    // original size. Without this a partially refunded package could still
+    // be consumed down to its full totalSessions, giving away the sessions
+    // the clinic just paid out for.
+    return after >= before
+        && after <= request.resource.data.get('totalSessions', 0)
+                    - request.resource.data.get('refundedSessions', 0);
   }
   function packageStatusIsSane() {
     let before = resource.data.get('status', 'active');
@@ -564,15 +571,37 @@ match /patientPackages/{docId} {
         || (before == 'active' && after in ['completed', 'expired', 'refunded'])
         || (before == 'expired' && after == 'refunded');
   }
+  // Refunds accumulate rather than being written once.
+  //
+  // This used to require that setting refundedAt also set status
+  // 'refunded', and then froze every refund field forever. That made ONE
+  // refund the only refund: a clinic refunding 2 of 5 unused sessions
+  // closed the package outright, could not refund the other 3, and could
+  // not let the patient use them either. The anti-tamper intent is kept by
+  // making the figures monotonic instead of immutable — a refund can never
+  // be reduced or erased, only added to — and by only allowing the package
+  // to be closed as 'refunded' once nothing unused is left on it.
   function packageRefundFieldsAreSane() {
-    let before = resource.data.get('refundedAt', null);
-    return before == null
-      ? (request.resource.data.get('refundedAt', null) == null
-         || request.resource.data.get('status', '') == 'refunded')
-      : (request.resource.data.get('refundedAt', null) == before
-         && request.resource.data.get('refundedAmount', null) == resource.data.get('refundedAmount', null)
-         && request.resource.data.get('refundReason', null) == resource.data.get('refundReason', null)
-         && request.resource.data.get('refundedSessions', null) == resource.data.get('refundedSessions', null));
+    let totalSessions = request.resource.data.get('totalSessions', 0);
+    let usedAfter = request.resource.data.get('usedSessions', 0);
+    let refundedBefore = resource.data.get('refundedSessions', 0);
+    let refundedAfter = request.resource.data.get('refundedSessions', 0);
+    let amountBefore = resource.data.get('refundedAmount', 0);
+    let amountAfter = request.resource.data.get('refundedAmount', 0);
+
+    return refundedAfter >= refundedBefore
+        && amountAfter >= amountBefore
+        && refundedAfter <= totalSessions - usedAfter + refundedBefore
+        // Closing the package means there is genuinely nothing left to use
+        // or to refund; a partial refund leaves it open.
+        && (request.resource.data.get('status', '') != 'refunded'
+            || usedAfter + refundedAfter >= totalSessions)
+        // A refund of any size has to say when and why, so a silent bump
+        // of EITHER figure is still rejected — inflating the amount while
+        // refunding no sessions is exactly the tamper this guards.
+        && ((refundedAfter == refundedBefore && amountAfter == amountBefore)
+            || (request.resource.data.get('refundedAt', null) != null
+                && request.resource.data.get('refundReason', null) != null));
   }
 
   allow update: if isAuthenticated() &&

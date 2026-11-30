@@ -384,7 +384,11 @@ export const patientPackageService = {
         );
       }
 
-      if (currentUsed >= totalSessions) {
+      // Sessions already refunded have been paid back and are no longer
+      // the patient's to take, so the ceiling is what was bought minus
+      // what was handed back. A partially refunded package stays usable
+      // for the remainder, which is the whole point of allowing one.
+      if (currentUsed >= totalSessions - (data.refundedSessions || 0)) {
         throw new Error("Cannot consume session: No sessions remaining in this package");
       }
 
@@ -481,7 +485,9 @@ export const patientPackageService = {
             throw new Error(ALREADY_CONSUMED_SENTINEL);
           }
 
-          if (freshUsed >= freshTotal) {
+          // Re-applied against fresh data: a refund could have landed
+          // between the read above and this transaction.
+          if (freshUsed >= freshTotal - (freshData.refundedSessions || 0)) {
             throw new Error("Cannot consume session: No sessions remaining in this package");
           }
 
@@ -819,6 +825,19 @@ export const patientPackageService = {
      * via the credit note issued below.
      */
     refundMethod?: string,
+    /**
+     * How many of the still-unused sessions the patient is giving up.
+     * Defaults to all of them, which is what every caller meant before
+     * partial refunds existed.
+     *
+     * Separate from refundAmount on purpose: the sessions decide what the
+     * patient can still use and what the clinic owes back, while the
+     * amount is what was actually handed over, which staff may negotiate
+     * below full value. Refunding 2 of 5 sessions used to close the whole
+     * package — the patient could neither be refunded the other 3 nor use
+     * them.
+     */
+    sessionsToRefund?: number,
   ): Promise<{ walletAdjustmentFailed: boolean }> {
     try {
       const docRef = doc(db, PATIENT_PACKAGES_COLLECTION, id);
@@ -827,8 +846,13 @@ export const patientPackageService = {
       if (!docSnap.exists()) throw new Error("Package not found");
 
       const data = docSnap.data() as PatientPackage;
+      const alreadyRefundedSessions = data.refundedSessions || 0;
+      // Sessions already handed back are no longer the patient's, so they
+      // are not "unused" any more either.
       const unusedSessions = Math.max(
-        (data.totalSessions || 0) - (data.usedSessions || 0),
+        (data.totalSessions || 0) -
+          (data.usedSessions || 0) -
+          alreadyRefundedSessions,
         0,
       );
 
@@ -840,6 +864,19 @@ export const patientPackageService = {
       }
       if (refundAmount <= 0) {
         throw new Error("Refund amount must be greater than 0.");
+      }
+
+      const refundingSessions =
+        typeof sessionsToRefund === "number" ? sessionsToRefund : unusedSessions;
+
+      if (
+        !Number.isInteger(refundingSessions) ||
+        refundingSessions < 1 ||
+        refundingSessions > unusedSessions
+      ) {
+        throw new Error(
+          `Choose between 1 and ${unusedSessions} session(s) to refund.`,
+        );
       }
 
       // Derive the same per-session wallet value consumeSession uses, so a
@@ -857,7 +894,7 @@ export const patientPackageService = {
       // to scale the INVOICE's stored totals was only correct by
       // coincidence, whenever the two happened to match.
       let commissionReversalRatio =
-        totalSessions > 0 ? unusedSessions / totalSessions : 1;
+        totalSessions > 0 ? refundingSessions / totalSessions : 1;
 
       if (data.packageId && totalSessions > 0) {
         // perSessionValue is frozen on the PatientPackage at sale time and
@@ -886,22 +923,26 @@ export const patientPackageService = {
                   ((pkgSnap!.data()!.walletCreditAmount || 0) / totalSessions) *
                     100,
                 ) / 100;
-          const maxRefund = Math.round(sessionCost * unusedSessions * 100) / 100;
+          // The ceiling is the value of the sessions being given up now,
+          // not of every session still unused — refunding 2 of 5 may not
+          // pay out as if all 5 had been handed back.
+          const maxRefund =
+            Math.round(sessionCost * refundingSessions * 100) / 100;
 
           if (refundAmount > maxRefund) {
             throw new Error(
-              `Refund amount cannot exceed the value of the ${unusedSessions} unused session(s): NPR ${maxRefund}.`,
+              `Refund amount cannot exceed the value of the ${refundingSessions} session(s) being refunded: NPR ${maxRefund}.`,
             );
           }
 
-          // Scale the session-count ratio down only by how much of the
-          // unused sessions' own maximum was actually refunded — both
-          // sides of this second fraction are wallet-amount units, so it
-          // never mixes in the invoice's (possibly different) amount the
-          // way dividing refundAmount straight into walletCreditAmount did.
+          // Scale the session-count ratio down only by how much of those
+          // sessions' own maximum was actually refunded — both sides of
+          // this second fraction are wallet-amount units, so it never
+          // mixes in the invoice's (possibly different) amount the way
+          // dividing refundAmount straight into walletCreditAmount did.
           if (maxRefund > 0) {
             commissionReversalRatio =
-              (unusedSessions / totalSessions) * (refundAmount / maxRefund);
+              (refundingSessions / totalSessions) * (refundAmount / maxRefund);
           }
         }
       }
@@ -1069,11 +1110,21 @@ export const patientPackageService = {
       }
 
       await updateDoc(docRef, {
-        status: "refunded",
+        // Accumulate rather than overwrite: a partial refund leaves the
+        // package open with its remaining sessions still usable, and the
+        // next refund adds to these figures. Closing only happens when
+        // used + refunded accounts for every session bought — which is
+        // also what the Firestore rule enforces independently.
+        status:
+          (data.usedSessions || 0) + alreadyRefundedSessions + refundingSessions >=
+          (data.totalSessions || 0)
+            ? "refunded"
+            : data.status,
         refundedAt: Timestamp.now(),
-        refundedAmount: refundAmount,
+        refundedAmount:
+          Math.round(((data.refundedAmount || 0) + refundAmount) * 100) / 100,
         refundReason: reason,
-        refundedSessions: unusedSessions,
+        refundedSessions: alreadyRefundedSessions + refundingSessions,
         refundMethod: method,
         updatedAt: Timestamp.now(),
       });
