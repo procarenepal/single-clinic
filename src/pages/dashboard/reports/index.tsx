@@ -97,6 +97,10 @@ import {
 const chargedItems = (billing: Pick<AppointmentBilling, "items">) =>
   (billing.items || []).filter((item) => !isCommissionOnlyLine(item));
 
+/** Same `NPR n` shape this page already uses for money in its exports. */
+const formatCurrency = (amount: number) =>
+  `NPR ${(Math.round((amount || 0) * 100) / 100).toLocaleString()}`;
+
 interface ReportData {
   appointments: Appointment[];
   patients: Patient[];
@@ -525,6 +529,32 @@ export default function ReportsPage() {
   ]);
   const getFilteredAppointments = () => filteredAppointments;
 
+  /**
+   * The invoice behind each appointment, by appointment id.
+   *
+   * The Appointments report listed who, when and what, but never what the
+   * visit was billed — so "appointment-wise billing" could not be read off
+   * it at all. An appointment points at its invoice through `billingId`
+   * (104 of 128 live appointments resolve this way; the rest simply have
+   * not been billed). `billing.appointmentId` is also consulted as a
+   * fallback, since some older rows were written with only that side set.
+   */
+  const invoiceByAppointmentId = useMemo(() => {
+    const byId = new Map(reportData.billings.map((b) => [b.id, b]));
+    const out = new Map<string, (typeof reportData.billings)[number]>();
+
+    for (const b of reportData.billings) {
+      if (b.appointmentId) out.set(b.appointmentId, b);
+    }
+    for (const a of reportData.appointments) {
+      const viaBillingId = a.billingId ? byId.get(a.billingId) : undefined;
+
+      if (viaBillingId) out.set(a.id, viaBillingId);
+    }
+
+    return out;
+  }, [reportData.billings, reportData.appointments]);
+
   // Filter patients by date range (createdAt), selected doctor, and selected appointment type
   const filteredPatients = useMemo(() => {
     const startDate = parseLocalDate(dateRange.start);
@@ -888,6 +918,8 @@ export default function ReportsPage() {
         (e) => e.id === (appointment as any).assignedExpertId,
       );
 
+      const invoice = invoiceByAppointmentId.get(appointment.id);
+
       return {
         Date: formatDate(appointment.appointmentDate),
         Time: formatTime(appointment.startTime),
@@ -895,6 +927,12 @@ export default function ReportsPage() {
         "Patient Reg #": patient?.regNumber || "N/A",
         Doctor: doctor?.name || (expert ? `${expert.name} (Expert)` : "Unknown"),
         Status: appointment.status,
+        // Numbers, not formatted strings, so the column can be summed in
+        // Excel — the whole point of exporting this per appointment.
+        "Invoice #": invoice?.invoiceNumber || "",
+        "Billed Amount": invoice ? invoice.totalAmount || 0 : "",
+        "Paid Amount": invoice ? invoice.paidAmount || 0 : "",
+        "Balance Due": invoice ? invoice.balanceAmount || 0 : "",
         Reason: appointment.reason || "N/A",
         Notes: appointment.notes || "N/A",
         "Created Date": formatDate(appointment.createdAt),
@@ -1678,6 +1716,41 @@ export default function ReportsPage() {
                 <p className="text-sm text-mountain-600 mb-1">
                   Total appointments in selected period:{" "}
                   <strong>{getFilteredAppointments().length}</strong>
+                  {(() => {
+                    // What this filtered set was actually billed — the
+                    // figure the per-row amounts add up to, so a filter
+                    // like "Doctor Consultation this month" answers "how
+                    // much" without exporting and summing by hand.
+                    const invoiced = getFilteredAppointments()
+                      .map((a) => invoiceByAppointmentId.get(a.id))
+                      .filter(Boolean) as (typeof reportData.billings)[number][];
+                    const billed = invoiced.reduce(
+                      (sum, b) => sum + (b.totalAmount || 0),
+                      0,
+                    );
+                    const due = invoiced.reduce(
+                      (sum, b) => sum + (b.balanceAmount || 0),
+                      0,
+                    );
+
+                    return (
+                      <>
+                        {" · "}billed{" "}
+                        <strong>{formatCurrency(billed)}</strong>
+                        {" across "}
+                        {invoiced.length} invoiced
+                        {due > 0 ? (
+                          <>
+                            {" · "}
+                            <strong className="text-rose-600">
+                              {formatCurrency(due)}
+                            </strong>{" "}
+                            still due
+                          </>
+                        ) : null}
+                      </>
+                    );
+                  })()}
                 </p>
                 <p className="text-xs text-mountain-500">
                   Showing appointments from {dateRange.start} to {dateRange.end}
@@ -1704,6 +1777,7 @@ export default function ReportsPage() {
                         <th>Date & Time</th>
                         <th>Status</th>
                         <th>Type</th>
+                        <th>Billed Amount</th>
                         <th>Reason</th>
                         <th>Notes</th>
                       </tr>
@@ -1812,6 +1886,37 @@ export default function ReportsPage() {
                                     </span>
                                   </div>
                                 )}
+                            </td>
+                            <td className="whitespace-nowrap">
+                              {(() => {
+                                const inv = invoiceByAppointmentId.get(
+                                  appointment.id,
+                                );
+
+                                if (!inv) {
+                                  return (
+                                    <span className="text-xs text-mountain-400">
+                                      Not billed
+                                    </span>
+                                  );
+                                }
+
+                                const balance = inv.balanceAmount || 0;
+
+                                return (
+                                  <>
+                                    <div className="text-[13px] font-medium text-mountain-900">
+                                      {formatCurrency(inv.totalAmount || 0)}
+                                    </div>
+                                    <div className="text-xs text-mountain-500">
+                                      {inv.invoiceNumber}
+                                      {balance > 0
+                                        ? ` · ${formatCurrency(balance)} due`
+                                        : ""}
+                                    </div>
+                                  </>
+                                );
+                              })()}
                             </td>
                             <td>
                               <div className="text-[13px] text-mountain-700 max-w-xs truncate">
