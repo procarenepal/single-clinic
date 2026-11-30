@@ -52,6 +52,8 @@ import { ItemizedCreditNoteModal } from "@/components/billing/ItemizedCreditNote
 import { IrdSyncBadge } from "@/components/billing/IrdSyncBadge";
 import { AgingTag } from "@/components/billing/AgingTag";
 import { pathologyBillingService } from "@/services/pathologyBillingService";
+import { appointmentBillingService } from "@/services/appointmentBillingService";
+import { labLinesAsPathologyBilling } from "@/services/core/pathologyCounterCore";
 import { prescriptionService } from "@/services/prescriptionService";
 import { Prescription } from "@/types/medical-records";
 import { billingApi } from "@/services/api/billingApi";
@@ -562,7 +564,26 @@ export default function PathologyBillingTab({
         pathologyService.getTestTypesByClinic(clinicId),
         pathologyService.getCategoriesByClinic(clinicId),
         pathologyService.getParametersByClinic(clinicId),
-        pathologyBillingService.getBillingByClinic(clinicId),
+        Promise.all([
+          pathologyBillingService.getBillingByClinic(clinicId),
+          appointmentBillingService
+            .getBillingByClinic(clinicId)
+            .catch(() => [] as any[]),
+        ]).then(([own, counter]) => {
+          // Lab tests sold at the Billing Counter live on an
+          // appointmentBilling document, not here, so this list showed
+          // nothing for them while the hospital-wide Daily Report counted
+          // their revenue — clicking "Pathology Revenue" landed on a list
+          // that had no relationship to the figure clicked. labLinesAsPathologyBilling
+          // keeps only the lab lines and attributes the invoice's money to
+          // them in the same proportion that report uses, so the two agree.
+          // Same merge the Pharmacy module already does for medicine lines.
+          const fromCounter = (counter || [])
+            .map((invoice: any) => labLinesAsPathologyBilling(invoice))
+            .filter(Boolean) as typeof own;
+
+          return [...own, ...fromCounter];
+        }),
         pathologyBillingService.getBillingSettings(clinicId),
         clinicService.getClinicById(clinicId),
         clinicService.getPrintLayoutConfig(clinicId),

@@ -618,12 +618,14 @@ export default function DailyReportPage() {
                 </div>
               </div>
 
-              {/* Clinical Revenue (Appt & Procedure) */}
+              {/* Clinical Revenue (Appt & Procedure) — ?kind= keeps this
+                  distinct from the Total Revenue card above, which
+                  deliberately lands on the same list with no kind filter. */}
               <div
                 className="bg-surface border border-border-base rounded-md p-3.5 flex flex-col justify-between cursor-pointer hover:border-primary/40 transition-colors shadow-sm min-h-[90px]"
                 onClick={() =>
                   navigate(
-                    `/dashboard/appointments-billing?date=${selectedDate}`,
+                    `/dashboard/appointments-billing?date=${selectedDate}&kind=clinical`,
                   )
                 }
               >

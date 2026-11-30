@@ -418,6 +418,9 @@ export default function AppointmentBillingPage() {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const filterDate = searchParams.get("date");
+  // "clinical" | "pathology" | "pharmacy" — set by the Daily Report's
+  // per-category revenue cards so each drills into its own subset.
+  const filterKind = searchParams.get("kind");
 
   const isClinicAdmin = userData?.role === "clinic-admin";
 
@@ -1289,11 +1292,29 @@ export default function AppointmentBillingPage() {
       })
     : billings;
 
-  const dateFilteredBillings = searchedBillings.filter((b) =>
-    filterDate
-      ? isOnExactDate(b.invoiceDate, filterDate)
-      : isWithinDateRange(b.invoiceDate, dateRangeFilter),
-  );
+  const dateFilteredBillings = searchedBillings
+    .filter((b) =>
+      filterDate
+        ? isOnExactDate(b.invoiceDate, filterDate)
+        : isWithinDateRange(b.invoiceDate, dateRangeFilter),
+    )
+    // The Daily Report's Clinical Revenue card used to land here on the same
+    // bare ?date= link as Total Revenue, so "clinical" showed every invoice
+    // of the day — lab-only and pharmacy-only ones included — and read as
+    // the identical list. One counter invoice can carry all three kinds, so
+    // the honest filter is "contains a line of this kind", matching how the
+    // card's own figure is built (splitRevenueByLineKind over the same
+    // invoices).
+    .filter((b) => {
+      if (!filterKind) return true;
+
+      return (b.items || []).some((item: any) => {
+        if (filterKind === "pathology") return item.lineKind === "lab";
+        if (filterKind === "pharmacy") return item.lineKind === "medicine";
+
+        return item.lineKind !== "lab" && item.lineKind !== "medicine";
+      });
+    });
 
   // The preset buttons must be able to escape an exact-date deep link
   // (e.g. from the Daily Report's Total/Clinical Revenue cards), or they'd
