@@ -483,6 +483,36 @@ export default function StockTab({
         // updates that one batch's price.
         const batchNumber = transactionFormData.batchNumber || "DEFAULT";
 
+        // Re-using a batch number does not add a second priced lot, it
+        // reprices the lot already on the shelf — the units bought at the
+        // old rate silently become the new rate, and the old price is gone.
+        // That is almost never what is meant when the price has changed, so
+        // say so plainly rather than leaving it to the field's hint.
+        const newSalePrice = transactionFormData.salePrice
+          ? parseFloat(transactionFormData.salePrice)
+          : undefined;
+        const existingBatch = stockItems.find(
+          (item) =>
+            item.medicineId === transactionFormData.medicineId &&
+            (item.batchNumber || "DEFAULT") === batchNumber,
+        );
+
+        if (
+          existingBatch &&
+          typeof newSalePrice === "number" &&
+          typeof existingBatch.salePrice === "number" &&
+          newSalePrice !== existingBatch.salePrice &&
+          !window.confirm(
+            `Batch "${batchNumber}" already holds ${existingBatch.currentStock} unit(s) priced at NPR ${existingBatch.salePrice}.\n\n` +
+              `Continuing reprices those existing units to NPR ${newSalePrice} — the old price is not kept.\n\n` +
+              `To keep both prices, cancel and enter a different batch number for this lot.`,
+          )
+        ) {
+          setIsLoading(false);
+
+          return;
+        }
+
         await medicineService.refillBatchStock({
           medicineId: transactionFormData.medicineId,
           batchNumber,

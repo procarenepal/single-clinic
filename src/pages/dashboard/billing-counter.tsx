@@ -17,7 +17,7 @@
  * rather than the plain exclusive engine the other screens use.
  */
 
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { isToday } from "date-fns";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import {
@@ -47,6 +47,7 @@ import {
   hasDispensableLines,
 } from "@/services/unifiedBillingService";
 import { patientService } from "@/services/patientService";
+import { selectDispensableBatches } from "@/services/core/stockFefoCore";
 import { doctorService } from "@/services/doctorService";
 import { expertService } from "@/services/expertService";
 import { appointmentTypeService } from "@/services/appointmentTypeService";
@@ -69,6 +70,7 @@ import {
   Doctor,
   Expert,
   Medicine,
+  MedicineStock,
   PathologyTestType,
   Patient,
 } from "@/types/models";
@@ -116,6 +118,7 @@ export default function BillingCounterPage() {
   const [apptTypes, setApptTypes] = useState<AppointmentType[]>([]);
   const [labTests, setLabTests] = useState<PathologyTestType[]>([]);
   const [medicines, setMedicines] = useState<Medicine[]>([]);
+  const [medicineStock, setMedicineStock] = useState<MedicineStock[]>([]);
   const [settings, setSettings] = useState<AppointmentBillingSettings | null>(
     null,
   );
@@ -167,6 +170,34 @@ export default function BillingCounterPage() {
   const [pickKind, setPickKind] = useState<LineKind>("service");
   const [pickId, setPickId] = useState("");
 
+  /**
+   * The sale price of the batch a medicine would be dispensed from right now.
+   *
+   * Uses selectDispensableBatches so the batch picked here is the same one
+   * the dispensing transaction will draw down — earliest expiry first,
+   * expired stock excluded — rather than a second, subtly different notion
+   * of "the current batch". Returns null when there is no usable stock, so
+   * the caller can fall back to the catalogue price.
+   */
+  const medicineBatchPrice = useCallback(
+    (medicineId: string): number | null => {
+      const batches = medicineStock
+        .filter((s) => s.medicineId === medicineId && (s.currentStock || 0) > 0)
+        .map((s) => ({ id: s.id, data: s as any }));
+
+      if (!batches.length) return null;
+
+      const [first] = selectDispensableBatches(batches as any);
+
+      if (!first) return null;
+
+      const price = (first.data as MedicineStock).salePrice;
+
+      return typeof price === "number" ? price : null;
+    },
+    [medicineStock],
+  );
+
   useEffect(() => {
     if (!clinicId) return;
 
@@ -174,7 +205,7 @@ export default function BillingCounterPage() {
       try {
         // Every catalogue is clinic-scoped; an empty one simply means nothing
         // of that kind is configured yet, which must not break the others.
-        const [p, d, ex, at, lt, med, st] = await Promise.all([
+        const [p, d, ex, at, lt, med, st, stk] = await Promise.all([
           patientService.getPatientsByClinic(clinicId).catch(() => []),
           doctorService.getDoctorsByClinic(clinicId).catch(() => []),
           expertService.getExpertsByClinic(clinicId).catch(() => []),
@@ -190,6 +221,9 @@ export default function BillingCounterPage() {
           appointmentBillingService
             .getBillingSettings(clinicId)
             .catch(() => null),
+          // Needed to price a medicine from the batch it will actually be
+          // dispensed from — see medicineBatchPrice below.
+          medicineService.getStockByClinic(clinicId).catch(() => []),
         ]);
 
         setPatients(p);
@@ -199,6 +233,7 @@ export default function BillingCounterPage() {
         setLabTests(lt);
         setMedicines(med);
         setSettings(st);
+        setMedicineStock(stk as MedicineStock[]);
       } finally {
         setLoading(false);
       }
@@ -343,7 +378,15 @@ export default function BillingCounterPage() {
     return medicines.map((m) => ({
       id: m.id,
       name: [m.name, m.strength].filter(Boolean).join(" "),
-      price: m.price || 0,
+      // The batch this will actually be dispensed from decides the price,
+      // not one flat catalogue figure. Stock has carried a per-batch
+      // salePrice all along and FEFO already dispenses the earliest-expiring
+      // batch, but the counter priced every line off medicines.price — so a
+      // second batch bought at a different rate was stocked and dispensed
+      // correctly while the patient was still charged the old catalogue
+      // price. Falls back to the catalogue when a medicine has no stock
+      // record, which is also what the picker showed before.
+      price: medicineBatchPrice(m.id) ?? m.price ?? 0,
       // Medicines carry their own VAT configuration in the catalogue, unlike
       // services and tests which are exempt here unless staff say otherwise.
       taxable: Boolean(m.isVatApplied),
