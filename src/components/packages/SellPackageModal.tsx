@@ -361,7 +361,16 @@ export default function SellPackageModal({
       }
 
       // 6. Start First Session Instantly
+      //
+      // Everything that takes the patient's money is done by this point:
+      // the invoice is filed, the payment recorded, the wallet credited and
+      // the tracker created. Starting the first visit is a convenience on
+      // top of a completed sale, so a failure here must not be reported as
+      // "Failed to sell package" by the outer catch — staff read that as
+      // nothing having happened and can take payment a second time by hand.
+      // Same reasoning, and the same shape, as the Quick Intake fixes.
       if (startSessionInstantly && sessionClinician && patientPkgId) {
+        try {
         const now = new Date();
         const startTime24 = `${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`;
 
@@ -416,6 +425,19 @@ export default function SellPackageModal({
             title: "Session Started, but Not Logged for Incentive",
             description:
               "The package session visit was created, but its incentive line could not be recorded — add it from the queue before Settle.",
+            color: "warning",
+            duration: 15000,
+          });
+        }
+        } catch (sessionStartErr) {
+          console.error(
+            "Package sold, but the first session could not be started:",
+            sessionStartErr,
+          );
+          addToast({
+            title: "Package sold, but the first session did not start",
+            description:
+              "The sale, payment and wallet credit all went through. Start session 1 from the patient's Wallet tab — do not sell the package again.",
             color: "warning",
             duration: 15000,
           });

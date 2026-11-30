@@ -1337,3 +1337,73 @@ describe("getPatientPackagesByClinic", () => {
     expect(results[0].id).toBe("pkg_a");
   });
 });
+
+describe("refundUnusedSessions — cap is frozen at sale, not re-read from the catalogue", () => {
+  it("uses perSessionValue and never reads the catalogue at all", async () => {
+    // perSessionValue is what the sale froze. Re-deriving the cap from the
+    // catalogue meant repricing a package later moved an existing
+    // patient's refund entitlement with it.
+    getDocMock.mockResolvedValueOnce({
+      exists: () => true,
+      data: () =>
+        makePackage({ totalSessions: 10, usedSessions: 4, perSessionValue: 500 }),
+    });
+    // The transaction's fresh re-read. If the catalogue were still being
+    // read, THIS mock would be consumed by it and the claim would misread.
+    getDocMock.mockResolvedValueOnce({
+      exists: () => true,
+      data: () =>
+        makePackage({ totalSessions: 10, usedSessions: 4, perSessionValue: 500 }),
+    });
+
+    // 6 unused * 500 = 3000 cap.
+    const result = await patientPackageService.refundUnusedSessions(
+      "pkg_1",
+      3000,
+      "Moving away",
+      "staff_1",
+    );
+
+    expect(result).toEqual({ walletAdjustmentFailed: false });
+    expect(getDocMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("still refuses more than the frozen per-session value allows", async () => {
+    getDocMock.mockResolvedValueOnce({
+      exists: () => true,
+      data: () =>
+        makePackage({ totalSessions: 10, usedSessions: 4, perSessionValue: 500 }),
+    });
+
+    await expect(
+      patientPackageService.refundUnusedSessions("pkg_1", 3001, "r", "staff_1"),
+    ).rejects.toThrow(/cannot exceed/i);
+  });
+
+  it("rounds the legacy catalogue fallback to 2dp, not whole rupees", async () => {
+    // 50,000 over 6 sessions is 8333.33..., which whole-rupee rounding cut
+    // to 8333 — capping a full refund at 49,998, two rupees under what the
+    // patient actually paid.
+    getDocMock.mockResolvedValueOnce({
+      exists: () => true,
+      data: () => makePackage({ totalSessions: 6, usedSessions: 0 }),
+    });
+    getDocMock.mockResolvedValueOnce({
+      exists: () => true,
+      data: () => ({ walletCreditAmount: 50000 }),
+    });
+    getDocMock.mockResolvedValueOnce({
+      exists: () => true,
+      data: () => makePackage({ totalSessions: 6, usedSessions: 0 }),
+    });
+
+    const result = await patientPackageService.refundUnusedSessions(
+      "pkg_1",
+      49999,
+      "Full refund",
+      "staff_1",
+    );
+
+    expect(result).toEqual({ walletAdjustmentFailed: false });
+  });
+});

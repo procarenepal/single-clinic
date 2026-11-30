@@ -164,6 +164,22 @@ export default function PackagesSettingsPage() {
 
       return;
     }
+    // Crediting more than the patient pays is a real promotional choice
+    // ("pay 1,000, get 1,200 of credit"), so this confirms rather than
+    // blocks — but every rupee of the difference is given away on every
+    // sale, and a mistyped figure here is indistinguishable from a
+    // deliberate one once packages start selling.
+    if (
+      walletCredit > price &&
+      !window.confirm(
+        `This package credits NPR ${walletCredit} to the wallet but only charges NPR ${price}.\n\n` +
+          `Every sale gives away NPR ${Math.round((walletCredit - price) * 100) / 100}.\n\n` +
+          `Save it this way only if that is a deliberate promotion.`,
+      )
+    ) {
+      return;
+    }
+
     if (totalSessions !== undefined && totalSessions < 0) {
       addToast({
         title: "Invalid sessions",

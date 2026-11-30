@@ -4812,6 +4812,13 @@ export default function FrontOfficeDesk() {
           });
         }
 
+        // The sale itself — invoice, payment, wallet credit, tracker — is
+        // complete by here. Starting the first visit is a convenience on top
+        // of it, so a failure must not reach the outer catch and report
+        // "Registration Failed": staff read that as the sale not having
+        // happened and can take the money twice. The consume-a-session path
+        // below already guards its own startSession for the same reason.
+        try {
         if (quickIntakeForm.startSessionInstantly) {
           const now = new Date();
           const startTime24 = `${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`;
@@ -4904,6 +4911,19 @@ export default function FrontOfficeDesk() {
               });
             }
           }
+        }
+        } catch (sessionStartErr) {
+          console.error(
+            "Package sold, but the first session could not be started:",
+            sessionStartErr,
+          );
+          addToast({
+            title: "Package sold, but the first session did not start",
+            description:
+              "The sale, payment and wallet credit all went through. Start session 1 from the patient's Wallet tab — do not sell the package again.",
+            color: "warning",
+            duration: 15000,
+          });
         }
 
         addToast({

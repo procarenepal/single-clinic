@@ -847,13 +847,33 @@ export const patientPackageService = {
         totalSessions > 0 ? unusedSessions / totalSessions : 1;
 
       if (data.packageId && totalSessions > 0) {
+        // perSessionValue is frozen on the PatientPackage at sale time and
+        // is, by its own definition, what the wallet deduction, the refund
+        // cap and the session's commission base all share. Re-deriving the
+        // cap from the CATALOGUE instead meant a package repriced after a
+        // patient bought it moved that patient's refund entitlement with
+        // it — up or down — months after the sale. The catalogue is now
+        // only the fallback, for packages sold before the field existed.
+        //
+        // The fallback rounds to 2dp like perSessionValue itself, not to
+        // whole rupees: a package that does not divide evenly (50,000 over
+        // 6 sessions) otherwise capped a full refund 2 rupees below what
+        // the patient actually paid.
         const pkgRef = doc(db, "treatmentPackages", data.packageId);
-        const pkgSnap = await getDoc(pkgRef);
+        const pkgSnap =
+          typeof data.perSessionValue === "number"
+            ? null
+            : await getDoc(pkgRef);
 
-        if (pkgSnap.exists()) {
-          const walletCreditAmount = pkgSnap.data().walletCreditAmount || 0;
-          const sessionCost = Math.round(walletCreditAmount / totalSessions);
-          const maxRefund = sessionCost * unusedSessions;
+        if (typeof data.perSessionValue === "number" || pkgSnap?.exists()) {
+          const sessionCost =
+            typeof data.perSessionValue === "number"
+              ? data.perSessionValue
+              : Math.round(
+                  ((pkgSnap!.data()!.walletCreditAmount || 0) / totalSessions) *
+                    100,
+                ) / 100;
+          const maxRefund = Math.round(sessionCost * unusedSessions * 100) / 100;
 
           if (refundAmount > maxRefund) {
             throw new Error(
