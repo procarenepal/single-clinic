@@ -142,6 +142,7 @@ import {
   type PaymentCaptureValue,
 } from "@/components/billing/PaymentCapture";
 import { clinicService } from "@/services/clinicService";
+import { billingDoctorType } from "@/services/core/billingLifecycleCore";
 import { generateAdvanceReceiptHTML } from "@/utils/advanceReceiptPrinting";
 import { generateSessionReceiptHTML } from "@/utils/sessionReceiptPrinting";
 import { printHtmlViaIframe } from "@/utils/printHtmlViaIframe";
@@ -5999,7 +6000,10 @@ export default function FrontOfficeDesk() {
         : isExpert
           ? "Expert Cabin"
           : "Unknown Doctor",
-      doctorType: (docInfo?.doctorType || "regular") as "regular" | "visitor",
+      // The cast here was writing the Doctor model's own "visiting" into a
+      // field declared "regular" | "visitor", so Firestore holds a value the
+      // type says cannot exist. Translate instead of asserting.
+      doctorType: billingDoctorType(docInfo),
       referralPartnerId: refPartnerId,
       referralCommissionAmount:
         refCommissionAmt && refCommissionAmt > 0 ? refCommissionAmt : undefined,

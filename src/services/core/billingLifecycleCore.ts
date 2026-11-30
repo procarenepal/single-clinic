@@ -65,6 +65,27 @@ export function invoiceStageLabel(record: {
   return "Draft (not yet filed)";
 }
 
+/**
+ * A doctor's type as a billing record spells it.
+ *
+ * The two models disagree on the word: a Doctor is "regular" | "visiting",
+ * a billing record is "regular" | "visitor". Four call sites already
+ * translated with an inline ternary and two did not — the Billing Counter
+ * hardcoded "regular" regardless of who was selected, and the front-office
+ * desk passed the Doctor's own "visiting" straight through behind a cast,
+ * putting a value outside the declared union into Firestore. Live data
+ * carries both mistakes.
+ *
+ * One function so the next writer cannot invent a seventh spelling.
+ */
+export function billingDoctorType(
+  doctor?: { doctorType?: string } | null,
+): "regular" | "visitor" {
+  return doctor?.doctorType === "visiting" || doctor?.doctorType === "visitor"
+    ? "visitor"
+    : "regular";
+}
+
 export interface FinancialGuardConfig {
   /** Numeric field names whose change counts as "altering financials". */
   financialKeys: string[];

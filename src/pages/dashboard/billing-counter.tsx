@@ -47,6 +47,7 @@ import {
   hasDispensableLines,
 } from "@/services/unifiedBillingService";
 import { patientService } from "@/services/patientService";
+import { billingDoctorType } from "@/services/core/billingLifecycleCore";
 import { selectDispensableBatches } from "@/services/core/stockFefoCore";
 import { doctorService } from "@/services/doctorService";
 import { expertService } from "@/services/expertService";
@@ -834,7 +835,13 @@ export default function BillingCounterPage() {
         buyerPan: customerPan.trim(),
         doctorId: firstService?.doctorId || doctorId || "",
         doctorName: firstService?.doctorName || clinician?.name || "",
-        doctorType: "regular",
+        // Was hardcoded, so every counter invoice recorded its doctor as
+        // "regular" however the doctor was actually configured.
+        doctorType: billingDoctorType(
+          doctors.find(
+            (d) => d.id === (firstService?.doctorId || doctorId || ""),
+          ),
+        ),
         items,
         // Recomputed here, not trusted from the row state: lines can be added
         // after a percentage was typed, and the payout must follow the invoice

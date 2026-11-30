@@ -9,6 +9,7 @@ import {
   computeItemizedCreditNoteTotals,
   buildItemizedCreditNoteSkeleton,
   invoiceStageLabel,
+  billingDoctorType,
 } from "../billingLifecycleCore";
 import { calculateTaxBreakdown, calculateMixedTaxBreakdown } from "../../../utils/taxEngine";
 
@@ -805,5 +806,25 @@ describe("invoiceStageLabel", () => {
   it("treats a record with no status at all by its IRD state", () => {
     expect(invoiceStageLabel({})).toBe("Draft (not yet filed)");
     expect(invoiceStageLabel({ irdSynced: true })).toBe("Issued");
+  });
+});
+
+describe("billingDoctorType", () => {
+  it("translates the Doctor model's visiting to billing's visitor", () => {
+    // front-office-desk cast the raw value through instead, putting
+    // "visiting" into a field declared "regular" | "visitor".
+    expect(billingDoctorType({ doctorType: "visiting" })).toBe("visitor");
+  });
+
+  it("is idempotent, so an already-translated value survives a round trip", () => {
+    expect(billingDoctorType({ doctorType: "visitor" })).toBe("visitor");
+  });
+
+  it("treats a regular doctor, an unknown type and no doctor as regular", () => {
+    expect(billingDoctorType({ doctorType: "regular" })).toBe("regular");
+    expect(billingDoctorType({ doctorType: "something-else" })).toBe("regular");
+    expect(billingDoctorType({})).toBe("regular");
+    expect(billingDoctorType(null)).toBe("regular");
+    expect(billingDoctorType(undefined)).toBe("regular");
   });
 });
