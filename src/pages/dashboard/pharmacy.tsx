@@ -48,6 +48,7 @@ import {
   creditNotesAsReturns,
 } from "@/services/core/billingCounterPharmacyCore";
 import { stockTotalAtEndOfDay } from "@/services/core/stockMovementCore";
+import { splitRevenueByLineKind } from "@/services/core/cashLedgerCore";
 import {
   courseDurationInDays,
   suggestedDispenseQuantity,
@@ -1690,11 +1691,43 @@ export default function PharmacyPage() {
             );
             if (medLines.length === 0) return null;
 
+            // A discount typed into the counter's own discount box lands on
+            // the invoice, not on any line, so summing item.discountAmount
+            // alone reported the pre-discount figure as the sale's net —
+            // overstating this module's revenue by the discount. Split the
+            // invoice's real post-discount total across line kinds (the same
+            // helper the hospital-wide report and pathology's counter rows
+            // use, so all three agree to the rupee) and apportion the
+            // invoice-level discount by the medicine lines' share.
+            const allLinesTotal = (b.items || []).reduce(
+              (sum: number, i: any) => sum + Math.abs(i.amount || 0),
+              0,
+            );
+            const medLinesTotal = medLines.reduce(
+              (sum: number, i: any) => sum + Math.abs(i.amount || 0),
+              0,
+            );
+            const invoiceLevelDiscount =
+              Number(
+                b.mainDiscountAmount ??
+                  Math.max(
+                    0,
+                    (b.discountAmount || 0) - (b.itemDiscountAmount || 0),
+                  ),
+              ) || 0;
+            const apportionedDiscount =
+              allLinesTotal > 0
+                ? invoiceLevelDiscount * (medLinesTotal / allLinesTotal)
+                : 0;
+            const pharmacyShareOfInvoice = splitRevenueByLineKind(
+              b.items,
+              b.totalAmount || 0,
+            ).pharmacy;
+
             // Build the aggregated items array and running totals
             let totalGross = 0;
             let totalDiscount = 0;
             let totalVat = 0;
-            let totalNet = 0;
             const allReturns: any[] = [];
             let totalReturnedAmount = 0;
 
@@ -1715,7 +1748,6 @@ export default function PharmacyPage() {
               totalGross += (item.price || 0) * (item.quantity || 0);
               totalDiscount += item.discountAmount || 0;
               totalVat += vat;
-              totalNet += lineAmount;
               allReturns.push(...(cr.returns || []));
               totalReturnedAmount += cr.totalReturnedAmount || 0;
 
@@ -1744,10 +1776,11 @@ export default function PharmacyPage() {
               purchaseNo: b.invoiceNumber,
               items: aggregatedItems,
               total: totalGross,
-              discount: totalDiscount,
+              discount:
+                Math.round((totalDiscount + apportionedDiscount) * 100) / 100,
               taxPercentage: primaryRate,
               taxAmount: totalVat,
-              netAmount: totalNet,
+              netAmount: Math.round(pharmacyShareOfInvoice * 100) / 100,
               paymentType: b.paymentMethod || "cash",
               paymentStatus: b.paymentStatus,
               paymentNote: "",

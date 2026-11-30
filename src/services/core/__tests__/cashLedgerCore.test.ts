@@ -534,3 +534,28 @@ describe("computeUnappliedDeposits", () => {
     });
   });
 });
+
+describe("splitRevenueByLineKind — invoice-level discount on medicine", () => {
+  // INV-2083.084-0251: two medicine lines of 1240 + 1280 = 2520, with a
+  // flat NPR 20 typed into the counter's discount box (so it sits on the
+  // invoice, not on either line) for a real total of 2500. The pharmacy
+  // Sold Items list summed the lines and reported 2520 as the net.
+  const items = [
+    { amount: 1240, lineKind: "medicine" },
+    { amount: 1280, lineKind: "medicine" },
+  ];
+
+  it("gives pharmacy the post-discount total, not the raw line sum", () => {
+    expect(splitRevenueByLineKind(items, 2500).pharmacy).toBe(2500);
+  });
+
+  it("apportions an invoice-level discount across mixed line kinds", () => {
+    // 2520 of medicine + 1000 consultation = 3520 of lines, less a 20
+    // invoice discount = 3500. Pharmacy keeps its proportional share.
+    const mixed = [...items, { amount: 1000, lineKind: "consultation" }];
+    const split = splitRevenueByLineKind(mixed, 3500);
+
+    expect(split.pharmacy + split.clinical).toBeCloseTo(3500, 2);
+    expect(split.pharmacy).toBeLessThan(2520);
+  });
+});
